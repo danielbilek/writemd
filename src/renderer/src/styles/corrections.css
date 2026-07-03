@@ -1,0 +1,114 @@
+/* Spelling — red squiggle */
+.cm-spelling-error {
+  text-decoration: underline wavy #ef4444;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+/* Grammar — blue squiggle */
+.cm-grammar-error {
+  text-decoration: underline wavy #3b82f6;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+/* Style — amber squiggle */
+.cm-style-error {
+  text-decoration: underline wavy #f59e0b;
+  text-decoration-skip-ink: none;
+  text-underline-offset: 3px;
+}
+
+/* Popup */
+.correction-popup {
+  position: fixed;
+  background: var(--bg-popup);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid var(--border-popup);
+  border-radius: 8px;
+  padding: 8px;
+  min-width: 200px;
+  max-width: 300px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+  z-index: 1000;
+  font-size: 13px;
+}
+
+.correction-popup-message {
+  color: var(--text-muted);
+  margin-bottom: 8px;
+  padding: 4px 8px;
+}
+
+.correction-popup-suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 4px;
+}
+
+.correction-suggestion {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--text);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 14px;
+  font-family: var(--font-text);
+}
+
+.correction-suggestion:hover {
+  background: var(--accent-soft);
+}
+
+.correction-popup-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.correction-popup-actions button {
+  flex: 1;
+  padding: 6px 8px;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.correction-popup-actions button:hover {
+  background: var(--code-bg);
+  color: var(--text);
+}
+
+/* Correction status indicator */
+.correction-status {
+  position: fixed;
+  bottom: 12px;
+  right: 16px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-muted);
+  z-index: 50;
+  pointer-events: none;
+  user-select: none;
+}
+
+.correction-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transition: background 0.2s;
+}

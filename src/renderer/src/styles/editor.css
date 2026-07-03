@@ -1,0 +1,90 @@
+/* CodeMirror DOM overrides beyond what the CM6 theme extension covers */
+
+/* Markdown formatting marks — visible but dimmed (Obsidian/VS Code style) */
+.cm-formatting {
+  opacity: 0.4;
+}
+
+/* Rendered markdown content styling */
+.cm-strong {
+  font-weight: 700 !important;
+}
+
+.cm-emphasis {
+  font-style: italic !important;
+}
+
+.cm-strikethrough {
+  text-decoration: line-through !important;
+  opacity: 0.7;
+}
+
+.cm-monospace {
+  font-family: var(--font-mono) !important;
+  font-size: 0.9em !important;
+}
+
+.cm-link {
+  color: var(--accent) !important;
+}
+
+.cm-url {
+  color: var(--accent) !important;
+  opacity: 0.8;
+}
+
+/* Cursor — CM6 draws it as a border-left div */
+.cm-cursor {
+  border-left: 2px solid #ffffff !important;
+}
+
+/* Vim visual mode selection — override CM6's default */
+.cm-selectionBackground {
+  background: rgba(255, 255, 255, 0.2) !important;
+}
+
+[data-theme='light'] .cm-cursor {
+  border-left: 2px solid #1f2937 !important;
+}
+
+[data-theme='light'] .cm-selectionBackground {
+  background: rgba(0, 0, 0, 0.15) !important;
+}
+
+/* Scrollbar styling (macOS style) */
+.cm-scroller::-webkit-scrollbar {
+  width: 8px;
+}
+
+.cm-scroller::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.cm-scroller::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.3);
+  border-radius: 4px;
+}
+
+.cm-scroller::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.5);
+}
+
+/* Ensure the editor fills its container */
+.cm-editor {
+  height: 100%;
+}
+
+.cm-editor.cm-focused {
+  outline: none;
+}
+
+/* Code blocks inside editor */
+.cm-line .cm-monospace {
+  font-size: 0.9em;
+}
+
+/* Placeholder text when empty */
+.cm-placeholder {
+  color: var(--text-muted);
+  font-style: italic;
+}

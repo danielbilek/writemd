@@ -1,0 +1,117 @@
+:root {
+  --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', monospace;
+  --font-text: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  width: 100%;
+  overflow: hidden;
+}
+
+.app {
+  display: flex;
+  height: 100vh;
+  font-family: var(--font-text);
+}
+
+.editor-pane {
+  flex: 1;
+  height: 100%;
+  min-width: 0;
+}
+
+.preview-pane {
+  flex: 1;
+  height: 100%;
+  overflow-y: auto;
+  padding: 60px 2.5rem 200px;
+  border-left: 1px solid var(--border);
+  min-width: 0;
+}
+
+.preview-content {
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.editor-container {
+  height: 100%;
+  overflow-y: auto;
+}
+
+/* Drag region for hidden title bar */
+body::before {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 38px;
+  -webkit-app-region: drag;
+  z-index: 100;
+}
+
+/* Status bar */
+.status-bar {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  z-index: 50;
+}
+
+.status-left,
+.status-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.status-corrections[data-status='clean'] {
+  color: #22c55e;
+}
+
+.status-corrections[data-status='issues'] {
+  color: #f59e0b;
+}
+
+.status-corrections[data-status='checking'] {
+  color: #8b5cf6;
+}
+
+.status-vim-badge {
+  font-weight: 600;
+  letter-spacing: 0.5px;
+}
+
+.status-vim-badge.vim-normal {
+  color: var(--text-muted);
+}
+
+.status-vim-badge.vim-insert {
+  color: #3b82f6;
+}
+
+.status-vim-badge.vim-visual {
+  color: #f59e0b;
+}

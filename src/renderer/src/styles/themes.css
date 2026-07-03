@@ -1,0 +1,33 @@
+/* Dark theme (default) */
+:root,
+[data-theme='dark'] {
+  --bg: #1e1e2e;
+  --bg-transparent: rgba(30, 30, 46, 0.7);
+  --text: #e0e0e0;
+  --text-muted: #6b7280;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-popup: rgba(255, 255, 255, 0.1);
+  --bg-popup: rgba(40, 40, 55, 0.95);
+  --code-bg: rgba(255, 255, 255, 0.06);
+  --accent: #818cf8;
+  --accent-soft: rgba(129, 140, 248, 0.15);
+}
+
+/* Light theme */
+[data-theme='light'] {
+  --bg: #ffffff;
+  --bg-transparent: rgba(255, 255, 255, 0.7);
+  --text: #1f2937;
+  --text-muted: #9ca3af;
+  --border: rgba(0, 0, 0, 0.08);
+  --border-popup: rgba(0, 0, 0, 0.1);
+  --bg-popup: rgba(255, 255, 255, 0.95);
+  --code-bg: rgba(0, 0, 0, 0.05);
+  --accent: #4f46e5;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+}
