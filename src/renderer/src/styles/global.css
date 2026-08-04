@@ -1,6 +1,6 @@
 :root {
   --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', monospace;
-  --font-text: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --font-text: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
 }
 
 * {
@@ -20,8 +20,13 @@ body,
 .app {
   display: flex;
   height: 100vh;
+  padding-top: 38px;
+  padding-bottom: 36px;
   font-family: var(--font-text);
+  -webkit-font-smoothing: antialiased;
 }
+
+/* ─── Panes ─── */
 
 .editor-pane {
   flex: 1;
@@ -48,70 +53,158 @@ body,
   overflow-y: auto;
 }
 
-/* Drag region for hidden title bar */
+/* ─── Liquid Glass header (traffic lights area) ─── */
+/* Subtle frosted blur with specular highlight, edges fade into content.
+   No visible band - just a gentle frost where text scrolls behind. */
+
 body::before {
   content: '';
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  height: 38px;
+  height: 52px;
   -webkit-app-region: drag;
+  background: rgba(255, 255, 255, 0.01);
+  backdrop-filter: blur(1px) saturate(120%);
+  -webkit-backdrop-filter: blur(1px) saturate(120%);
+  mask-image: linear-gradient(to bottom, #000 40%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent 100%);
   z-index: 100;
 }
 
-/* Status bar */
+/* Specular highlight on header - the "liquid" sheen */
+body::after {
+  content: '';
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 52px;
+  pointer-events: none;
+  z-index: 101;
+  background: linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.015) 0%,
+    transparent 40%
+  );
+  mask-image: linear-gradient(to bottom, #000 20%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 20%, transparent 100%);
+}
+
+/* ─── Liquid Glass status bar ─── */
+/* Glass visual layer extends beyond content zone and fades into content,
+   matching the header technique. Text stays sharp, only the glass fades. */
+
 .status-bar {
   position: fixed;
   bottom: 0;
   left: 0;
   right: 0;
-  height: 24px;
+  height: 36px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 16px;
   font-size: 11px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
   font-family: var(--font-mono);
-  background: transparent;
+  letter-spacing: 0.2px;
   pointer-events: none;
   user-select: none;
   z-index: 50;
+}
+
+/* Glass background - taller than content, fades into content above */
+.status-bar::before {
+  content: '';
+  position: absolute;
+  top: -16px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(255, 255, 255, 0.01);
+  backdrop-filter: blur(1px) saturate(120%);
+  -webkit-backdrop-filter: blur(1px) saturate(120%);
+  mask-image: linear-gradient(to top, #000 40%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, #000 40%, transparent 100%);
+  z-index: -1;
+}
+
+/* Specular highlight - the "liquid" sheen at the bottom edge */
+.status-bar::after {
+  content: '';
+  position: absolute;
+  top: -16px;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: linear-gradient(
+    to top,
+    rgba(255, 255, 255, 0.01) 0%,
+    transparent 40%
+  );
+  mask-image: linear-gradient(to top, #000 15%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to top, #000 15%, transparent 100%);
+  z-index: -1;
 }
 
 .status-left,
 .status-right {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 8px;
+}
+
+.status-filename {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.status-dirty {
+  display: inline-block;
+  margin-right: 5px;
+  transition: opacity 0.15s;
+}
+
+.status-sep {
+  color: var(--text-muted);
+  opacity: 0.5;
 }
 
 .status-corrections[data-status='clean'] {
-  color: #22c55e;
+  color: var(--success);
 }
 
 .status-corrections[data-status='issues'] {
-  color: #f59e0b;
+  color: var(--warning);
 }
 
 .status-corrections[data-status='checking'] {
-  color: #8b5cf6;
+  color: var(--accent);
 }
 
 .status-vim-badge {
   font-weight: 600;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.8px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  border: 1px solid var(--border-strong);
 }
 
 .status-vim-badge.vim-normal {
-  color: var(--text-muted);
+  color: var(--text-secondary);
+  background: rgba(255, 255, 255, 0.04);
 }
 
 .status-vim-badge.vim-insert {
-  color: #3b82f6;
+  color: var(--info);
+  background: rgba(100, 210, 255, 0.1);
+  border-color: rgba(100, 210, 255, 0.2);
 }
 
 .status-vim-badge.vim-visual {
-  color: #f59e0b;
+  color: var(--warning);
+  background: rgba(255, 159, 10, 0.1);
+  border-color: rgba(255, 159, 10, 0.2);
 }

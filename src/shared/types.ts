@@ -4,6 +4,11 @@ export interface FileData {
   name: string
 }
 
+export interface RecentFile {
+  path: string
+  name: string
+}
+
 export type CorrectionType = 'spelling' | 'grammar' | 'style'
 
 export interface Correction {
@@ -16,7 +21,7 @@ export interface Correction {
   ruleId: string
 }
 
-export type ViewMode = 'unified' | 'split'
+export type ViewMode = 'unified' | 'split' | 'preview'
 
 export type ThemeMode = 'dark' | 'light'
 

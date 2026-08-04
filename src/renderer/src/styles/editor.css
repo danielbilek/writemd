@@ -1,11 +1,11 @@
-/* CodeMirror DOM overrides beyond what the CM6 theme extension covers */
+/* ─── CodeMirror overrides ─── */
 
-/* Markdown formatting marks — visible but dimmed (Obsidian/VS Code style) */
+/* Markdown formatting marks — visible but dimmed */
 .cm-formatting {
-  opacity: 0.4;
+  opacity: 0.35;
 }
 
-/* Rendered markdown content styling */
+/* Rendered markdown content */
 .cm-strong {
   font-weight: 700 !important;
 }
@@ -16,44 +16,40 @@
 
 .cm-strikethrough {
   text-decoration: line-through !important;
-  opacity: 0.7;
+  opacity: 0.6;
 }
 
 .cm-monospace {
   font-family: var(--font-mono) !important;
   font-size: 0.9em !important;
+  background: var(--code-bg);
+  padding: 1px 4px;
+  border-radius: 3px;
 }
 
 .cm-link {
   color: var(--accent) !important;
+  text-decoration: none;
 }
 
 .cm-url {
   color: var(--accent) !important;
-  opacity: 0.8;
+  opacity: 0.7;
 }
 
-/* Cursor — CM6 draws it as a border-left div */
+/* Cursor */
 .cm-cursor {
-  border-left: 2px solid #ffffff !important;
+  border-left: 2px solid var(--text) !important;
 }
 
-/* Vim visual mode selection — override CM6's default */
+/* Selection */
 .cm-selectionBackground {
-  background: rgba(255, 255, 255, 0.2) !important;
+  background: var(--accent-soft) !important;
 }
 
-[data-theme='light'] .cm-cursor {
-  border-left: 2px solid #1f2937 !important;
-}
-
-[data-theme='light'] .cm-selectionBackground {
-  background: rgba(0, 0, 0, 0.15) !important;
-}
-
-/* Scrollbar styling (macOS style) */
+/* Scrollbars — thin, auto-hiding */
 .cm-scroller::-webkit-scrollbar {
-  width: 8px;
+  width: 6px;
 }
 
 .cm-scroller::-webkit-scrollbar-track {
@@ -61,15 +57,14 @@
 }
 
 .cm-scroller::-webkit-scrollbar-thumb {
-  background: rgba(128, 128, 128, 0.3);
-  border-radius: 4px;
+  background: var(--text-muted);
+  border-radius: 3px;
 }
 
 .cm-scroller::-webkit-scrollbar-thumb:hover {
-  background: rgba(128, 128, 128, 0.5);
+  background: var(--text-secondary);
 }
 
-/* Ensure the editor fills its container */
 .cm-editor {
   height: 100%;
 }
@@ -78,12 +73,10 @@
   outline: none;
 }
 
-/* Code blocks inside editor */
 .cm-line .cm-monospace {
   font-size: 0.9em;
 }
 
-/* Placeholder text when empty */
 .cm-placeholder {
   color: var(--text-muted);
   font-style: italic;

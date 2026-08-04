@@ -1,4 +1,4 @@
-import { Compartment, type Extension } from '@codemirror/state'
+import { Compartment, Prec, type Extension } from '@codemirror/state'
 import { ViewPlugin, type ViewUpdate, EditorView } from '@codemirror/view'
 import { vim, getCM, type Vim } from '@replit/codemirror-vim'
 
@@ -30,6 +30,62 @@ function vimModeTracker(onModeChange: (mode: VimMode) => void): Extension {
   )
 }
 
+function isPlainTextKey(event: KeyboardEvent): boolean {
+  return event.key.length === 1 && !event.metaKey && !event.ctrlKey && !event.altKey
+}
+
+/**
+ * Prevent browser/contenteditable text input from leaking through while vim is
+ * handling normal-mode commands. This protects command sequences like `dw` when
+ * mark decorations are present on the target word.
+ */
+function vimCommandInputGuard(): Extension {
+  let suppressNextInput = false
+  let clearTimer: number | null = null
+
+  const clearSuppression = (): void => {
+    suppressNextInput = false
+    clearTimer = null
+  }
+
+  return Prec.highest(
+    EditorView.domEventHandlers({
+      keydown(event, view) {
+        const vimState = getCM(view)?.state?.vim
+        if (!vimState || vimState.insertMode) return false
+
+        if (isPlainTextKey(event)) {
+          suppressNextInput = true
+          if (clearTimer !== null) window.clearTimeout(clearTimer)
+          clearTimer = window.setTimeout(clearSuppression, 0)
+        }
+
+        return false
+      },
+
+      beforeinput(event, view) {
+        const vimState = getCM(view)?.state?.vim
+        if (!vimState) {
+          suppressNextInput = false
+          return false
+        }
+
+        if (suppressNextInput || !vimState.insertMode) {
+          event.preventDefault()
+          suppressNextInput = false
+          if (clearTimer !== null) {
+            window.clearTimeout(clearTimer)
+            clearTimer = null
+          }
+          return true
+        }
+
+        return false
+      }
+    })
+  )
+}
+
 /**
  * Create the vim extension wrapped in a compartment so it can be toggled.
  * The onModeChange callback fires whenever vim's mode changes.
@@ -38,7 +94,10 @@ export function createVimExtension(
   enabled: boolean,
   onModeChange?: (mode: VimMode) => void
 ): Extension[] {
-  const exts: Extension[] = [vimCompartment.of(enabled ? vim({ status: false }) : [])]
+  const exts: Extension[] = [
+    vimCommandInputGuard(),
+    vimCompartment.of(enabled ? vim({ status: false }) : [])
+  ]
   if (onModeChange) {
     exts.push(vimModeTracker(onModeChange))
   }

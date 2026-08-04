@@ -1,8 +1,37 @@
-node_modules
-out
-dist
-build
-.DS_Store
-*.log
+# Dependencies and generated output
+node_modules/
+out/
+dist/
+release/
+coverage/
+*.tsbuildinfo
+
+# Local environment and package-manager credentials
 .env
 .env.*
+!.env.example
+.npmrc
+
+# Signing credentials and provisioning files
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.mobileprovision
+*.provisionprofile
+
+# IDE, OS, and local tooling state
+.idea/
+.vscode/
+*.iml
+.DS_Store
+.jean2/
+
+# Logs and temporary files
+*.log
+.eslintcache
+*.swp
+*.swo
+*~

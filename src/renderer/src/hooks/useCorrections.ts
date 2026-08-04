@@ -5,7 +5,7 @@ import type { Correction } from '../../../shared/types'
  * Debounced correction engine.
  *
  * Calls the main process to check text for spelling + grammar errors.
- * 400ms debounce so we don't check on every keystroke.
+ * 750ms debounce so we don't check on every keystroke.
  */
 export function useCorrections(text: string, enabled: boolean): {
   corrections: Correction[]
@@ -29,7 +29,7 @@ export function useCorrections(text: string, enabled: boolean): {
       const seq = ++seqRef.current
       setChecking(true)
       try {
-        const results = await window.textiik.checkText(text)
+        const results = await window.textik.checkText(text)
         // Only apply if this is still the latest check (not superseded)
         if (seq === seqRef.current) {
           setCorrections(results)
@@ -43,9 +43,10 @@ export function useCorrections(text: string, enabled: boolean): {
           setChecking(false)
         }
       }
-    }, 400)
+    }, 750)
 
     return () => {
+      seqRef.current += 1
       if (timerRef.current) clearTimeout(timerRef.current)
     }
   }, [text, enabled])

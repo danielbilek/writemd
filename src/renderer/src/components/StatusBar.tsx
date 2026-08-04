@@ -2,6 +2,8 @@ import React from 'react'
 import type { VimMode } from '../extensions/vim'
 
 interface StatusBarProps {
+  fileName: string
+  dirty: boolean
   wordCount: number
   readingTime: number
   correctionsCount: number
@@ -11,6 +13,8 @@ interface StatusBarProps {
 }
 
 export function StatusBar({
+  fileName,
+  dirty,
   wordCount,
   readingTime,
   correctionsCount,
@@ -21,7 +25,14 @@ export function StatusBar({
   return (
     <div className="status-bar">
       <span className="status-left">
-        {wordCount} words · {readingTime} min read
+        <span className="status-filename">
+          <span className="status-dirty" style={{ opacity: dirty ? 1 : 0 }}>&bull;</span>
+          {fileName}
+        </span>
+        <span className="status-sep">&middot;</span>
+        <span>{wordCount} words</span>
+        <span className="status-sep">&middot;</span>
+        <span>{readingTime} min read</span>
       </span>
       <span className="status-right">
         {correctionsEnabled && (

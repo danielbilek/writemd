@@ -1,7 +1,11 @@
-appId: com.textiik.app
-productName: Textiik
+appId: com.textik.app
+productName: Textik
+copyright: Copyright © 2025 Daniel Bilek
+
 directories:
-  output: build
+  output: release
+  buildResources: build
+
 files:
   - '!**/.vscode/*'
   - '!src/*'
@@ -9,16 +13,33 @@ files:
   - '!{.eslintignore,.eslintrc.cjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
-asarUnpack:
-  - resources/**
+
+asar: true
+
 mac:
   category: public.app-category.productivity
   target:
     - dmg
     - zip
-  icon: resources/icon.icns
+  icon: build/icon.icns
+  hardenedRuntime: true
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  gatekeeperAssess: false
+  type: distribution
+  fileAssociations:
+    - ext: md
+      name: Markdown
+      role: Editor
+    - ext: markdown
+      name: Markdown
+      role: Editor
+    - ext: txt
+      name: Plain Text
+      role: Editor
+
 dmg:
-  title: Textiik
+  title: Textik
   contents:
     - x: 130
       y: 220

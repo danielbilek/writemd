@@ -1,10 +1,10 @@
 {
-  "name": "textiik",
+  "name": "textik",
   "version": "0.0.1",
   "description": "Minimalist markdown editor for macOS",
   "type": "module",
   "main": "./out/main/index.js",
-  "author": "Textiik",
+  "author": "Daniel Bilek",
   "license": "MIT",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
@@ -14,8 +14,9 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "bun run typecheck:node && bun run typecheck:web",
-    "build:mac": "electron-vite build && electron-builder --mac",
-    "build:dir": "electron-vite build && electron-builder --mac --dir"
+    "build:mac:local": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
+    "build:mac:release": "electron-vite build && electron-builder --mac",
+    "build:dir": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --dir"
   },
   "trustedDependencies": [
     "electron",

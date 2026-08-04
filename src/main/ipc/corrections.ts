@@ -17,6 +17,23 @@ async function initSpell(): Promise<void> {
 // Pre-compile word regex once
 const WORD_REGEX = /[A-Za-z][A-Za-z']*/g
 
+// Cache of word -> misspelling result. Most words in a document are
+// unchanged between checks (user is editing one word), so caching the
+// correct/incorrect verdict + suggestions avoids re-querying nspell for
+// every word on every debounce-triggered check.
+const wordCache = new Map<string, { correct: boolean; suggestions: string[] }>()
+
+function checkWord(word: string): { correct: boolean; suggestions: string[] } {
+  if (!spell) return { correct: true, suggestions: [] }
+  const cached = wordCache.get(word)
+  if (cached) return cached
+  const correct = spell.correct(word)
+  const suggestions = correct ? [] : spell.suggest(word).slice(0, 5)
+  const result = { correct, suggestions }
+  wordCache.set(word, result)
+  return result
+}
+
 function checkSpelling(text: string): Correction[] {
   if (!spell) return []
   const corrections: Correction[] = []
@@ -25,13 +42,14 @@ function checkSpelling(text: string): Correction[] {
 
   while ((match = WORD_REGEX.exec(text)) !== null) {
     const word = match[0]
-    if (!spell.correct(word)) {
+    const { correct, suggestions } = checkWord(word)
+    if (!correct) {
       corrections.push({
         id: `spell:${match.index}`,
         from: match.index,
         to: match.index + word.length,
         message: `"${word}" may be misspelled`,
-        suggestions: spell.suggest(word).slice(0, 5),
+        suggestions,
         type: 'spelling',
         ruleId: 'spelling'
       })

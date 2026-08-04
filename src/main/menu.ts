@@ -1,39 +1,91 @@
-import { Menu } from 'electron'
-import type { BrowserWindow } from 'electron'
+import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from 'electron'
+import type { RecentFile } from '../shared/types'
 
-export function createMenu(getMainWindow: () => BrowserWindow | null): void {
-  const template: Electron.MenuItemConstructorOptions[] = [
+type MenuAction = 'open' | 'save' | 'saveAs' | 'toggleView' | 'togglePreview' | 'toggleVim' | 'toggleCorrections'
+
+interface CreateMenuOptions {
+  getFocusedWindow: () => BrowserWindow | null
+  createWindow: () => void
+  openFile: (win: BrowserWindow, filePath: string) => void
+  getRecentFiles: () => RecentFile[]
+  clearRecentFiles: () => void
+}
+
+/** Build and set the application menu. Call again whenever recent files change. */
+export function createMenu(opts: CreateMenuOptions): void {
+  const { getFocusedWindow, createWindow, openFile, getRecentFiles, clearRecentFiles } = opts
+
+  const send = (action: MenuAction): void => {
+    const win = getFocusedWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(`menu:${action}`)
+    }
+  }
+
+  const recent = getRecentFiles()
+
+  const recentSubmenu: MenuItemConstructorOptions[] = recent.length > 0
+    ? [
+        ...recent.map((f, i) => ({
+          label: `${i < 9 ? `${i + 1}  ` : ''}${f.name}`,
+          click: () => {
+            const win = getFocusedWindow()
+            if (win) openFile(win, f.path)
+          }
+        })),
+        { type: 'separator' as const },
+        {
+          label: 'Clear Recent Files',
+          click: () => clearRecentFiles()
+        }
+      ]
+    : [
+        { label: 'No Recent Files', enabled: false }
+      ]
+
+  const template: MenuItemConstructorOptions[] = [
     {
-      label: 'Textiik',
+      label: 'Textik',
       submenu: [
-        { role: 'about', label: 'About Textiik' },
+        { role: 'about', label: 'About Textik' },
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },
-        { role: 'hide', label: 'Hide Textiik' },
+        { role: 'hide', label: 'Hide Textik' },
         { role: 'hideOthers' },
         { role: 'unhide' },
         { type: 'separator' },
-        { role: 'quit', label: 'Quit Textiik' }
+        { role: 'quit', label: 'Quit Textik' }
       ]
     },
     {
       label: 'File',
       submenu: [
         {
+          label: 'New Window',
+          accelerator: 'CmdOrCtrl+N',
+          click: () => createWindow()
+        },
+        { type: 'separator' },
+        {
           label: 'Open...',
           accelerator: 'CmdOrCtrl+O',
-          click: () => getMainWindow()?.webContents.send('menu:open')
+          click: () => send('open')
         },
+        {
+          label: 'Open Recent',
+          submenu: recentSubmenu
+        },
+        { type: 'separator' },
         {
           label: 'Save',
           accelerator: 'CmdOrCtrl+S',
-          click: () => getMainWindow()?.webContents.send('menu:save')
+          click: () => send('save')
         },
         {
           label: 'Save As...',
           accelerator: 'CmdOrCtrl+Shift+S',
-          click: () => getMainWindow()?.webContents.send('menu:saveAs')
+          click: () => send('saveAs')
         }
       ]
     },
@@ -55,17 +107,22 @@ export function createMenu(getMainWindow: () => BrowserWindow | null): void {
         {
           label: 'Toggle Split View',
           accelerator: 'CmdOrCtrl+/',
-          click: () => getMainWindow()?.webContents.send('menu:toggleView')
+          click: () => send('toggleView')
+        },
+        {
+          label: 'Toggle Preview',
+          accelerator: 'CmdOrCtrl+P',
+          click: () => send('togglePreview')
         },
         {
           label: 'Toggle Vim Mode',
           accelerator: 'CmdOrCtrl+Shift+V',
-          click: () => getMainWindow()?.webContents.send('menu:toggleVim')
+          click: () => send('toggleVim')
         },
         {
           label: 'Toggle Corrections',
           accelerator: 'CmdOrCtrl+Shift+C',
-          click: () => getMainWindow()?.webContents.send('menu:toggleCorrections')
+          click: () => send('toggleCorrections')
         },
         { type: 'separator' },
         { role: 'toggleDevTools' },

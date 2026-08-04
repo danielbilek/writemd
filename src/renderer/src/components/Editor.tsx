@@ -1,14 +1,18 @@
 import { EditorView, keymap, drawSelection } from '@codemirror/view'
-import { EditorState, Compartment, Prec } from '@codemirror/state'
+import { EditorState, Compartment, Prec, Transaction } from '@codemirror/state'
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands'
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
-import React, { useEffect, useRef } from 'react'
+import React, { useEffect, useRef, useImperativeHandle, forwardRef } from 'react'
 import { darkTheme, lightTheme } from '../extensions/theme'
 import { liveFormatExtension } from '../extensions/liveFormat'
-import { correctionExtension, setCorrections } from '../extensions/correctionDecorations'
+import { correctionExtension, setCorrections, getCorrectionAt, applyCorrection as applyCorrectionViaView } from '../extensions/correctionDecorations'
 import { createVimExtension, reconfigureVim, type VimMode } from '../extensions/vim'
 import { getCM, Vim } from '@replit/codemirror-vim'
 import type { ThemeMode, Correction } from '../../../shared/types'
+
+export interface EditorHandle {
+  applyCorrection: (correctionId: string, suggestion: string) => boolean
+}
 
 interface EditorProps {
   value: string
@@ -20,15 +24,18 @@ interface EditorProps {
   onVimModeChange: (mode: VimMode) => void
 }
 
-export function Editor({
-  value,
-  onChange,
-  theme,
-  corrections,
-  onCorrectionClick,
-  vimEnabled,
-  onVimModeChange
-}: EditorProps): React.ReactElement {
+export const Editor = forwardRef<EditorHandle, EditorProps>(function Editor(
+  {
+    value,
+    onChange,
+    theme,
+    corrections,
+    onCorrectionClick,
+    vimEnabled,
+    onVimModeChange
+  },
+  ref
+): React.ReactElement {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
   const themeCompartment = useRef(new Compartment())
@@ -48,6 +55,16 @@ export function Editor({
     onVimModeChangeRef.current = onVimModeChange
   }, [onVimModeChange])
 
+  // Expose imperative methods to parent (App.tsx) so corrections can be
+  // applied via a targeted CodeMirror dispatch rather than a full-doc
+  // replacement.
+  useImperativeHandle(ref, () => ({
+    applyCorrection(correctionId: string, suggestion: string): boolean {
+      if (!viewRef.current) return false
+      return applyCorrectionViaView(viewRef.current, correctionId, suggestion)
+    }
+  }), [])
+
   useEffect(() => {
     if (!containerRef.current) return
 
@@ -57,9 +74,6 @@ export function Editor({
       }
     })
 
-    // Intercept Ctrl-D/Ctrl-U at highest priority and forward to vim's own
-    // handler. This prevents macOS native Ctrl-D (delete forward) and lets
-    // vim do its full scroll + cursor move.
     const vimKeyInterceptor = Prec.highest(keymap.of([
       {
         key: 'Ctrl-d',
@@ -109,11 +123,14 @@ export function Editor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // External value sync (e.g. file open)
+  // External value sync (e.g. file open, correction apply)
+  // addToHistory: false prevents the replacement from entering the undo
+  // history, so Cmd+Z only undoes user edits, not file loads.
   useEffect(() => {
     if (viewRef.current && value !== viewRef.current.state.doc.toString()) {
       viewRef.current.dispatch({
-        changes: { from: 0, to: viewRef.current.state.doc.length, insert: value }
+        changes: { from: 0, to: viewRef.current.state.doc.length, insert: value },
+        annotations: [Transaction.addToHistory.of(false)]
       })
     }
   }, [value])
@@ -140,7 +157,9 @@ export function Editor({
     }
   }, [vimEnabled])
 
-  // Handle clicks on squiggled words
+  // Handle clicks on squiggled words.
+  // Uses CM state (getCorrectionAt) for position lookup so it stays accurate
+  // even after edits without needing a stale React ref.
   useEffect(() => {
     const container = containerRef.current
     if (!container) return
@@ -158,7 +177,7 @@ export function Editor({
         const pos = view.posAtCoords({ x: e.clientX, y: e.clientY })
         if (pos === null) return
 
-        const correction = correctionsRef.current.find((c) => pos >= c.from && pos <= c.to)
+        const correction = getCorrectionAt(view, pos)
         if (correction) {
           onCorrectionClickRef.current(correction, e.clientX, e.clientY)
         }
@@ -169,10 +188,5 @@ export function Editor({
     return () => container.removeEventListener('click', handleClick)
   }, [])
 
-  const correctionsRef = useRef(corrections)
-  useEffect(() => {
-    correctionsRef.current = corrections
-  }, [corrections])
-
   return <div ref={containerRef} className="editor-container" />
-}
+})

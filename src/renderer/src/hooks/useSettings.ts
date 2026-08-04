@@ -14,7 +14,7 @@ export function useSettings(): {
 
   useEffect(() => {
     const load = async (): Promise<void> => {
-      const stored = (await window.textiik.getSetting('settings')) as Partial<Settings> | null
+      const stored = (await window.textik.getSetting('settings')) as Partial<Settings> | null
       if (stored) {
         setSettings({ ...defaultSettings, ...stored })
       }
@@ -27,7 +27,7 @@ export function useSettings(): {
     <K extends keyof Settings>(key: K, value: Settings[K]): void => {
       setSettings((prev) => {
         const next = { ...prev, [key]: value }
-        void window.textiik.setSetting('settings', next)
+        void window.textik.setSetting('settings', next)
         return next
       })
     },

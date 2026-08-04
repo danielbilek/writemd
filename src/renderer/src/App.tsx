@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react'
-import { Editor } from './components/Editor'
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
+import { Editor, type EditorHandle } from './components/Editor'
 import { Preview } from './components/Preview'
 import { CorrectionPopup } from './components/CorrectionPopup'
 import { StatusBar } from './components/StatusBar'
@@ -23,12 +23,13 @@ export default function App(): React.ReactElement {
   const [vimMode, setVimMode] = useState<VimMode>(null)
   const [activePopup, setActivePopup] = useState<ActivePopup | null>(null)
   const [ignoredRules, setIgnoredRules] = useState<Set<string>>(new Set())
-  const { fileName, content, dirty, setContent, openFile, saveFile, saveFileAs } = useFile()
+  const { fileName, content, dirty, setContent, openFile, openFileByPath, saveFile, saveFileAs } = useFile()
   const { corrections, checking } = useCorrections(content, settings.correctionsEnabled)
   const { words, readingTime } = useWordCount(content)
 
   const editorPaneRef = useRef<HTMLDivElement>(null)
   const previewPaneRef = useRef<HTMLDivElement>(null)
+  const editorRef = useRef<EditorHandle>(null)
   const syncing = useRef(false)
 
   // Apply loaded settings once
@@ -38,8 +39,14 @@ export default function App(): React.ReactElement {
     setVimEnabled(settings.vimMode)
   }, [loaded])
 
-  // Filter out ignored rules
-  const visibleCorrections = corrections.filter((c) => !ignoredRules.has(c.ruleId))
+  // Filter out ignored rules. Memoized so the array identity stays stable
+  // across re-renders that don't actually change the filtered result. Without
+  // this, a new array ref on every render triggers CM decoration rebuilds on
+  // every keystroke, causing lag.
+  const visibleCorrections = useMemo(
+    () => corrections.filter((c) => !ignoredRules.has(c.ruleId)),
+    [corrections, ignoredRules]
+  )
 
   // Scroll sync
   useEffect(() => {
@@ -79,10 +86,13 @@ export default function App(): React.ReactElement {
 
   // Keyboard shortcuts + menu actions
   useEffect(() => {
-    const handleMenuAction = (action: string): void => {
+    const handleMenuAction = (action: string, data?: string): void => {
       switch (action) {
         case 'menu:open':
           void openFile()
+          break
+        case 'menu:openByPath':
+          if (data) void openFileByPath(data)
           break
         case 'menu:save':
           void saveFile()
@@ -93,6 +103,9 @@ export default function App(): React.ReactElement {
         case 'menu:toggleView':
           toggleView()
           break
+        case 'menu:togglePreview':
+          togglePreview()
+          break
         case 'menu:toggleVim':
           toggleVim()
           break
@@ -102,7 +115,7 @@ export default function App(): React.ReactElement {
       }
     }
 
-    window.textiik.onMenuAction(handleMenuAction)
+    const unsubscribeMenu = window.textik.onMenuAction(handleMenuAction)
 
     const handler = (e: KeyboardEvent): void => {
       const cmd = e.metaKey
@@ -121,23 +134,38 @@ export default function App(): React.ReactElement {
         e.preventDefault()
         e.stopPropagation()
         toggleView()
+      } else if (e.key === 'p' && !e.shiftKey) {
+        e.preventDefault()
+        e.stopPropagation()
+        togglePreview()
       } else if (e.key === 'v' && e.shiftKey) {
         e.preventDefault()
         toggleVim()
       }
     }
     window.addEventListener('keydown', handler, true)
-    return () => window.removeEventListener('keydown', handler, true)
+    return () => {
+      unsubscribeMenu()
+      window.removeEventListener('keydown', handler, true)
+    }
   }, [openFile, saveFile, saveFileAs, settings.correctionsEnabled])
 
   // Update window title with dirty indicator
   useEffect(() => {
-    document.title = `${dirty ? '\u25CF ' : ''}${fileName} \u2014 Textiik`
+    document.title = `${dirty ? '\u25CF ' : ''}${fileName} \u2014 Textik`
   }, [fileName, dirty])
 
   const toggleView = useCallback((): void => {
     setViewMode((m) => {
-      const next = m === 'unified' ? 'split' : 'unified'
+      const next = m === 'split' ? 'unified' : 'split'
+      update('viewMode', next)
+      return next
+    })
+  }, [update])
+
+  const togglePreview = useCallback((): void => {
+    setViewMode((m) => {
+      const next = m === 'preview' ? 'unified' : 'preview'
       update('viewMode', next)
       return next
     })
@@ -152,16 +180,18 @@ export default function App(): React.ReactElement {
     })
   }, [update])
 
-  // Apply a spelling/grammar suggestion
+  // Apply a spelling/grammar suggestion.
+  // Uses a targeted CodeMirror dispatch (via the imperative handle) instead
+  // of a full-doc replacement. This preserves scroll position, avoids losing
+  // characters typed while the popup was open, and only touches the
+  // correction's text range.
   const handleApplySuggestion = useCallback(
     (suggestion: string): void => {
       if (!activePopup) return
-      const { from, to } = activePopup.correction
-      const newContent = content.slice(0, from) + suggestion + content.slice(to)
-      setContent(newContent)
+      editorRef.current?.applyCorrection(activePopup.correction.id, suggestion)
       setActivePopup(null)
     },
-    [activePopup, content, setContent]
+    [activePopup]
   )
 
   // Ignore a rule
@@ -180,18 +210,26 @@ export default function App(): React.ReactElement {
 
   return (
     <div className="app" data-view={viewMode}>
-      <div className="editor-pane" ref={editorPaneRef}>
-        <Editor
-          value={content}
-          onChange={setContent}
-          theme={settings.theme}
-          corrections={visibleCorrections}
-          onCorrectionClick={handleCorrectionClick}
-          vimEnabled={vimEnabled}
-          onVimModeChange={setVimMode}
-        />
-      </div>
+      {viewMode !== 'preview' && (
+        <div className="editor-pane" ref={editorPaneRef}>
+          <Editor
+            ref={editorRef}
+            value={content}
+            onChange={setContent}
+            theme={settings.theme}
+            corrections={visibleCorrections}
+            onCorrectionClick={handleCorrectionClick}
+            vimEnabled={vimEnabled}
+            onVimModeChange={setVimMode}
+          />
+        </div>
+      )}
       {viewMode === 'split' && (
+        <div className="preview-pane" ref={previewPaneRef}>
+          <Preview content={content} />
+        </div>
+      )}
+      {viewMode === 'preview' && (
         <div className="preview-pane" ref={previewPaneRef}>
           <Preview content={content} />
         </div>
@@ -207,6 +245,8 @@ export default function App(): React.ReactElement {
         />
       )}
       <StatusBar
+        fileName={fileName}
+        dirty={dirty}
         wordCount={words}
         readingTime={readingTime}
         correctionsCount={visibleCorrections.length}

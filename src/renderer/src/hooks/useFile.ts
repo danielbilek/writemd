@@ -7,6 +7,7 @@ export interface UseFileReturn {
   dirty: boolean
   setContent: (value: string) => void
   openFile: () => Promise<void>
+  openFileByPath: (path: string) => Promise<void>
   saveFile: () => Promise<void>
   saveFileAs: () => Promise<void>
 }
@@ -23,7 +24,16 @@ export function useFile(): UseFileReturn {
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
   const openFile = useCallback(async (): Promise<void> => {
-    const data = await window.textiik.openFile()
+    const data = await window.textik.openFile()
+    if (!data) return
+    setFilePath(data.path)
+    setFileName(data.name)
+    setContent(data.content)
+    setSavedContent(data.content)
+  }, [])
+
+  const openFileByPath = useCallback(async (path: string): Promise<void> => {
+    const data = await window.textik.openFileByPath(path)
     if (!data) return
     setFilePath(data.path)
     setFileName(data.name)
@@ -35,12 +45,12 @@ export function useFile(): UseFileReturn {
     if (!filePath) {
       return saveFileAs()
     }
-    await window.textiik.saveFile(filePath, content)
+    await window.textik.saveFile(filePath, content)
     setSavedContent(content)
   }, [filePath, content])
 
   const saveFileAs = useCallback(async (): Promise<void> => {
-    const data = await window.textiik.saveFileAs(content)
+    const data = await window.textik.saveFileAs(content)
     if (!data) return
     setFilePath(data.path)
     setFileName(data.name)
@@ -53,7 +63,7 @@ export function useFile(): UseFileReturn {
       if (!filePath) return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = setTimeout(async () => {
-        await window.textiik.saveFile(filePath, next)
+        await window.textik.saveFile(filePath, next)
         setSavedContent(next)
       }, 1000)
     },
@@ -75,6 +85,7 @@ export function useFile(): UseFileReturn {
     dirty,
     setContent: handleSetContent,
     openFile,
+    openFileByPath,
     saveFile,
     saveFileAs
   }
