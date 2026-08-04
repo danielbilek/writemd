@@ -26,7 +26,15 @@ export interface TextiikAPI {
 }
 
 declare global {
+  interface LocalFontData {
+    family: string
+    fullName: string
+    postscriptName: string
+    style: string
+  }
+
   interface Window {
     textik: TextiikAPI
+    queryLocalFonts?: () => Promise<LocalFontData[]>
   }
 }

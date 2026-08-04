@@ -25,7 +25,19 @@ export type ViewMode = 'unified' | 'split' | 'preview'
 
 export type ThemeMode = 'system' | 'dark' | 'light'
 export type ResolvedTheme = 'dark' | 'light'
-export type FontFamily = 'system' | 'serif' | 'mono'
+export const CURATED_FONT_PRESET_IDS = [
+  'system',
+  'avenir',
+  'humanist',
+  'serif',
+  'book',
+  'contemporary-serif',
+  'mono',
+  'typewriter'
+] as const
+export type CuratedFontPresetId = typeof CURATED_FONT_PRESET_IDS[number]
+export type LocalFontFamily = `local:${string}`
+export type FontFamily = CuratedFontPresetId | LocalFontFamily
 export type BackgroundMode = 'unified' | 'regions'
 export type BackdropMode = 'clear' | 'glass'
 export type BackgroundMediaKind = 'image' | 'video'
@@ -147,7 +159,40 @@ export function isValidAppearanceProfileId(value: unknown): value is string {
   return typeof value === 'string' && APPEARANCE_PROFILE_ID.test(value)
 }
 const BACKGROUND_MEDIA_EXTENSIONS = new Set(['.jpg', '.jpeg', '.png', '.gif', '.mp4'])
-const FONT_FAMILIES: FontFamily[] = ['system', 'serif', 'mono']
+const LOCAL_FONT_PREFIX = 'local:'
+const LOCAL_FONT_NAME_MAX_LENGTH = 128
+const LOCAL_FONT_CONTROL_CHARACTERS = /[\u0000-\u001F\u007F-\u009F]/
+
+export function isCuratedFontPresetId(value: unknown): value is CuratedFontPresetId {
+  return typeof value === 'string' && (CURATED_FONT_PRESET_IDS as readonly string[]).includes(value)
+}
+
+export function normalizeLocalFontFamily(value: unknown): LocalFontFamily | null {
+  if (typeof value !== 'string' || !value.startsWith(LOCAL_FONT_PREFIX)) return null
+
+  const family = value.slice(LOCAL_FONT_PREFIX.length).trim()
+  if (
+    family.length < 1 ||
+    family.length > LOCAL_FONT_NAME_MAX_LENGTH ||
+    LOCAL_FONT_CONTROL_CHARACTERS.test(family)
+  ) {
+    return null
+  }
+  return `${LOCAL_FONT_PREFIX}${family}`
+}
+
+export function isValidLocalFontFamily(value: unknown): value is LocalFontFamily {
+  return normalizeLocalFontFamily(value) === value
+}
+
+export function isValidFontFamily(value: unknown): value is FontFamily {
+  return isCuratedFontPresetId(value) || isValidLocalFontFamily(value)
+}
+
+export function normalizeFontFamily(value: unknown, fallback: FontFamily = 'system'): FontFamily {
+  if (isCuratedFontPresetId(value)) return value
+  return normalizeLocalFontFamily(value) ?? (isValidFontFamily(fallback) ? fallback : 'system')
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
@@ -200,9 +245,7 @@ export function normalizeCustomTheme(value: unknown, fallbackTheme: ResolvedThem
     ? source.windowBorderColor.toLowerCase()
     : fallback.windowBorderColor
   const windowBorderWidth = numberOrDefault(source.windowBorderWidth, fallback.windowBorderWidth, 0.5, 4)
-  const fontFamily = FONT_FAMILIES.includes(source.fontFamily as FontFamily)
-    ? source.fontFamily as FontFamily
-    : fallback.fontFamily
+  const fontFamily = normalizeFontFamily(source.fontFamily, fallback.fontFamily)
   const backgroundColor = typeof source.backgroundColor === 'string' && HEX_COLOR.test(source.backgroundColor)
     ? source.backgroundColor.toLowerCase()
     : fallback.backgroundColor

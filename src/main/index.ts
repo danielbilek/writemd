@@ -1,4 +1,4 @@
-import { BrowserWindow, app, shell } from 'electron'
+import { BrowserWindow, app, session, shell } from 'electron'
 import { join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { registerFileHandlers, setRecentFilesCallback, clearRecentFiles, getRecentFiles } from './ipc/file'
@@ -33,6 +33,48 @@ function resolveFilePath(p: string): string | null {
 
 function getTargetWindow(): BW | null {
   return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows().find((win) => !win.isDestroyed()) ?? null
+}
+
+function getTrustedDevelopmentOrigin(): string | null {
+  const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+  if (!rendererUrl) return null
+
+  try {
+    const parsed = new URL(rendererUrl)
+    if (parsed.origin === 'null' || !parsed.protocol || !parsed.hostname) return null
+    return parsed.origin
+  } catch {
+    return null
+  }
+}
+
+function isTrustedRendererUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    const rendererUrl = process.env['ELECTRON_RENDERER_URL']
+    if (rendererUrl) {
+      const developmentOrigin = getTrustedDevelopmentOrigin()
+      return developmentOrigin !== null && parsed.origin === developmentOrigin
+    }
+    return parsed.protocol === 'file:'
+  } catch {
+    return false
+  }
+}
+
+function isTrustedRenderer(webContents: BW['webContents'] | null): boolean {
+  return webContents !== null && isTrustedRendererUrl(webContents.getURL())
+}
+
+function registerFontPermissionPolicy(): void {
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const isLocalFonts = (permission as string) === 'local-fonts'
+    callback(isLocalFonts && isTrustedRenderer(webContents))
+  })
+  session.defaultSession.setPermissionCheckHandler((webContents, permission) => {
+    const isLocalFonts = (permission as string) === 'local-fonts'
+    return isLocalFonts && isTrustedRenderer(webContents)
+  })
 }
 
 function openExternalUrl(url: string): void {
@@ -171,6 +213,7 @@ function rebuildMenu(): void {
 }
 
 app.whenReady().then(() => {
+  registerFontPermissionPolicy()
   appIsReady = true
 
   registerFileHandlers()

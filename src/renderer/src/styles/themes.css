@@ -69,7 +69,7 @@
   --appearance-swatch-border: rgba(255, 255, 255, 0.28);
   --appearance-thumb-border: rgba(255, 255, 255, 0.4);
   --appearance-control-shadow: rgba(0, 0, 0, 0.32);
-  --appearance-selected-control: #4a4a50;
+  --appearance-selected-control: #0a84ff;
   --appearance-selected-label: #ffffff;
   --appearance-focus-ring: #0a84ff;
   --appearance-button-background: #e5e5ea;
@@ -138,8 +138,8 @@
   --appearance-swatch-border: rgba(0, 0, 0, 0.2);
   --appearance-thumb-border: rgba(0, 0, 0, 0.22);
   --appearance-control-shadow: rgba(0, 0, 0, 0.14);
-  --appearance-selected-control: #ffffff;
-  --appearance-selected-label: #1c1c1e;
+  --appearance-selected-control: #007aff;
+  --appearance-selected-label: #ffffff;
   --appearance-focus-ring: #007aff;
   --appearance-button-background: #1c1c1e;
   --appearance-button-hover: #3a3a3c;

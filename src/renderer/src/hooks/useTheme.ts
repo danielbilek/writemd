@@ -8,12 +8,7 @@ import {
   type ResolvedTheme,
   type Settings
 } from '../../../shared/types'
-
-const fontFamilyValues: Record<CustomTheme['fontFamily'], string> = {
-  system: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif",
-  serif: "Iowan Old Style, Baskerville, 'Times New Roman', serif",
-  mono: "'SF Mono', 'JetBrains Mono', 'Fira Code', monospace"
-}
+import { fontFamilyToCss } from '../fontConfig'
 
 interface RGB {
   red: number
@@ -187,7 +182,7 @@ function applyTheme(customTheme: CustomTheme, resolvedTheme: ResolvedTheme): voi
   root.style.setProperty('--accent-soft', hexToRgba(customTheme.accentColor, darkBackground ? 0.18 : 0.12))
   root.style.setProperty('--border-accent', hexToRgba(customTheme.accentColor, darkBackground ? 0.38 : 0.28))
   root.style.setProperty('--accent-foreground', contrastColor(customTheme.accentColor))
-  root.style.setProperty('--font-text', fontFamilyValues[customTheme.fontFamily])
+  root.style.setProperty('--font-text', fontFamilyToCss(customTheme.fontFamily))
   root.style.setProperty('--editor-font-size', `${customTheme.fontSize}px`)
   root.style.setProperty('--editor-line-height', `${customTheme.lineHeight}`)
   root.style.setProperty('--content-width', `${customTheme.contentWidth}px`)
