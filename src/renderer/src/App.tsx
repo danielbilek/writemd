@@ -2,12 +2,15 @@ import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { Editor, type EditorHandle } from './components/Editor'
 import { Preview } from './components/Preview'
 import { CorrectionPopup } from './components/CorrectionPopup'
+import { AppearancePanel } from './components/AppearanceModal'
+import { WindowBackground } from './components/WindowBackground'
 import { StatusBar } from './components/StatusBar'
 import { useFile } from './hooks/useFile'
 import { useCorrections } from './hooks/useCorrections'
 import { useSettings } from './hooks/useSettings'
+import { useTheme } from './hooks/useTheme'
 import { useWordCount } from './hooks/useWordCount'
-import type { ViewMode, Correction } from '../../shared/types'
+import type { ThemeMode, ViewMode, Correction } from '../../shared/types'
 import type { VimMode } from './extensions/vim'
 
 interface ActivePopup {
@@ -17,11 +20,24 @@ interface ActivePopup {
 }
 
 export default function App(): React.ReactElement {
-  const { settings, update, loaded } = useSettings()
+  const {
+    settings,
+    update,
+    updateTheme,
+    updateCustomTheme,
+    switchAppearanceProfile,
+    createAppearanceProfile,
+    renameAppearanceProfile,
+    duplicateAppearanceProfile,
+    deleteAppearanceProfile,
+    loaded
+  } = useSettings()
+  const { resolvedTheme, customTheme } = useTheme(settings, loaded)
   const [viewMode, setViewMode] = useState<ViewMode>('unified')
   const [vimEnabled, setVimEnabled] = useState(false)
   const [vimMode, setVimMode] = useState<VimMode>(null)
   const [activePopup, setActivePopup] = useState<ActivePopup | null>(null)
+  const [appearanceOpen, setAppearanceOpen] = useState(false)
   const [ignoredRules, setIgnoredRules] = useState<Set<string>>(new Set())
   const { fileName, content, dirty, setContent, openFile, openFileByPath, saveFile, saveFileAs } = useFile()
   const { corrections, checking } = useCorrections(content, settings.correctionsEnabled)
@@ -37,7 +53,7 @@ export default function App(): React.ReactElement {
     if (!loaded) return
     setViewMode(settings.viewMode)
     setVimEnabled(settings.vimMode)
-  }, [loaded])
+  }, [loaded, settings.viewMode, settings.vimMode])
 
   // Filter out ignored rules. Memoized so the array identity stays stable
   // across re-renders that don't actually change the filtered result. Without
@@ -112,6 +128,9 @@ export default function App(): React.ReactElement {
         case 'menu:toggleCorrections':
           update('correctionsEnabled', !settings.correctionsEnabled)
           break
+        case 'menu:appearance':
+          setAppearanceOpen(true)
+          break
       }
     }
 
@@ -180,6 +199,14 @@ export default function App(): React.ReactElement {
     })
   }, [update])
 
+  const closeAppearance = useCallback((): void => {
+    setAppearanceOpen(false)
+  }, [])
+
+  const handleAppearanceThemeChange = useCallback((theme: ThemeMode): void => {
+    updateTheme(theme)
+  }, [updateTheme])
+
   // Apply a spelling/grammar suggestion.
   // Uses a targeted CodeMirror dispatch (via the imperative handle) instead
   // of a full-doc replacement. This preserves scroll position, avoids losing
@@ -209,51 +236,70 @@ export default function App(): React.ReactElement {
   )
 
   return (
-    <div className="app" data-view={viewMode}>
-      {viewMode !== 'preview' && (
-        <div className="editor-pane" ref={editorPaneRef}>
-          <Editor
-            ref={editorRef}
-            value={content}
-            onChange={setContent}
-            theme={settings.theme}
-            corrections={visibleCorrections}
-            onCorrectionClick={handleCorrectionClick}
-            vimEnabled={vimEnabled}
-            onVimModeChange={setVimMode}
+    <>
+      <WindowBackground media={customTheme.backgroundMedia} />
+      <div className="app" data-view={viewMode}>
+        {loaded && <>
+          {viewMode !== 'preview' && (
+            <div className="editor-pane" ref={editorPaneRef}>
+              <Editor
+                ref={editorRef}
+                value={content}
+                onChange={setContent}
+                theme={resolvedTheme}
+                corrections={visibleCorrections}
+                onCorrectionClick={handleCorrectionClick}
+                vimEnabled={vimEnabled}
+                onVimModeChange={setVimMode}
+              />
+            </div>
+          )}
+          {viewMode === 'split' && (
+            <div className="preview-pane" ref={previewPaneRef}>
+              <Preview content={content} />
+            </div>
+          )}
+          {viewMode === 'preview' && (
+            <div className="preview-pane" ref={previewPaneRef}>
+              <Preview content={content} />
+            </div>
+          )}
+          {activePopup && (
+            <CorrectionPopup
+              correction={activePopup.correction}
+              x={activePopup.x}
+              y={activePopup.y}
+              onApply={handleApplySuggestion}
+              onIgnore={handleIgnoreRule}
+              onClose={() => setActivePopup(null)}
+            />
+          )}
+          <StatusBar
+            fileName={fileName}
+            dirty={dirty}
+            wordCount={words}
+            readingTime={readingTime}
+            correctionsCount={visibleCorrections.length}
+            checking={checking}
+            correctionsEnabled={settings.correctionsEnabled}
+            vimMode={vimMode}
           />
-        </div>
-      )}
-      {viewMode === 'split' && (
-        <div className="preview-pane" ref={previewPaneRef}>
-          <Preview content={content} />
-        </div>
-      )}
-      {viewMode === 'preview' && (
-        <div className="preview-pane" ref={previewPaneRef}>
-          <Preview content={content} />
-        </div>
-      )}
-      {activePopup && (
-        <CorrectionPopup
-          correction={activePopup.correction}
-          x={activePopup.x}
-          y={activePopup.y}
-          onApply={handleApplySuggestion}
-          onIgnore={handleIgnoreRule}
-          onClose={() => setActivePopup(null)}
+        </>}
+      </div>
+      {loaded && appearanceOpen && (
+        <AppearancePanel
+          settings={settings}
+          resolvedTheme={resolvedTheme}
+          onThemeChange={handleAppearanceThemeChange}
+          onCustomThemeChange={updateCustomTheme}
+          onProfileSwitch={switchAppearanceProfile}
+          onProfileCreate={(name) => createAppearanceProfile(name, resolvedTheme)}
+          onProfileRename={renameAppearanceProfile}
+          onProfileDuplicate={duplicateAppearanceProfile}
+          onProfileDelete={deleteAppearanceProfile}
+          onClose={closeAppearance}
         />
       )}
-      <StatusBar
-        fileName={fileName}
-        dirty={dirty}
-        wordCount={words}
-        readingTime={readingTime}
-        correctionsCount={visibleCorrections.length}
-        checking={checking}
-        correctionsEnabled={settings.correctionsEnabled}
-        vimMode={vimMode}
-      />
-    </div>
+    </>
   )
 }

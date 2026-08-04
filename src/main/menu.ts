@@ -1,7 +1,7 @@
 import { Menu, type BrowserWindow, type MenuItemConstructorOptions } from 'electron'
-import type { RecentFile } from '../shared/types'
+import type { AppearanceProfile, RecentFile } from '../shared/types'
 
-type MenuAction = 'open' | 'save' | 'saveAs' | 'toggleView' | 'togglePreview' | 'toggleVim' | 'toggleCorrections'
+type MenuAction = 'open' | 'save' | 'saveAs' | 'toggleView' | 'togglePreview' | 'toggleVim' | 'toggleCorrections' | 'appearance'
 
 interface CreateMenuOptions {
   getFocusedWindow: () => BrowserWindow | null
@@ -9,20 +9,39 @@ interface CreateMenuOptions {
   openFile: (win: BrowserWindow, filePath: string) => void
   getRecentFiles: () => RecentFile[]
   clearRecentFiles: () => void
+  getAppearanceProfiles: () => AppearanceProfile[]
+  getActiveAppearanceProfileId: () => string
+  switchAppearanceProfile: (profileId: string) => void
 }
 
 /** Build and set the application menu. Call again whenever recent files change. */
 export function createMenu(opts: CreateMenuOptions): void {
-  const { getFocusedWindow, createWindow, openFile, getRecentFiles, clearRecentFiles } = opts
+  const {
+    getFocusedWindow,
+    createWindow,
+    openFile,
+    getRecentFiles,
+    clearRecentFiles,
+    getAppearanceProfiles,
+    getActiveAppearanceProfileId,
+    switchAppearanceProfile
+  } = opts
 
-  const send = (action: MenuAction): void => {
+  const send = (action: MenuAction, data?: string): void => {
     const win = getFocusedWindow()
     if (win && !win.isDestroyed()) {
-      win.webContents.send(`menu:${action}`)
+      win.webContents.send(`menu:${action}`, data)
     }
   }
 
   const recent = getRecentFiles()
+  const activeAppearanceProfileId = getActiveAppearanceProfileId()
+  const profileSubmenu: MenuItemConstructorOptions[] = getAppearanceProfiles().map((profile) => ({
+    label: profile.name,
+    type: 'radio' as const,
+    checked: profile.id === activeAppearanceProfileId,
+    click: () => switchAppearanceProfile(profile.id)
+  }))
 
   const recentSubmenu: MenuItemConstructorOptions[] = recent.length > 0
     ? [
@@ -48,6 +67,17 @@ export function createMenu(opts: CreateMenuOptions): void {
       label: 'Textik',
       submenu: [
         { role: 'about', label: 'About Textik' },
+        {
+          label: 'Appearance...',
+          accelerator: 'CmdOrCtrl+,',
+          click: () => send('appearance')
+        },
+        {
+          label: 'Profiles',
+          submenu: profileSubmenu.length > 0
+            ? profileSubmenu
+            : [{ label: 'No Profiles', enabled: false }]
+        },
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },

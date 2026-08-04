@@ -1,12 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { FileData, Correction, RecentFile } from '../shared/types'
+import type {
+  BackdropMode,
+  BackgroundMedia,
+  Correction,
+  FileData,
+  RecentFile,
+  Settings,
+  SettingsMutation
+} from '../shared/types'
 
 const menuChannels = [
   'menu:open', 'menu:save', 'menu:saveAs',
   'menu:toggleView', 'menu:togglePreview', 'menu:toggleVim', 'menu:toggleCorrections',
+  'menu:appearance',
   'menu:openByPath'
 ]
-
 type MenuActionCallback = (action: string, data?: string) => void
 interface PendingMenuAction {
   action: string
@@ -50,9 +58,22 @@ const api = {
   },
 
   // Settings
-  getSetting: (key: string): Promise<unknown> => ipcRenderer.invoke('settings:get', key),
-  setSetting: (key: string, value: unknown): Promise<void> =>
-    ipcRenderer.invoke('settings:set', key, value),
+  getSettings: (): Promise<Settings> => ipcRenderer.invoke('settings:get'),
+  mutateSettings: (mutation: SettingsMutation): Promise<Settings> =>
+    ipcRenderer.invoke('settings:mutate', mutation),
+  setBackdropMode: (mode: BackdropMode): Promise<void> =>
+    ipcRenderer.invoke('window:setBackdropMode', mode),
+  onSettingsChanged: (callback: (settings: Settings) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, value: unknown): void => {
+      callback(value as Settings)
+    }
+    ipcRenderer.on('settings:changed', listener)
+    return () => ipcRenderer.removeListener('settings:changed', listener)
+  },
+
+  // Background media
+  pickBackgroundMedia: (): Promise<BackgroundMedia | null> =>
+    ipcRenderer.invoke('backgroundMedia:pick'),
 
   // Corrections
   checkText: (text: string): Promise<Correction[]> =>

@@ -2,8 +2,8 @@
 
 .markdown-body {
   font-family: var(--font-text);
-  font-size: 16px;
-  line-height: 1.75;
+  font-size: var(--editor-font-size);
+  line-height: var(--editor-line-height);
   color: var(--text);
 }
 
@@ -88,7 +88,7 @@
   background: none;
   padding: 0;
   font-size: 0.85em;
-  line-height: 1.6;
+  line-height: var(--editor-line-height);
 }
 
 /* Blockquotes */
@@ -155,4 +155,59 @@
 
 .markdown-body img[alt]:not([alt='']) {
   display: block;
+}
+
+/* Theme-aware highlight.js tokens */
+.markdown-body .hljs-comment,
+.markdown-body .hljs-quote,
+.markdown-body .hljs-doctag {
+  color: var(--syntax-comment);
+}
+
+.markdown-body .hljs-keyword,
+.markdown-body .hljs-selector-tag,
+.markdown-body .hljs-literal,
+.markdown-body .hljs-title,
+.markdown-body .hljs-section,
+.markdown-body .hljs-type,
+.markdown-body .hljs-name,
+.markdown-body .hljs-strong {
+  color: var(--syntax-keyword);
+}
+
+.markdown-body .hljs-string,
+.markdown-body .hljs-attribute,
+.markdown-body .hljs-symbol,
+.markdown-body .hljs-bullet,
+.markdown-body .hljs-addition,
+.markdown-body .hljs-emphasis {
+  color: var(--syntax-string);
+}
+
+.markdown-body .hljs-number,
+.markdown-body .hljs-built_in,
+.markdown-body .hljs-code,
+.markdown-body .hljs-variable,
+.markdown-body .hljs-template-variable {
+  color: var(--syntax-number);
+}
+
+.markdown-body .hljs-title.class_,
+.markdown-body .hljs-title.class_.inherited__,
+.markdown-body .hljs-title.function_ {
+  color: var(--syntax-title);
+}
+
+.markdown-body .hljs-tag,
+.markdown-body .hljs-selector-attr,
+.markdown-body .hljs-selector-pseudo,
+.markdown-body .hljs-template-tag,
+.markdown-body .hljs-meta,
+.markdown-body .hljs-regexp,
+.markdown-body .hljs-link {
+  color: var(--syntax-meta);
+}
+
+.markdown-body .hljs-deletion {
+  color: var(--syntax-deletion);
 }

@@ -8,7 +8,7 @@ import { liveFormatExtension } from '../extensions/liveFormat'
 import { correctionExtension, setCorrections, getCorrectionAt, applyCorrection as applyCorrectionViaView } from '../extensions/correctionDecorations'
 import { createVimExtension, reconfigureVim, type VimMode } from '../extensions/vim'
 import { getCM, Vim } from '@replit/codemirror-vim'
-import type { ThemeMode, Correction } from '../../../shared/types'
+import type { ResolvedTheme, Correction } from '../../../shared/types'
 
 export interface EditorHandle {
   applyCorrection: (correctionId: string, suggestion: string) => boolean
@@ -17,7 +17,7 @@ export interface EditorHandle {
 interface EditorProps {
   value: string
   onChange: (value: string) => void
-  theme: ThemeMode
+  theme: ResolvedTheme
   corrections: Correction[]
   onCorrectionClick: (correction: Correction, x: number, y: number) => void
   vimEnabled: boolean

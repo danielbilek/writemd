@@ -1,4 +1,12 @@
-import type { FileData, Correction, RecentFile } from '../shared/types'
+import type {
+  BackdropMode,
+  BackgroundMedia,
+  Correction,
+  FileData,
+  RecentFile,
+  Settings,
+  SettingsMutation
+} from '../shared/types'
 
 export interface TextiikAPI {
   openFile: () => Promise<FileData | null>
@@ -9,8 +17,11 @@ export interface TextiikAPI {
   clearRecentFiles: () => Promise<void>
   onFileChanged: (callback: (data: FileData) => void) => void
   onMenuAction: (callback: (action: string, data?: string) => void) => () => void
-  getSetting: (key: string) => Promise<unknown>
-  setSetting: (key: string, value: unknown) => Promise<void>
+  getSettings: () => Promise<Settings>
+  mutateSettings: (mutation: SettingsMutation) => Promise<Settings>
+  setBackdropMode: (mode: BackdropMode) => Promise<void>
+  onSettingsChanged: (callback: (settings: Settings) => void) => () => void
+  pickBackgroundMedia: () => Promise<BackgroundMedia | null>
   checkText: (text: string) => Promise<Correction[]>
 }
 

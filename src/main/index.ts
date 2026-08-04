@@ -2,14 +2,23 @@ import { BrowserWindow, app, shell } from 'electron'
 import { join, resolve } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { registerFileHandlers, setRecentFilesCallback, clearRecentFiles, getRecentFiles } from './ipc/file'
-import { registerSettingsHandlers } from './ipc/settings'
+import {
+  applyStoredSettingsMutation,
+  getStoredBackdropMode,
+  getStoredSettings,
+  registerSettingsHandlers
+} from './ipc/settings'
 import { registerCorrectionHandlers } from './ipc/corrections'
+import { registerBackgroundMediaHandlers, registerBackgroundMediaScheme } from './media'
 import { createMenu } from './menu'
 import type { BrowserWindow as BW } from 'electron'
 
 /** File paths waiting for a renderer window that can load them. */
 let pendingFiles: string[] = []
 let appIsReady = false
+
+// Custom schemes must be privileged before Electron becomes ready.
+registerBackgroundMediaScheme()
 
 /** Resolve a file path to absolute, returning null if it can't be read. */
 function resolveFilePath(p: string): string | null {
@@ -93,14 +102,18 @@ app.on('open-file', (e, filePath) => {
 
 /** Create a new editor window. */
 function createWindow(): BW {
+  const backdropMode = getStoredBackdropMode()
   const win = new BrowserWindow({
     width: 900,
     height: 700,
     minWidth: 500,
     minHeight: 400,
     titleBarStyle: 'hiddenInset',
-    vibrancy: 'under-window',
-    visualEffectState: 'active',
+    transparent: true,
+    hasShadow: false,
+    ...(backdropMode === 'glass'
+      ? { vibrancy: 'under-window' as const, visualEffectState: 'active' as const }
+      : {}),
     backgroundColor: '#00000000',
     show: false,
     webPreferences: {
@@ -111,6 +124,7 @@ function createWindow(): BW {
       spellcheck: false
     }
   })
+  win.setHasShadow(false)
 
   win.on('ready-to-show', () => {
     win.show()
@@ -147,7 +161,12 @@ function rebuildMenu(): void {
       clearRecentFiles()
       rebuildMenu()
     },
-    getRecentFiles: () => getRecentFiles()
+    getRecentFiles: () => getRecentFiles(),
+    getAppearanceProfiles: () => getStoredSettings().appearanceProfiles,
+    getActiveAppearanceProfileId: () => getStoredSettings().activeAppearanceProfileId,
+    switchAppearanceProfile: (profileId) => {
+      void applyStoredSettingsMutation({ type: 'switchProfile', profileId })
+    }
   })
 }
 
@@ -155,8 +174,9 @@ app.whenReady().then(() => {
   appIsReady = true
 
   registerFileHandlers()
-  registerSettingsHandlers()
+  registerSettingsHandlers({ onSettingsChanged: () => rebuildMenu() })
   registerCorrectionHandlers()
+  registerBackgroundMediaHandlers()
 
   // Rebuild menu whenever recent files change
   setRecentFilesCallback(() => rebuildMenu())

@@ -42,6 +42,16 @@
   border-left: 2px solid var(--text) !important;
 }
 
+.cm-editor.cm-focused .cm-fat-cursor {
+  color: var(--accent-foreground) !important;
+  background: var(--accent) !important;
+}
+
+.cm-editor:not(.cm-focused) .cm-fat-cursor {
+  background: transparent !important;
+  outline-color: var(--accent) !important;
+}
+
 /* Selection */
 .cm-selectionBackground {
   background: var(--accent-soft) !important;

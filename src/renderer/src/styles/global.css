@@ -1,6 +1,11 @@
 :root {
   --font-mono: 'SF Mono', 'JetBrains Mono', 'Fira Code', monospace;
   --font-text: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', system-ui, sans-serif;
+  --editor-font-size: 16px;
+  --editor-line-height: 1.75;
+  --content-width: 720px;
+  --window-border-color: #7a7a80;
+  --window-border-width: 1px;
 }
 
 * {
@@ -17,13 +22,76 @@ body,
   overflow: hidden;
 }
 
+#root {
+  background: transparent;
+}
+
+.window-background {
+  position: fixed;
+  z-index: 0;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.window-background::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  inset: 0;
+  background: var(--bg);
+}
+
+html[data-background-mode='regions'] .window-background::after {
+  display: none;
+}
+
+.window-background-media {
+  position: absolute;
+  z-index: 1;
+  top: 2px;
+  right: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(100% - 4px);
+  height: calc(100% - 4px);
+  object-fit: cover;
+  border-radius: 10px;
+}
+
+html::before {
+  content: '';
+  position: fixed;
+  inset: 2px;
+  box-sizing: border-box;
+  border: var(--window-border-width) solid var(--window-border-color);
+  border-radius: 10px;
+  pointer-events: none;
+  z-index: 1000;
+}
+
+html[data-window-border='hidden']::before {
+  display: none;
+}
+
+html[data-background-mode='regions'] #root {
+  background: transparent;
+}
+
 .app {
+  position: relative;
+  z-index: 1;
   display: flex;
   height: 100vh;
   padding-top: 38px;
   padding-bottom: 36px;
   font-family: var(--font-text);
   -webkit-font-smoothing: antialiased;
+}
+
+html[data-background-mode='regions'] .app {
+  background: var(--bg);
+  background-clip: content-box;
 }
 
 /* ─── Panes ─── */
@@ -44,7 +112,7 @@ body,
 }
 
 .preview-content {
-  max-width: 720px;
+  max-width: var(--content-width);
   margin: 0 auto;
 }
 
@@ -53,9 +121,7 @@ body,
   overflow-y: auto;
 }
 
-/* ─── Liquid Glass header (traffic lights area) ─── */
-/* Subtle frosted blur with specular highlight, edges fade into content.
-   No visible band - just a gentle frost where text scrolls behind. */
+/* Header drag area */
 
 body::before {
   content: '';
@@ -63,38 +129,17 @@ body::before {
   top: 0;
   left: 0;
   right: 0;
-  height: 52px;
+  height: 38px;
   -webkit-app-region: drag;
-  background: rgba(255, 255, 255, 0.01);
-  backdrop-filter: blur(1px) saturate(120%);
-  -webkit-backdrop-filter: blur(1px) saturate(120%);
-  mask-image: linear-gradient(to bottom, #000 40%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 40%, transparent 100%);
+  background: transparent;
   z-index: 100;
 }
 
-/* Specular highlight on header - the "liquid" sheen */
-body::after {
-  content: '';
-  position: fixed;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: 52px;
-  pointer-events: none;
-  z-index: 101;
-  background: linear-gradient(
-    to bottom,
-    rgba(255, 255, 255, 0.015) 0%,
-    transparent 40%
-  );
-  mask-image: linear-gradient(to bottom, #000 20%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 20%, transparent 100%);
+html[data-background-mode='regions'] body::before {
+  background: var(--header-bg);
 }
 
-/* ─── Liquid Glass status bar ─── */
-/* Glass visual layer extends beyond content zone and fades into content,
-   matching the header technique. Text stays sharp, only the glass fades. */
+/* Status bar */
 
 .status-bar {
   position: fixed;
@@ -107,7 +152,7 @@ body::after {
   justify-content: space-between;
   padding: 0 16px;
   font-size: 11px;
-  color: var(--text-secondary);
+  color: var(--footer-text-secondary);
   font-family: var(--font-mono);
   letter-spacing: 0.2px;
   pointer-events: none;
@@ -115,38 +160,8 @@ body::after {
   z-index: 50;
 }
 
-/* Glass background - taller than content, fades into content above */
-.status-bar::before {
-  content: '';
-  position: absolute;
-  top: -16px;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: rgba(255, 255, 255, 0.01);
-  backdrop-filter: blur(1px) saturate(120%);
-  -webkit-backdrop-filter: blur(1px) saturate(120%);
-  mask-image: linear-gradient(to top, #000 40%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to top, #000 40%, transparent 100%);
-  z-index: -1;
-}
-
-/* Specular highlight - the "liquid" sheen at the bottom edge */
-.status-bar::after {
-  content: '';
-  position: absolute;
-  top: -16px;
-  left: 0;
-  right: 0;
-  bottom: 0;
-  background: linear-gradient(
-    to top,
-    rgba(255, 255, 255, 0.01) 0%,
-    transparent 40%
-  );
-  mask-image: linear-gradient(to top, #000 15%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to top, #000 15%, transparent 100%);
-  z-index: -1;
+html[data-background-mode='regions'] .status-bar {
+  background: var(--footer-bg);
 }
 
 .status-left,
@@ -157,7 +172,7 @@ body::after {
 }
 
 .status-filename {
-  color: var(--text-secondary);
+  color: var(--footer-text-secondary);
   font-weight: 500;
 }
 
@@ -168,7 +183,7 @@ body::after {
 }
 
 .status-sep {
-  color: var(--text-muted);
+  color: var(--footer-text-muted);
   opacity: 0.5;
 }
 
@@ -193,18 +208,18 @@ body::after {
 }
 
 .status-vim-badge.vim-normal {
-  color: var(--text-secondary);
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--footer-text-secondary);
+  background: var(--vim-normal-bg);
 }
 
 .status-vim-badge.vim-insert {
   color: var(--info);
-  background: rgba(100, 210, 255, 0.1);
-  border-color: rgba(100, 210, 255, 0.2);
+  background: var(--vim-insert-bg);
+  border-color: var(--vim-insert-border);
 }
 
 .status-vim-badge.vim-visual {
   color: var(--warning);
-  background: rgba(255, 159, 10, 0.1);
-  border-color: rgba(255, 159, 10, 0.2);
+  background: var(--vim-visual-bg);
+  border-color: var(--vim-visual-border);
 }

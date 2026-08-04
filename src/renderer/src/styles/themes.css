@@ -8,9 +8,13 @@
   --text: rgba(235, 235, 245, 0.95);
   --text-secondary: rgba(235, 235, 245, 0.6);
   --text-muted: rgba(235, 235, 245, 0.35);
+  --footer-text-secondary: rgba(235, 235, 245, 0.6);
+  --footer-text-muted: rgba(235, 235, 245, 0.35);
 
   /* Backgrounds — let vibrancy show through */
   --bg: transparent;
+  --header-bg: transparent;
+  --footer-bg: transparent;
   --bg-elevated: rgba(40, 40, 50, 0.4);
   --bg-glass: rgba(30, 30, 40, 0.55);
   --bg-glass-strong: rgba(28, 28, 38, 0.75);
@@ -25,6 +29,22 @@
   --accent: #7c83ff;
   --accent-hover: #9aa0ff;
   --accent-soft: rgba(124, 131, 255, 0.15);
+  --accent-foreground: #ffffff;
+  --surface-hover: rgba(255, 255, 255, 0.08);
+
+  --vim-normal-bg: rgba(255, 255, 255, 0.04);
+  --vim-insert-bg: rgba(100, 210, 255, 0.1);
+  --vim-insert-border: rgba(100, 210, 255, 0.2);
+  --vim-visual-bg: rgba(255, 159, 10, 0.1);
+  --vim-visual-border: rgba(255, 159, 10, 0.2);
+
+  --syntax-comment: #8e8e93;
+  --syntax-keyword: #ff7ab2;
+  --syntax-string: #a8e6cf;
+  --syntax-number: #d7a8ff;
+  --syntax-title: #70d7ff;
+  --syntax-meta: #64d2ff;
+  --syntax-deletion: #ff453a;
 
   /* Status colors — Apple system */
   --success: #30d158;
@@ -36,14 +56,38 @@
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.15);
   --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.25);
   --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.35);
+
+  --appearance-panel-background: #242428;
+  --appearance-label: #f2f2f7;
+  --appearance-secondary-label: #a1a1a8;
+  --appearance-separator: rgba(255, 255, 255, 0.12);
+  --appearance-control-background: #303035;
+  --appearance-control-border: rgba(255, 255, 255, 0.16);
+  --appearance-control-hover: #3a3a40;
+  --appearance-control-fill: #8e8e93;
+  --appearance-slider-track: #4b4b51;
+  --appearance-swatch-border: rgba(255, 255, 255, 0.28);
+  --appearance-thumb-border: rgba(255, 255, 255, 0.4);
+  --appearance-control-shadow: rgba(0, 0, 0, 0.32);
+  --appearance-selected-control: #4a4a50;
+  --appearance-selected-label: #ffffff;
+  --appearance-focus-ring: #0a84ff;
+  --appearance-button-background: #e5e5ea;
+  --appearance-button-hover: #ffffff;
+  --appearance-button-label: #1c1c1e;
+  --appearance-color-scheme: dark;
 }
 
 [data-theme='light'] {
   --text: rgba(28, 28, 30, 0.95);
   --text-secondary: rgba(28, 28, 30, 0.55);
   --text-muted: rgba(28, 28, 30, 0.3);
+  --footer-text-secondary: rgba(28, 28, 30, 0.55);
+  --footer-text-muted: rgba(28, 28, 30, 0.3);
 
   --bg: transparent;
+  --header-bg: transparent;
+  --footer-bg: transparent;
   --bg-elevated: rgba(255, 255, 255, 0.5);
   --bg-glass: rgba(255, 255, 255, 0.6);
   --bg-glass-strong: rgba(255, 255, 255, 0.78);
@@ -56,6 +100,22 @@
   --accent: #4f46e5;
   --accent-hover: #6366f1;
   --accent-soft: rgba(79, 70, 229, 0.1);
+  --accent-foreground: #ffffff;
+  --surface-hover: rgba(0, 0, 0, 0.06);
+
+  --vim-normal-bg: rgba(0, 0, 0, 0.04);
+  --vim-insert-bg: rgba(90, 200, 250, 0.12);
+  --vim-insert-border: rgba(90, 200, 250, 0.25);
+  --vim-visual-bg: rgba(255, 149, 0, 0.12);
+  --vim-visual-border: rgba(255, 149, 0, 0.25);
+
+  --syntax-comment: #6e6e73;
+  --syntax-keyword: #c02672;
+  --syntax-string: #18794e;
+  --syntax-number: #7c3aed;
+  --syntax-title: #0369a1;
+  --syntax-meta: #0369a1;
+  --syntax-deletion: #d70015;
 
   --success: #34c759;
   --warning: #ff9500;
@@ -65,9 +125,29 @@
   --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.06);
   --shadow-md: 0 8px 32px rgba(0, 0, 0, 0.1);
   --shadow-lg: 0 16px 48px rgba(0, 0, 0, 0.15);
+
+  --appearance-panel-background: #f5f5f7;
+  --appearance-label: #1c1c1e;
+  --appearance-secondary-label: #6e6e73;
+  --appearance-separator: rgba(0, 0, 0, 0.12);
+  --appearance-control-background: #ffffff;
+  --appearance-control-border: rgba(0, 0, 0, 0.16);
+  --appearance-control-hover: #eaeaee;
+  --appearance-control-fill: #636366;
+  --appearance-slider-track: #c7c7cc;
+  --appearance-swatch-border: rgba(0, 0, 0, 0.2);
+  --appearance-thumb-border: rgba(0, 0, 0, 0.22);
+  --appearance-control-shadow: rgba(0, 0, 0, 0.14);
+  --appearance-selected-control: #ffffff;
+  --appearance-selected-label: #1c1c1e;
+  --appearance-focus-ring: #007aff;
+  --appearance-button-background: #1c1c1e;
+  --appearance-button-hover: #3a3a3c;
+  --appearance-button-label: #ffffff;
+  --appearance-color-scheme: light;
 }
 
 body {
-  background: var(--bg);
+  background: transparent;
   color: var(--text);
 }

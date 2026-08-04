@@ -6,7 +6,7 @@ import './styles/themes.css'
 import './styles/editor.css'
 import './styles/preview.css'
 import './styles/corrections.css'
-import 'highlight.js/styles/github-dark.css'
+import './styles/appearance.css'
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
