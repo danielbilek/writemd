@@ -230,7 +230,7 @@ app.whenReady().then(() => {
   // Create first window
   const firstWin = createWindow()
 
-  // Check for file passed via CLI argv: textik file.md
+  // Check for file passed via CLI argv: write-md file.md
   if (pendingFiles.length === 0) {
     for (const arg of process.argv.slice(1)) {
       if (arg.startsWith('-')) continue

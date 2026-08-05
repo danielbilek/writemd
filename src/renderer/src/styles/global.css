@@ -62,7 +62,7 @@ html[data-background-mode='regions'] .window-background::after {
 html::before {
   content: '';
   position: fixed;
-  inset: 2px;
+  inset: 0;
   box-sizing: border-box;
   border: var(--window-border-width) solid var(--window-border-color);
   border-radius: 10px;

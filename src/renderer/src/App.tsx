@@ -171,7 +171,7 @@ export default function App(): React.ReactElement {
 
   // Update window title with dirty indicator
   useEffect(() => {
-    document.title = `${dirty ? '\u25CF ' : ''}${fileName} \u2014 Textik`
+    document.title = `${dirty ? '\u25CF ' : ''}${fileName} \u2014 Write.md`
   }, [fileName, dirty])
 
   const toggleView = useCallback((): void => {

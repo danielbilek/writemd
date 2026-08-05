@@ -1,5 +1,5 @@
 appId: com.textik.app
-productName: Textik
+productName: Write.md
 copyright: Copyright © 2025 Daniel Bilek
 
 directories:
@@ -39,7 +39,7 @@ mac:
       role: Editor
 
 dmg:
-  title: Textik
+  title: Write.md
   contents:
     - x: 130
       y: 220

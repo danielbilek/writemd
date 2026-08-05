@@ -64,9 +64,9 @@ export function createMenu(opts: CreateMenuOptions): void {
 
   const template: MenuItemConstructorOptions[] = [
     {
-      label: 'Textik',
+      label: 'Write.md',
       submenu: [
-        { role: 'about', label: 'About Textik' },
+        { role: 'about', label: 'About Write.md' },
         {
           label: 'Appearance...',
           accelerator: 'CmdOrCtrl+,',
@@ -81,11 +81,11 @@ export function createMenu(opts: CreateMenuOptions): void {
         { type: 'separator' },
         { role: 'services' },
         { type: 'separator' },
-        { role: 'hide', label: 'Hide Textik' },
+        { role: 'hide', label: 'Hide Write.md' },
         { role: 'hideOthers' },
         { role: 'unhide' },
         { type: 'separator' },
-        { role: 'quit', label: 'Quit Textik' }
+        { role: 'quit', label: 'Quit Write.md' }
       ]
     },
     {
