@@ -1,4 +1,4 @@
-appId: com.textik.app
+appId: app.writemd.desktop
 productName: Write.md
 copyright: Copyright © 2025 Daniel Bilek
 
@@ -37,6 +37,11 @@ mac:
     - ext: txt
       name: Plain Text
       role: Editor
+
+publish:
+  provider: github
+  owner: danielbilek
+  repo: writemd
 
 dmg:
   title: Write.md

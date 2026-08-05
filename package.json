@@ -1,6 +1,6 @@
 {
   "name": "write-md",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Minimalist markdown editor for macOS",
   "type": "module",
   "main": "./out/main/index.js",
@@ -14,9 +14,9 @@
     "typecheck:node": "tsc --noEmit -p tsconfig.node.json --composite false",
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json --composite false",
     "typecheck": "bun run typecheck:node && bun run typecheck:web",
-    "build:mac:local": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac",
-    "build:mac:release": "electron-vite build && electron-builder --mac",
-    "build:dir": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --dir"
+    "build:mac:local": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --publish never",
+    "build:mac:release": "electron-vite build && electron-builder --mac --arm64 --publish never",
+    "build:dir": "electron-vite build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac --arm64 --dir"
   },
   "trustedDependencies": [
     "electron",
@@ -33,6 +33,7 @@
     "@textlint/kernel": "^15.7.1",
     "dictionary-en": "^4.0.0",
     "electron-store": "^11.0.2",
+    "electron-updater": "^6.8.9",
     "highlight.js": "^11.11.1",
     "nspell": "^2.1.5",
     "react": "^19.2.7",

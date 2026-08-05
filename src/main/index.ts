@@ -11,6 +11,7 @@ import {
 import { registerCorrectionHandlers } from './ipc/corrections'
 import { registerBackgroundMediaHandlers, registerBackgroundMediaScheme } from './media'
 import { createMenu } from './menu'
+import { checkForUpdates, setupUpdater } from './updater'
 import type { BrowserWindow as BW } from 'electron'
 
 /** File paths waiting for a renderer window that can load them. */
@@ -208,7 +209,9 @@ function rebuildMenu(): void {
     getActiveAppearanceProfileId: () => getStoredSettings().activeAppearanceProfileId,
     switchAppearanceProfile: (profileId) => {
       void applyStoredSettingsMutation({ type: 'switchProfile', profileId })
-    }
+    },
+    checkForUpdates,
+    showDeveloperTools: !app.isPackaged
   })
 }
 
@@ -220,6 +223,7 @@ app.whenReady().then(() => {
   registerSettingsHandlers({ onSettingsChanged: () => rebuildMenu() })
   registerCorrectionHandlers()
   registerBackgroundMediaHandlers()
+  setupUpdater(getTargetWindow)
 
   // Rebuild menu whenever recent files change
   setRecentFilesCallback(() => rebuildMenu())

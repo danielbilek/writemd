@@ -12,6 +12,8 @@ interface CreateMenuOptions {
   getAppearanceProfiles: () => AppearanceProfile[]
   getActiveAppearanceProfileId: () => string
   switchAppearanceProfile: (profileId: string) => void
+  checkForUpdates: () => void
+  showDeveloperTools: boolean
 }
 
 /** Build and set the application menu. Call again whenever recent files change. */
@@ -24,7 +26,9 @@ export function createMenu(opts: CreateMenuOptions): void {
     clearRecentFiles,
     getAppearanceProfiles,
     getActiveAppearanceProfileId,
-    switchAppearanceProfile
+    switchAppearanceProfile,
+    checkForUpdates,
+    showDeveloperTools
   } = opts
 
   const send = (action: MenuAction, data?: string): void => {
@@ -34,6 +38,9 @@ export function createMenu(opts: CreateMenuOptions): void {
     }
   }
 
+  const developerToolsItems: MenuItemConstructorOptions[] = showDeveloperTools
+    ? [{ type: 'separator' }, { role: 'toggleDevTools' }]
+    : []
   const recent = getRecentFiles()
   const activeAppearanceProfileId = getActiveAppearanceProfileId()
   const profileSubmenu: MenuItemConstructorOptions[] = getAppearanceProfiles().map((profile) => ({
@@ -67,6 +74,11 @@ export function createMenu(opts: CreateMenuOptions): void {
       label: 'Write.md',
       submenu: [
         { role: 'about', label: 'About Write.md' },
+        {
+          label: 'Check for Updates...',
+          click: () => checkForUpdates()
+        },
+        { type: 'separator' },
         {
           label: 'Appearance...',
           accelerator: 'CmdOrCtrl+,',
@@ -154,8 +166,7 @@ export function createMenu(opts: CreateMenuOptions): void {
           accelerator: 'CmdOrCtrl+Shift+C',
           click: () => send('toggleCorrections')
         },
-        { type: 'separator' },
-        { role: 'toggleDevTools' },
+        ...developerToolsItems,
         { type: 'separator' },
         { role: 'togglefullscreen' }
       ]
