@@ -39,9 +39,6 @@ jobs:
           VERSION=$(node -p "require('./package.json').version")
           TAG="v${VERSION}"
           COMMIT=$(git rev-parse HEAD)
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
 
           gh repo view "$GITHUB_REPOSITORY" >/dev/null
 
@@ -56,12 +53,8 @@ jobs:
               echo "::error::Draft release $TAG exists, but its Git tag is missing."
               exit 1
             fi
-            TAG_COMMIT=$(git rev-list -n 1 "$TAG")
-            if [ "$TAG_COMMIT" != "$COMMIT" ]; then
-              echo "::error::Draft release $TAG points to $TAG_COMMIT, but this workflow is building $COMMIT."
-              exit 1
-            fi
-            echo "Resuming draft release $TAG at $COMMIT."
+            COMMIT=$(git rev-list -n 1 "$TAG")
+            echo "Resuming draft release $TAG at tagged commit $COMMIT."
           else
             if ! grep -Fqx 'gh: Not Found (HTTP 404)' "$RELEASE_ERROR"; then
               cat "$RELEASE_ERROR" >&2
@@ -70,19 +63,19 @@ jobs:
             fi
 
             if git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
-              TAG_COMMIT=$(git rev-list -n 1 "$TAG")
-              if [ "$TAG_COMMIT" != "$COMMIT" ]; then
-                echo "::error::Tag $TAG points to $TAG_COMMIT, but this workflow is building $COMMIT."
-                exit 1
-              fi
+              COMMIT=$(git rev-list -n 1 "$TAG")
             else
               git tag "$TAG" "$COMMIT"
               git push origin "$TAG"
             fi
 
             gh release create "$TAG" --title "Write.md $VERSION" --draft --generate-notes
-            echo "Created draft release $TAG at $COMMIT."
+            echo "Created draft release $TAG at tagged commit $COMMIT."
           fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
 
   build-macos:
     needs: prepare-release
@@ -204,18 +197,35 @@ jobs:
           VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           set -euo pipefail
-          RELEASE=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
-          test "$(echo "$RELEASE" | jq -r '.draft')" = "true"
-          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".dmg"))] | length')" -eq 1
-          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".zip"))] | length')" -eq 1
-          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".blockmap"))] | length')" -ge 2
-          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name == "latest-mac.yml")] | length')" -eq 1
-          test "$(echo "$RELEASE" | jq --arg version "$VERSION" '[.assets[] | select(.name != "latest-mac.yml" and (.name | contains($version)))] | length')" -ge 4
-          test "$(echo "$RELEASE" | jq 'all(.assets[]; .size > 0)')" = "true"
 
-          LATEST_MAC_ASSET_ID=$(echo "$RELEASE" | jq -r '.assets[] | select(.name == "latest-mac.yml") | .id')
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$LATEST_MAC_ASSET_ID" \
-            | grep -Fqx "version: $VERSION"
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          echo "Inspecting draft release $TAG."
+          RELEASE=$(gh release view "$TAG" --json isDraft,assets)
+          test "$(echo "$RELEASE" | jq -r '.isDraft')" = "true" \
+            || fail "Release $TAG is not a draft."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".dmg"))] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one DMG."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".zip"))] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one ZIP."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".blockmap"))] | length')" -ge 2 \
+            || fail "Release $TAG must contain at least two blockmaps."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name == "latest-mac.yml")] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one latest-mac.yml."
+          test "$(echo "$RELEASE" | jq --arg version "$VERSION" '[.assets[] | select(.name != "latest-mac.yml" and (.name | contains($version)))] | length')" -ge 4 \
+            || fail "Release assets do not consistently contain version $VERSION."
+          test "$(echo "$RELEASE" | jq 'all(.assets[]; .size > 0)')" = "true" \
+            || fail "Release $TAG contains an empty asset."
+
+          echo "Downloading latest-mac.yml from draft release $TAG."
+          VERIFY_DIR="$RUNNER_TEMP/release-verification"
+          mkdir -p "$VERIFY_DIR"
+          gh release download "$TAG" --pattern latest-mac.yml --dir "$VERIFY_DIR"
+          grep -Fqx "version: $VERSION" "$VERIFY_DIR/latest-mac.yml" \
+            || fail "Uploaded latest-mac.yml does not declare version $VERSION."
 
           gh release edit "$TAG" --draft=false
           echo "Published $TAG after signing, notarization, verification, and artifact upload completed."
