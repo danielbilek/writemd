@@ -1,11 +1,11 @@
 {
   "name": "write-md",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Minimalist markdown editor for macOS",
   "type": "module",
   "main": "./out/main/index.js",
   "author": "Daniel Bilek",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "scripts": {
     "postinstall": "node node_modules/electron/install.js",
     "dev": "electron-vite dev",
