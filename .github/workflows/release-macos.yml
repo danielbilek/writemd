@@ -204,7 +204,7 @@ jobs:
           }
 
           echo "Inspecting draft release $TAG."
-          RELEASE=$(gh release view "$TAG" --json isDraft,assets)
+          RELEASE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)
           test "$(echo "$RELEASE" | jq -r '.isDraft')" = "true" \
             || fail "Release $TAG is not a draft."
           test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".dmg"))] | length')" -eq 1 \
@@ -223,9 +223,9 @@ jobs:
           echo "Downloading latest-mac.yml from draft release $TAG."
           VERIFY_DIR="$RUNNER_TEMP/release-verification"
           mkdir -p "$VERIFY_DIR"
-          gh release download "$TAG" --pattern latest-mac.yml --dir "$VERIFY_DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest-mac.yml --dir "$VERIFY_DIR"
           grep -Fqx "version: $VERSION" "$VERIFY_DIR/latest-mac.yml" \
             || fail "Uploaded latest-mac.yml does not declare version $VERSION."
 
-          gh release edit "$TAG" --draft=false
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
           echo "Published $TAG after signing, notarization, verification, and artifact upload completed."
