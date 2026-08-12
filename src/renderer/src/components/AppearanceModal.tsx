@@ -566,7 +566,10 @@ export function AppearancePanel({
                           id="appearance-background-color"
                           label={theme.backgroundMode === 'unified' ? 'Background' : 'Editor'}
                           value={theme.backgroundColor}
-                          onChange={(backgroundColor) => onCustomThemeChange({ backgroundColor })}
+                          onChange={(backgroundColor) => onCustomThemeChange({
+                            backgroundColor,
+                            ...(theme.backgroundOpacity === 0 ? { backgroundOpacity: 1 } : {})
+                          })}
                         />
                         {theme.backgroundMode === 'regions' && (
                           <>
@@ -574,13 +577,19 @@ export function AppearancePanel({
                               id="appearance-header-background-color"
                               label="Header"
                               value={theme.headerBackgroundColor}
-                              onChange={(headerBackgroundColor) => onCustomThemeChange({ headerBackgroundColor })}
+                              onChange={(headerBackgroundColor) => onCustomThemeChange({
+                                headerBackgroundColor,
+                                ...(theme.headerBackgroundOpacity === 0 ? { headerBackgroundOpacity: 1 } : {})
+                              })}
                             />
                             <ColorControl
                               id="appearance-footer-background-color"
                               label="Footer"
                               value={theme.footerBackgroundColor}
-                              onChange={(footerBackgroundColor) => onCustomThemeChange({ footerBackgroundColor })}
+                              onChange={(footerBackgroundColor) => onCustomThemeChange({
+                                footerBackgroundColor,
+                                ...(theme.footerBackgroundOpacity === 0 ? { footerBackgroundOpacity: 1 } : {})
+                              })}
                             />
                           </>
                         )}

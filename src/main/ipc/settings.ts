@@ -15,6 +15,7 @@ import {
   type ViewMode
 } from '../../shared/types'
 import { syncBackgroundMediaAuthorizations } from '../media'
+import { applyNativeAppearance } from '../nativeAppearance'
 
 const store = new Store()
 let settingsChangedCallback: ((settings: Settings) => void) | undefined
@@ -200,6 +201,7 @@ function commitSettingsMutation(mutation: SettingsMutation): Settings {
   syncBackgroundMediaAuthorizations(settings.appearanceProfiles.flatMap((profile) => (
     profile.customTheme.backgroundMedia ? [profile.customTheme.backgroundMedia.id] : []
   )))
+  applyNativeAppearance(settings)
   broadcastSettings(settings)
   settingsChangedCallback?.(settings)
   return settings

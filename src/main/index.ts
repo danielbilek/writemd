@@ -12,6 +12,7 @@ import { registerCorrectionHandlers } from './ipc/corrections'
 import { registerBackgroundMediaHandlers, registerBackgroundMediaScheme } from './media'
 import { createMenu } from './menu'
 import { checkForUpdates, setupUpdater } from './updater'
+import { applyNativeAppearance } from './nativeAppearance'
 import type { BrowserWindow as BW } from 'electron'
 
 /** File paths waiting for a renderer window that can load them. */
@@ -145,6 +146,8 @@ app.on('open-file', (e, filePath) => {
 
 /** Create a new editor window. */
 function createWindow(): BW {
+  const settings = getStoredSettings()
+  applyNativeAppearance(settings)
   const backdropMode = getStoredBackdropMode()
   const win = new BrowserWindow({
     width: 900,
