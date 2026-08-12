@@ -1,6 +1,6 @@
 {
   "name": "write-md",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Minimalist markdown editor for macOS",
   "type": "module",
   "main": "./out/main/index.js",
