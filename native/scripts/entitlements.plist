@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <!-- The spelling check and the preview's code colours run in the system's JavaScript engine, which is several
+       times faster when it may compile what it runs. The Electron app had this and two wider ones; they are gone. -->
+  <key>com.apple.security.cs.allow-jit</key><true/>
+</dict>
+</plist>
