@@ -1,0 +1,15 @@
+// swift-tools-version:6.2
+import PackageDescription
+
+// The native Write.md. VimMode is source copied in (Vendor-Licenses/README.md), not a package.
+let package = Package(
+  name: "WriteMD",
+  platforms: [.macOS(.v14)],
+  targets: [
+    .target(name: "VimMode", exclude: ["DEVIATIONS.md"], swiftSettings: [.defaultIsolation(MainActor.self)]),
+    .testTarget(
+      name: "VimModeTests", dependencies: ["VimMode"],
+      resources: [.copy("vim_test.js"), .copy("suite.js"), .copy("swift-suite.js")],
+      swiftSettings: [.defaultIsolation(MainActor.self)]),
+  ]
+)

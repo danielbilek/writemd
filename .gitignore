@@ -35,3 +35,8 @@ coverage/
 *.swp
 *.swo
 *~
+
+# Swift build output
+native/.build/
+native/build/
+native/release/
