@@ -1,0 +1,60 @@
+# Publishes a release that "Release macOS" built and left as a draft: the same files, checked once more. From then on
+# every installed Write.md is offered it. Start it only after installing and trying the draft's disk image.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to publish, as in VERSION (for example 2.0.1). Its draft release must exist.
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+jobs:
+  publish-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          echo "Inspecting draft release $TAG."
+          RELEASE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)
+          test "$(echo "$RELEASE" | jq -r '.isDraft')" = "true" \
+            || fail "Release $TAG is not a draft."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".dmg"))] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one DMG."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".zip"))] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one ZIP."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name == "latest-mac.yml")] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one latest-mac.yml."
+          test "$(echo "$RELEASE" | jq --arg version "$VERSION" '[.assets[] | select(.name != "latest-mac.yml" and (.name | contains($version)))] | length')" -ge 2 \
+            || fail "Release assets do not consistently contain version $VERSION."
+          test "$(echo "$RELEASE" | jq 'all(.assets[]; .size > 0)')" = "true" \
+            || fail "Release $TAG contains an empty asset."
+
+          echo "Downloading latest-mac.yml from draft release $TAG."
+          VERIFY_DIR="$RUNNER_TEMP/release-verification"
+          mkdir -p "$VERIFY_DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest-mac.yml --dir "$VERIFY_DIR"
+          grep -Fqx "version: $VERSION" "$VERIFY_DIR/latest-mac.yml" \
+            || fail "Uploaded latest-mac.yml does not declare version $VERSION."
+
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "Published $TAG after signing, notarization, verification, and artifact upload completed."
