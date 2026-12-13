@@ -1,0 +1,237 @@
+/* The app: its windows and its menu bar, as the Electron app's main process (src/main/index.ts, menu.ts). */
+import AppKit
+import UniformTypeIdentifiers
+
+public final class WriteMDApp: NSObject, NSApplicationDelegate {
+  public let store: SettingsStore
+  public private(set) var controllers: [DocumentWindowController] = []
+  private var pendingPaths: [String] = []
+  private var launched = false
+  private var observer: NSObjectProtocol?
+  /// Its questions are sheets on the window that has the keys, or stand alone when none has.
+  public private(set) lazy var updater = Updater(environment: .live(window: { [weak self] in self?.keyController?.window ?? self?.controllers.first?.window }))
+
+  public init(store: SettingsStore = SettingsStore(fileURL: SettingsStore.standardFileURL())) {
+    self.store = store
+  }
+
+  /// Starts the app; does not return.
+  public static func run() -> Never {
+    let app = NSApplication.shared
+    let delegate = WriteMDApp()
+    app.delegate = delegate
+    app.setActivationPolicy(.regular)
+    withExtendedLifetime(delegate) { app.run() }
+    exit(0)
+  }
+
+  public func applicationDidFinishLaunching(_ notification: Notification) {
+    launched = true
+    rebuildMenu()
+    observer = NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.rebuildMenu() }
+    }
+    let first = newWindow()
+    // a file named on the command line: the first argument that is one, if Finder has not handed one over already
+    if pendingPaths.isEmpty {
+      for argument in CommandLine.arguments.dropFirst() where !argument.hasPrefix("-") {
+        let path = URL(fileURLWithPath: argument).standardizedFileURL.path
+        var isDirectory: ObjCBool = false
+        if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
+           FileManager.default.isReadableFile(atPath: path) {
+          pendingPaths.append(path)
+          break
+        }
+      }
+    }
+    flushPending(into: first)
+    NSApp.activate()
+    updater.start()
+  }
+
+  // MARK: windows
+
+  @discardableResult
+  public func newWindow() -> DocumentWindowController {
+    let controller = DocumentWindowController(store: store)
+    controller.onClose = { [weak self] closed in self?.controllers.removeAll { $0 === closed } }
+    controllers.append(controller)
+    controller.showWindow()
+    return controller
+  }
+
+  /// The window the menu acts on: the one that has the keys, and none when none has.
+  var keyController: DocumentWindowController? {
+    controllers.first { $0.window.isKeyWindow }
+  }
+
+  private func targetForFiles() -> DocumentWindowController {
+    keyController ?? controllers.first ?? newWindow()
+  }
+
+  private func flushPending(into controller: DocumentWindowController? = nil) {
+    guard launched, !pendingPaths.isEmpty else { return }
+    let target = controller ?? targetForFiles()
+    for path in pendingPaths { target.open(path: path) }
+    pendingPaths = []
+    target.showWindow()
+  }
+
+  /// From Finder, the Dock or "Open With".
+  public func application(_ application: NSApplication, open urls: [URL]) {
+    pendingPaths.append(contentsOf: urls.filter(\.isFileURL).map(\.path))
+    flushPending()
+  }
+
+  /// The app stays open with no window, as Mac apps do.
+  public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
+  public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+    if controllers.isEmpty { newWindow() }
+    return true
+  }
+
+  // MARK: the menu's actions
+
+  @objc func newWindowAction(_ sender: Any?) { newWindow() }
+  @objc func openAction(_ sender: Any?) { keyController?.open() }
+  @objc func saveAction(_ sender: Any?) { keyController?.save() }
+  @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
+  @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
+  @objc func togglePreviewAction(_ sender: Any?) { keyController?.togglePreview() }
+  @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
+  @objc func toggleCorrectionsAction(_ sender: Any?) {
+    guard keyController != nil else { return }
+    try? store.mutate(.correctionsEnabled(!store.settings.correctionsEnabled))
+  }
+  @objc func appearanceAction(_ sender: Any?) { keyController?.showAppearance() }
+  @objc func switchProfileAction(_ sender: NSMenuItem) {
+    guard let id = sender.representedObject as? String else { return }
+    try? store.mutate(.switchProfile(id))
+  }
+  @objc func openRecentAction(_ sender: NSMenuItem) {
+    guard let path = sender.representedObject as? String else { return }
+    keyController?.open(path: path)
+  }
+  @objc func clearRecentAction(_ sender: Any?) { store.clearRecentFiles() }
+  @objc func checkForUpdatesAction(_ sender: Any?) { updater.check(.manual) }
+
+  public func applicationWillTerminate(_ notification: Notification) {
+    updater.installOnQuit()
+  }
+
+  // MARK: the menu bar
+
+  public func rebuildMenu() {
+    NSApp.mainMenu = makeMenu()
+  }
+
+  func makeMenu() -> NSMenu {
+    let main = NSMenu()
+    func add(_ title: String, _ items: [NSMenuItem]) -> NSMenu {
+      let item = NSMenuItem(), menu = NSMenu(title: title)
+      items.forEach(menu.addItem)
+      item.submenu = menu
+      main.addItem(item)
+      return menu
+    }
+    func item(_ title: String, _ action: Selector?, _ key: String = "", _ modifiers: NSEvent.ModifierFlags = [.command],
+              target: AnyObject? = nil) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
+      item.keyEquivalentModifierMask = modifiers
+      item.target = target
+      return item
+    }
+    func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+      let menu = NSMenu(title: title)
+      items.forEach(menu.addItem)
+      item.submenu = menu
+      return item
+    }
+    func disabled(_ title: String) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+      item.isEnabled = false
+      return item
+    }
+
+    // Write.md
+    let profiles: [NSMenuItem] = store.settings.appearanceProfiles.isEmpty ? [disabled("No Profiles")]
+      : store.settings.appearanceProfiles.map { profile in
+        let entry = item(profile.name, #selector(switchProfileAction(_:)), target: self)
+        entry.representedObject = profile.id
+        entry.state = profile.id == store.settings.activeAppearanceProfileId ? .on : .off
+        return entry
+      }
+    let services = NSMenuItem(title: "Services", action: nil, keyEquivalent: "")
+    services.submenu = NSMenu(title: "Services")
+    NSApp.servicesMenu = services.submenu
+    _ = add("Write.md", [
+      item("About Write.md", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
+      item("Check for Updates...", #selector(checkForUpdatesAction(_:)), target: self),
+      .separator(),
+      item("Appearance...", #selector(appearanceAction(_:)), ",", target: self),
+      submenu("Profiles", profiles),
+      .separator(),
+      services,
+      .separator(),
+      item("Hide Write.md", #selector(NSApplication.hide(_:)), "h"),
+      item("Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option]),
+      item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
+      .separator(),
+      item("Quit Write.md", #selector(NSApplication.terminate(_:)), "q"),
+    ])
+
+    // File
+    var recent: [NSMenuItem] = []
+    if store.recentFiles.isEmpty {
+      recent = [disabled("No Recent Files")]
+    } else {
+      for (index, file) in store.recentFiles.enumerated() {
+        // the first nine take their number as their key
+        let entry = item(index < 9 ? "\(index + 1)  \(file.name)" : file.name, #selector(openRecentAction(_:)), target: self)
+        entry.representedObject = file.path
+        recent.append(entry)
+      }
+      recent.append(.separator())
+      recent.append(item("Clear Recent Files", #selector(clearRecentAction(_:)), target: self))
+    }
+    _ = add("File", [
+      item("New Window", #selector(newWindowAction(_:)), "n", target: self),
+      .separator(),
+      item("Open...", #selector(openAction(_:)), "o", target: self),
+      submenu("Open Recent", recent),
+      .separator(),
+      item("Save", #selector(saveAction(_:)), "s", target: self),
+      item("Save As...", #selector(saveAsAction(_:)), "s", [.command, .shift], target: self),
+    ])
+
+    _ = add("Edit", [
+      item("Undo", Selector(("undo:")), "z"),
+      item("Redo", Selector(("redo:")), "z", [.command, .shift]),
+      .separator(),
+      item("Cut", #selector(NSText.cut(_:)), "x"),
+      item("Copy", #selector(NSText.copy(_:)), "c"),
+      item("Paste", #selector(NSText.paste(_:)), "v"),
+      item("Select All", #selector(NSText.selectAll(_:)), "a"),
+    ])
+
+    _ = add("View", [
+      item("Toggle Split View", #selector(toggleSplitAction(_:)), "/", target: self),
+      item("Toggle Preview", #selector(togglePreviewAction(_:)), "p", target: self),
+      item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
+      item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
+      .separator(),
+      item("Toggle Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
+    ])
+
+    let window = add("Window", [
+      item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
+      item("Zoom", #selector(NSWindow.performZoom(_:))),
+      .separator(),
+      item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
+    ])
+    NSApp.windowsMenu = window
+    return main
+  }
+}

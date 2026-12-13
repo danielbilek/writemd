@@ -1,0 +1,547 @@
+/* One window: a text, its file, and the look of the active profile. The layers, from the back: the glass, the picture
+   or film, the background colour, then the editor between a header strip of 38 points and the status bar of 36, and a
+   border over everything. As the Electron app's index.ts, App.tsx, useFile.ts and global.css. */
+import AppKit
+import VimMode
+import WriteMDEditor
+import UniformTypeIdentifiers
+
+final class ColorView: NSView {
+  var color: NSColor? { didSet { layer?.backgroundColor = color?.cgColor } }
+  init() {
+    super.init(frame: .zero)
+    wantsLayer = true
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+public final class DocumentWindowController: NSObject, NSWindowDelegate {
+  public static let headerHeight: CGFloat = 38
+
+  public let window: NSWindow
+  public let store: SettingsStore
+  public let textView: MarkdownTextView
+  public let statusBar = StatusBarView()
+  public private(set) var palette: Palette
+
+  private let scrollView: NSScrollView
+  private let glass = NSVisualEffectView()
+  private let media = BackgroundMediaView()
+  private let tint = ColorView()
+  private let contentTint = ColorView()
+  private let headerTint = ColorView()
+  private let borderView = ColorView()
+  private let panes = NSStackView()
+  private let editorPane = NSView()
+  public let previewPane = NSView()
+  public let preview = PreviewView(frame: .zero)
+  private var syncingScroll = false
+  private let previewBorder = ColorView()
+  private let vimBar: VimBar
+  private var vimBarHeight: NSLayoutConstraint!
+  private var observers: [NSObjectProtocol] = []
+  private var appearanceObservation: NSKeyValueObservation?
+
+  // the document
+  public private(set) var path: String?
+  public private(set) var name = "Untitled.md"
+  private var savedContent = ""
+  private var autosave: Timer?
+  public var isDirty: Bool { textView.string != savedContent }
+
+  // what this window was toggled to: taken from the settings when it opens, as the Electron app's windows took them
+  public private(set) var viewMode: ViewMode
+  public private(set) var vimMode: Bool
+
+  var onClose: ((DocumentWindowController) -> Void)?
+  private var appearancePanel: AppearancePanelController?
+
+  // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
+  private var correctionsTimer: Timer?
+  private var correctionsSequence = 0
+  private var allCorrections: [EditorCorrection] = []
+  private var ignoredRules = Set<String>()
+  private var correctionPopup: CorrectionPopupController?
+  private var checking = false
+  public var visibleCorrections: [EditorCorrection] { allCorrections.filter { !ignoredRules.contains($0.ruleID) } }
+  public var isAppearanceOpen: Bool { appearancePanel != nil }
+
+  public init(store: SettingsStore) {
+    self.store = store
+    viewMode = store.settings.viewMode
+    vimMode = store.settings.vimMode
+    palette = Palette(settings: store.settings, systemIsDark: Self.systemIsDark)
+    (scrollView, textView) = MarkdownTextView.scrollable(frame: NSRect(x: 0, y: 0, width: 900, height: 626))
+    vimBar = VimBar(for: textView)
+    window = NSWindow(
+      contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+      styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+    super.init()
+
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
+    window.isOpaque = false
+    window.backgroundColor = .clear
+    window.hasShadow = false
+    window.isReleasedWhenClosed = false
+    window.tabbingMode = .disallowed
+    // the traffic lights set in from the corner, as Electron's hiddenInset: an empty toolbar is what moves them
+    let toolbar = NSToolbar(identifier: "WriteMD")
+    toolbar.showsBaselineSeparator = false
+    window.toolbar = toolbar
+    window.toolbarStyle = .unified
+    window.delegate = self
+    buildViews()
+    wireEditor()
+    applyAppearance()
+    applyViewMode()
+    applyVim()
+    updateTitle()
+    updateCounts()
+    window.setContentSize(NSSize(width: 900, height: 700))
+    window.contentMinSize = NSSize(width: 500, height: 400)
+    window.center()
+
+    observers.append(NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.applyAppearance() }
+    })
+    appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
+      DispatchQueue.main.async { self?.applyAppearance() }
+    }
+  }
+
+  static var systemIsDark: Bool {
+    NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+  }
+
+  // MARK: views
+
+  private func buildViews() {
+    let root = NSView()
+    root.wantsLayer = true
+    window.contentView = root
+
+    glass.material = .underWindowBackground
+    glass.blendingMode = .behindWindow
+    glass.state = .active
+    borderView.layer?.cornerRadius = 10
+    previewPane.isHidden = true
+
+    scrollView.automaticallyAdjustsContentInsets = false
+    panes.orientation = .horizontal
+    panes.distribution = .fillEqually
+    panes.spacing = 0
+    panes.addArrangedSubview(editorPane)
+    panes.addArrangedSubview(previewPane)
+
+    for view in [glass, media, tint, contentTint, headerTint, panes, statusBar, borderView] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      root.addSubview(view)
+    }
+    for view in [scrollView, vimBar] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      editorPane.addSubview(view)
+    }
+    preview.translatesAutoresizingMaskIntoConstraints = false
+    previewPane.addSubview(preview)
+    previewBorder.translatesAutoresizingMaskIntoConstraints = false
+    previewPane.addSubview(previewBorder)
+
+    func pin(_ view: NSView, inset: CGFloat = 0) {
+      NSLayoutConstraint.activate([
+        view.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: inset),
+        view.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -inset),
+        view.topAnchor.constraint(equalTo: root.topAnchor, constant: inset),
+        view.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -inset),
+      ])
+    }
+    pin(glass); pin(media, inset: 2); pin(tint); pin(borderView)
+    vimBarHeight = vimBar.heightAnchor.constraint(equalToConstant: 0)
+    NSLayoutConstraint.activate([
+      headerTint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      headerTint.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      headerTint.topAnchor.constraint(equalTo: root.topAnchor),
+      headerTint.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+
+      statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+
+      panes.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      panes.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+      panes.topAnchor.constraint(equalTo: root.topAnchor, constant: Self.headerHeight),
+      panes.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -StatusBarView.height),
+
+      contentTint.leadingAnchor.constraint(equalTo: panes.leadingAnchor),
+      contentTint.trailingAnchor.constraint(equalTo: panes.trailingAnchor),
+      contentTint.topAnchor.constraint(equalTo: panes.topAnchor),
+      contentTint.bottomAnchor.constraint(equalTo: panes.bottomAnchor),
+
+      scrollView.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: editorPane.topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: vimBar.topAnchor),
+      vimBar.leadingAnchor.constraint(equalTo: editorPane.leadingAnchor),
+      vimBar.trailingAnchor.constraint(equalTo: editorPane.trailingAnchor),
+      vimBar.bottomAnchor.constraint(equalTo: editorPane.bottomAnchor),
+
+      preview.leadingAnchor.constraint(equalTo: previewPane.leadingAnchor),
+      preview.trailingAnchor.constraint(equalTo: previewPane.trailingAnchor),
+      preview.topAnchor.constraint(equalTo: previewPane.topAnchor),
+      preview.bottomAnchor.constraint(equalTo: previewPane.bottomAnchor),
+      previewBorder.leadingAnchor.constraint(equalTo: previewPane.leadingAnchor),
+      previewBorder.topAnchor.constraint(equalTo: previewPane.topAnchor),
+      previewBorder.bottomAnchor.constraint(equalTo: previewPane.bottomAnchor),
+      previewBorder.widthAnchor.constraint(equalToConstant: 1),
+    ])
+  }
+
+  private func wireEditor() {
+    textView.onEdit = { [weak self] _, _ in
+      // the storage is still being changed when this is called
+      DispatchQueue.main.async { self?.textChanged() }
+    }
+    textView.onModeChange = { [weak self] _ in self?.showVimMode() }
+    textView.onCorrectionClick = { [weak self] correction, point in self?.showCorrectionPopup(correction, at: point) }
+    vimBar.onSave = { [weak self] in self?.save() }
+    vimBar.onChange = { [weak self] in self?.showVimBar() }
+    showVimBar()
+    // side by side, the two scroll together: each as far down its own length as the other
+    for fromEditor in [true, false] {
+      let clip = fromEditor ? scrollView.contentView : preview.scrollView.contentView
+      clip.postsBoundsChangedNotifications = true
+      observers.append(NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated { self?.scrolled(fromEditor: fromEditor) }
+      })
+    }
+  }
+
+  private func scrolled(fromEditor: Bool) {
+    guard viewMode == .split, !syncingScroll else { return }
+    let from = fromEditor ? scrollView : preview.scrollView
+    let target = fromEditor ? preview.scrollView : scrollView
+    func room(_ scroll: NSScrollView) -> CGFloat { (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height }
+    let sourceRoom = room(from), targetRoom = room(target)
+    guard sourceRoom > 0, targetRoom > 0 else { return }
+    let ratio = min(1, max(0, from.contentView.bounds.origin.y / sourceRoom))
+    syncingScroll = true
+    target.contentView.scroll(to: NSPoint(x: target.contentView.bounds.origin.x, y: (ratio * targetRoom).rounded()))
+    target.reflectScrolledClipView(target.contentView)
+    DispatchQueue.main.async { [weak self] in self?.syncingScroll = false }
+  }
+
+  private func updatePreview() {
+    guard viewMode != .unified else { return }
+    preview.show(textView.string, palette: palette)
+  }
+
+  /// Vim's line is there only while it has a command being typed or something to say: the Electron app showed vim's
+  /// mode in the status bar and nothing else of it until `:` or `/` was pressed.
+  private func showVimBar() {
+    let needed = vimMode && (vimBar.isPromptOpen || !vimBar.message.isEmpty)
+    vimBar.isHidden = !needed
+    vimBarHeight.isActive = !needed
+  }
+
+  // MARK: appearance
+
+  public func applyAppearance() {
+    let settings = store.settings
+    // light, dark or the system's, for the whole app, as Electron's nativeTheme.themeSource
+    switch settings.activeProfile.theme {
+    case .system: if NSApp.appearance != nil { NSApp.appearance = nil }
+    case .light: if NSApp.appearance?.name != .aqua { NSApp.appearance = NSAppearance(named: .aqua) }
+    case .dark: if NSApp.appearance?.name != .darkAqua { NSApp.appearance = NSAppearance(named: .darkAqua) }
+    }
+    palette = Palette(settings: settings, systemIsDark: Self.systemIsDark)
+    let theme = palette.theme
+    let regions = theme.backgroundMode == .regions
+
+    glass.isHidden = theme.backdropMode != .glass
+    media.show(theme.backgroundMedia)
+    // one colour over the whole window, or one for each of its three parts
+    tint.isHidden = regions
+    tint.color = palette.bg
+    contentTint.isHidden = !regions
+    contentTint.color = palette.bg
+    headerTint.isHidden = !regions
+    headerTint.color = palette.headerBg
+    borderView.isHidden = !theme.windowBorderVisible
+    borderView.layer?.borderWidth = theme.windowBorderWidth
+    borderView.layer?.borderColor = palette.windowBorder.cgColor
+    previewBorder.color = palette.border
+    statusBar.apply(palette)
+
+    var editor = EditorTheme()
+    editor.text = palette.text
+    editor.accent = palette.accent
+    editor.codeBackground = palette.codeBg
+    editor.selection = palette.accentSoft
+    editor.fontFamily = Self.editorFont(theme.fontFamily)
+    editor.fontSize = theme.fontSize
+    editor.lineHeight = theme.lineHeight
+    editor.contentWidth = theme.contentWidth
+    textView.theme = editor
+    textView.correctionColors = [.spelling: palette.error, .grammar: palette.info, .style: palette.warning]
+    textView.blockCursorLetterColor = palette.accentForeground
+    scheduleCorrections()
+    appearancePanel?.refresh(palette: palette)
+    updatePreview()
+  }
+
+  static func editorFont(_ id: String) -> EditorFontFamily {
+    switch id {
+    case "system": return .system
+    case "avenir": return .avenir
+    case "humanist": return .humanist
+    case "serif": return .serif
+    case "book": return .book
+    case "contemporary-serif": return .contemporarySerif
+    case "mono": return .mono
+    case "typewriter": return .typewriter
+    default: return id.hasPrefix("local:") ? .local(String(id.dropFirst(6))) : .system
+    }
+  }
+
+  /// ⌘, : the panel over the text; the text stays in use behind it.
+  public func showAppearance() {
+    guard appearancePanel == nil, let root = window.contentView else { return }
+    let previous = window.firstResponder
+    appearancePanel = AppearancePanelController(store: store, palette: palette, root: root, window: window) { [weak self] in
+      self?.closeAppearance(returningTo: previous)
+    }
+  }
+
+  var appearanceModelForTests: AppearanceModel? { appearancePanel?.model }
+  /// A window tall enough to show the whole of the panel in one picture.
+  func setContentHeightForTests(_ height: CGFloat) { window.setContentSize(NSSize(width: window.frame.width, height: height)) }
+
+  public func closeAppearance(returningTo responder: NSResponder? = nil) {
+    appearancePanel?.close()
+    appearancePanel = nil
+    window.makeFirstResponder((responder as? NSView)?.window === window ? responder : textView)
+  }
+
+  // MARK: views and vim
+
+  private func applyViewMode() {
+    editorPane.isHidden = viewMode == .preview
+    previewPane.isHidden = viewMode == .unified
+    updatePreview()
+  }
+
+  /// ⌘/: the editor beside the preview, or alone.
+  public func toggleSplitView() { setViewMode(viewMode == .split ? .unified : .split) }
+  /// ⌘P: the preview alone, or the editor alone.
+  public func togglePreview() { setViewMode(viewMode == .preview ? .unified : .preview) }
+
+  private func setViewMode(_ mode: ViewMode) {
+    viewMode = mode
+    applyViewMode()
+    try? store.mutate(.viewMode(mode))
+    if mode != .preview { window.makeFirstResponder(textView) }
+  }
+
+  public func toggleVim() {
+    vimMode.toggle()
+    applyVim()
+    try? store.mutate(.vimMode(vimMode))
+  }
+
+  private func applyVim() {
+    if vimMode, !textView.hasVim { textView.attachVim() }
+    if !vimMode, textView.hasVim { textView.detachVim() }
+    showVimMode()
+    showVimBar()
+  }
+
+  private func showVimMode() {
+    guard vimMode else { statusBar.vim = nil; return }
+    // the Electron app knew three: replace counted as insert, and each kind of visual as visual
+    statusBar.vim = textView.isInserting ? .insert : textView.mode.isVisual ? .visual : .normal
+  }
+
+  // MARK: corrections
+
+  private var lastCheckedText: String?
+  private var lastCheckedEnabled: Bool?
+
+  /// After a change to the text, or to whether corrections are on.
+  private func scheduleCorrections() {
+    let enabled = store.settings.correctionsEnabled
+    let text = textView.string
+    guard text != lastCheckedText || enabled != lastCheckedEnabled else { showCorrections(); return }
+    lastCheckedText = text
+    lastCheckedEnabled = enabled
+    correctionsTimer?.invalidate()
+    guard enabled, !text.allSatisfy(\.isWhitespace) else {
+      correctionsSequence += 1
+      allCorrections = []
+      checking = false
+      showCorrections()
+      return
+    }
+    correctionsTimer = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkNow() }
+    }
+  }
+
+  private func checkNow() {
+    correctionsSequence += 1
+    let sequence = correctionsSequence
+    let text = textView.string
+    checking = true
+    showCorrections()
+    SpellingEngine.shared.check(text) { [weak self] found in
+      guard let self, sequence == self.correctionsSequence else { return }
+      // what was typed while the check ran has moved the places; the next check, already waiting, puts them right
+      self.allCorrections = self.textView.string == text ? found : []
+      self.checking = false
+      self.showCorrections()
+    }
+  }
+
+  private func showCorrections() {
+    let enabled = store.settings.correctionsEnabled
+    let visible = enabled ? visibleCorrections : []
+    if textView.corrections != visible { textView.corrections = visible }
+    statusBar.correctionsStatus = !enabled ? nil : checking ? .checking : visible.isEmpty ? .clean : .issues(visible.count)
+  }
+
+  private func showCorrectionPopup(_ correction: EditorCorrection, at point: NSPoint) {
+    closeCorrectionPopup()
+    guard let root = window.contentView else { return }
+    var look = EditorTheme()
+    look.fontFamily = Self.editorFont(palette.theme.fontFamily)
+    correctionPopup = CorrectionPopupController(
+      correction: correction, at: point, root: root, window: window, palette: palette,
+      textFont: look.font(size: 14, weight: .regular, italic: false, monospace: false),
+      onApply: { [weak self] suggestion in
+        guard let self else { return }
+        self.closeCorrectionPopup()
+        self.allCorrections = self.textView.corrections   // where they are now, after what was typed since
+        self.textView.apply(correction, suggestion: suggestion)
+      },
+      onIgnore: { [weak self] in
+        self?.ignoredRules.insert(correction.ruleID)
+        self?.closeCorrectionPopup()
+        self?.showCorrections()
+      },
+      onClose: { [weak self] in self?.closeCorrectionPopup() })
+  }
+
+  private func closeCorrectionPopup() {
+    correctionPopup?.close()
+    correctionPopup = nil
+  }
+
+  // MARK: the document
+
+  private func textChanged() {
+    updateTitle()
+    updateCounts()
+    scheduleCorrections()
+    updatePreview()
+    // a text with a file is saved a second after the typing stops; one without is never saved by itself
+    autosave?.invalidate()
+    guard path != nil, isDirty else { return }
+    autosave = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.writeToPath() }
+    }
+  }
+
+  private func updateCounts() {
+    statusBar.wordCount = StatusBarView.wordCount(of: textView.string)
+  }
+
+  private func updateTitle() {
+    let dirty = isDirty
+    window.title = (dirty ? "● " : "") + name + " — Write.md"
+    window.isDocumentEdited = false   // the Electron app's close button never showed a dot
+    statusBar.isDirty = dirty
+    statusBar.name = name
+  }
+
+  private func show(path: String, content: String) {
+    autosave?.invalidate()
+    self.path = path
+    name = (path as NSString).lastPathComponent
+    savedContent = content
+    textView.load(content)   // no undo back past a file's opening
+    if vimMode { showVimMode() }
+    updateTitle()
+    updateCounts()
+    scheduleCorrections()
+    updatePreview()
+  }
+
+  /// ⌘O. The text in the window is replaced without a question, as in the Electron app.
+  public func open() {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = true
+    panel.canChooseDirectories = false
+    panel.allowsMultipleSelection = false
+    panel.allowedContentTypes = ["md", "markdown", "txt", "mdx"].compactMap { UTType(filenameExtension: $0) }
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    open(path: url.path)
+  }
+
+  /// Returns false, and changes nothing, when the file cannot be read.
+  @discardableResult
+  public func open(path: String) -> Bool {
+    guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+    store.addRecentFile(path: path)
+    show(path: path, content: content)
+    return true
+  }
+
+  /// ⌘S: to the file, or to one asked for when the text has none yet.
+  public func save() {
+    guard path != nil else { saveAs(); return }
+    writeToPath()
+  }
+
+  private func writeToPath() {
+    autosave?.invalidate()
+    guard let path else { return }
+    let content = textView.string
+    guard (try? content.write(toFile: path, atomically: false, encoding: .utf8)) != nil else { return }
+    savedContent = content
+    updateTitle()
+  }
+
+  /// ⇧⌘S.
+  public func saveAs() {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "untitled.md"
+    panel.allowedContentTypes = [UTType(filenameExtension: "md")].compactMap { $0 }
+    guard panel.runModal() == .OK, let url = panel.url else { return }
+    let content = textView.string
+    guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return }
+    store.addRecentFile(path: url.path)
+    autosave?.invalidate()
+    path = url.path
+    name = url.lastPathComponent
+    savedContent = content
+    updateTitle()
+  }
+
+  public func showWindow() {
+    window.makeKeyAndOrderFront(nil)
+    window.makeFirstResponder(textView)
+  }
+
+  public func windowWillClose(_ notification: Notification) {
+    autosave?.invalidate()
+    observers.forEach(NotificationCenter.default.removeObserver(_:))
+    observers = []
+    appearanceObservation = nil
+    correctionsTimer?.invalidate()
+    closeCorrectionPopup()
+    appearancePanel?.close()
+    appearancePanel = nil
+    media.show(nil)
+    onClose?(self)
+  }
+}

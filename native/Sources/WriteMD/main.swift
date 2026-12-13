@@ -1,0 +1,3 @@
+import WriteMDKit
+
+WriteMDApp.run()

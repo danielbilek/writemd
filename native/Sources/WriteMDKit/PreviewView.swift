@@ -1,0 +1,192 @@
+/* The preview pane: the rendered text in a column of its own, read and selected but not edited. */
+import AppKit
+
+/// Draws what text alone cannot: the tint behind inline code, the box of a code block, a quote's bar, a rule.
+nonisolated final class PreviewLayoutManager: NSLayoutManager {
+  nonisolated(unsafe) var palette: Palette?
+  /// The size of the body's letters: paddings are counted in it.
+  nonisolated(unsafe) var fontSize: CGFloat = 16
+
+  override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    guard let storage = textStorage, let container = textContainers.first, let palette, glyphsToShow.length > 0 else { return }
+    let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+    let width = container.size.width
+    let whole = NSRange(location: 0, length: storage.length)
+
+    // code blocks: one box around all the lines of each
+    storage.enumerateAttribute(.previewCodeBlock, in: shown, options: [.longestEffectiveRangeNotRequired]) { value, range, _ in
+      guard let box = value as? PreviewBox else { return }
+      var full = NSRange()
+      _ = storage.attribute(.previewCodeBlock, at: range.location, longestEffectiveRange: &full, in: whole)
+      let glyphs = self.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let first = self.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+      let last = self.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+      let rect = NSRect(x: box.left + origin.x, y: first.minY + box.marginTop + origin.y, width: width - box.left,
+                        height: last.maxY - first.minY - box.marginTop)
+      let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
+      palette.bgElevated.setFill()
+      path.fill()
+      palette.border.setStroke()
+      path.stroke()
+    }
+
+    // inline code: padding 2px 6px, radius 4px; the 6px is not room in the line here, so the tint reaches 3px out
+    palette.codeBg.setFill()
+    storage.enumerateAttribute(.previewInlineCode, in: shown) { value, range, _ in
+      guard value != nil else { return }
+      let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      self.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+        let part = NSIntersectionRange(glyphs, lineGlyphs)
+        guard part.length > 0 else { return }
+        let bounds = self.boundingRect(forGlyphRange: part, in: container)
+        let font = storage.attribute(.font, at: self.characterIndexForGlyph(at: part.location), effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 13)
+        let baseline = fragment.minY + self.location(forGlyphAt: part.location).y
+        let rect = NSRect(x: bounds.minX - 3 + origin.x, y: baseline - font.ascender - 2 + origin.y,
+                          width: bounds.width + 6, height: font.ascender - font.descender + 4)
+        NSBezierPath(roundedRect: rect, xRadius: 4, yRadius: 4).fill()
+      }
+    }
+
+    // quotes: a bar down the left of each, unbroken over the spaces between its paragraphs
+    storage.enumerateAttribute(.previewQuoteBars, in: shown, options: [.longestEffectiveRangeNotRequired]) { value, range, _ in
+      guard let bars = value as? [NSNumber], !bars.isEmpty else { return }
+      var full = NSRange()
+      _ = storage.attribute(.previewQuoteBars, at: range.location, longestEffectiveRange: &full, in: whole)
+      let glyphs = self.glyphRange(forCharacterRange: full, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let first = self.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+      let last = self.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+      let style = storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil) as? NSParagraphStyle
+      let top = first.minY + (style?.paragraphSpacingBefore ?? 0)
+      palette.accent.setFill()
+      for bar in bars {
+        NSRect(x: CGFloat(bar.doubleValue) + origin.x, y: top + origin.y, width: 3, height: last.maxY - top).fill()
+      }
+    }
+
+    // rules
+    palette.borderStrong.setFill()
+    storage.enumerateAttribute(.previewRule, in: shown) { value, range, _ in
+      guard value != nil else { return }
+      let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      guard glyphs.length > 0 else { return }
+      let fragment = self.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+      let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
+      NSRect(x: (style?.headIndent ?? 0) + origin.x, y: fragment.maxY - 1 + origin.y, width: width - (style?.headIndent ?? 0), height: 1).fill()
+    }
+  }
+}
+
+public final class PreviewTextView: NSTextView {
+  static let topPadding: CGFloat = 60, bottomPadding: CGFloat = 200, sidePadding: CGFloat = 40
+  var contentWidth: CGFloat = 720 { didSet { layOutColumn() } }
+
+  public override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: Self.topPadding) }
+
+  func layOutColumn() {
+    guard let container = textContainer else { return }
+    let width = enclosingScrollView?.contentSize.width ?? bounds.width
+    let column = max(80, min(contentWidth, width - 2 * Self.sidePadding))
+    let side = max(Self.sidePadding, ((width - column) / 2).rounded(.down))
+    let inset = NSSize(width: side, height: (Self.topPadding + Self.bottomPadding) / 2)
+    PreviewImageCell.maxWidth = column
+    if container.size.width != column { container.size = NSSize(width: column, height: .greatestFiniteMagnitude) }
+    if textContainerInset != inset { textContainerInset = inset }
+  }
+
+  public override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    layOutColumn()
+  }
+}
+
+public final class PreviewView: NSView, NSTextViewDelegate {
+  public let scrollView = NSScrollView()
+  public let textView: PreviewTextView
+  private let storage = NSTextStorage()
+  private let layout = PreviewLayoutManager()
+  private let images = PreviewImages()
+  private var markdown = ""
+  private var palette: Palette?
+  private var pending = false
+
+  public override init(frame: NSRect) {
+    let container = NSTextContainer(size: NSSize(width: 640, height: CGFloat.greatestFiniteMagnitude))
+    container.widthTracksTextView = false
+    container.lineFragmentPadding = 0
+    storage.addLayoutManager(layout)
+    layout.addTextContainer(container)
+    textView = PreviewTextView(frame: NSRect(x: 0, y: 0, width: 720, height: 480), textContainer: container)
+    super.init(frame: frame)
+
+    textView.isEditable = false
+    textView.isSelectable = true
+    textView.isRichText = true
+    textView.drawsBackground = false
+    textView.isVerticallyResizable = true
+    textView.isHorizontallyResizable = false
+    textView.autoresizingMask = [.width]
+    textView.minSize = .zero
+    textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    textView.delegate = self
+    textView.isAutomaticLinkDetectionEnabled = false
+    textView.displaysLinkToolTips = false
+
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = false
+    scrollView.drawsBackground = false
+    scrollView.scrollerStyle = .overlay
+    scrollView.automaticallyAdjustsContentInsets = false
+    scrollView.documentView = textView
+    scrollView.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(scrollView)
+    NSLayoutConstraint.activate([
+      scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+      scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+      scrollView.topAnchor.constraint(equalTo: topAnchor),
+      scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+    ])
+    images.onChange = { [weak self] in self?.setNeedsRender() }
+  }
+  public required init?(coder: NSCoder) { fatalError() }
+
+  public func show(_ markdown: String, palette: Palette) {
+    guard markdown != self.markdown || palette != self.palette else { return }
+    self.markdown = markdown
+    self.palette = palette
+    setNeedsRender()
+  }
+
+  /// Many changes in one turn of the app are one rendering.
+  private func setNeedsRender() {
+    guard !pending else { return }
+    pending = true
+    DispatchQueue.main.async { [weak self] in self?.renderNow() }
+  }
+
+  public func renderNow() {
+    pending = false
+    guard let palette else { return }
+    layout.palette = palette
+    layout.fontSize = palette.theme.fontSize
+    textView.contentWidth = palette.theme.contentWidth
+    textView.linkTextAttributes = [.foregroundColor: palette.accent, .cursor: NSCursor.pointingHand]
+    textView.selectedTextAttributes = [.backgroundColor: palette.accentSoft]
+    let offset = scrollView.contentView.bounds.origin
+    storage.setAttributedString(PreviewRenderer(palette: palette, images: images).render(markdown))
+    scrollView.contentView.scroll(to: offset)
+    scrollView.reflectScrolledClipView(scrollView.contentView)
+  }
+
+  /// A link opens in the browser when it is a web or mail address; anything else does nothing.
+  public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
+    let url = link as? URL ?? (link as? String).flatMap(URL.init(string:))
+    if let url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
+    return true
+  }
+
+  /// For tests: the page as it is set.
+  var rendered: NSAttributedString { storage }
+}

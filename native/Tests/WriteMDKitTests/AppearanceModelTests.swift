@@ -1,0 +1,119 @@
+import AppKit
+import Foundation
+import Testing
+@testable import WriteMDKit
+
+/// What the appearance panel does to the settings, control by control.
+@MainActor struct AppearanceModelTests {
+  let folder: URL
+  let store: SettingsStore
+  let model: AppearanceModel
+
+  init() {
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)")
+    store = SettingsStore(fileURL: folder.appendingPathComponent("config.json"))
+    model = AppearanceModel(store: store, palette: Palette(settings: store.settings, systemIsDark: true))
+  }
+
+  func sync(systemIsDark: Bool = true) { model.refresh(palette: Palette(settings: store.settings, systemIsDark: systemIsDark)) }
+
+  @Test func everyChangeIsSavedAtOnce() {
+    model.patch { $0.fontSize = 19 }
+    #expect(SettingsStore(fileURL: store.fileURL).settings.activeProfile.customTheme.fontSize == 19)
+  }
+
+  @Test func anUntouchedProfileTakesThePaletteOfTheModeItIsSwitchedTo() {
+    model.setThemeMode(.light)
+    sync()
+    #expect(store.settings.activeProfile.theme == .light)
+    #expect(store.settings.activeProfile.customTheme.textColor == "#1c1c1e")
+    #expect(store.settings.activeProfile.customTheme.backgroundColor == "#ffffff")
+    #expect(model.resolvedTheme == .light)
+  }
+
+  @Test func aChangedProfileKeepsItsColoursWhenItsModeChanges() {
+    model.patch { $0.accentColor = "#ff0000" }
+    sync()
+    model.setThemeMode(.light)
+    sync()
+    #expect(store.settings.activeProfile.customTheme.textColor == "#ebebf5")
+    #expect(store.settings.activeProfile.customTheme.accentColor == "#ff0000")
+  }
+
+  @Test func resetGivesTheDefaultsOfTheProfilesMode() {
+    model.patch { $0.accentColor = "#ff0000"; $0.fontSize = 22; $0.fontFamily = "mono" }
+    sync()
+    model.reset()
+    #expect(store.settings.activeProfile.customTheme == .dark)
+    try? store.mutate(.activeProfileTheme(.system))
+    sync(systemIsDark: false)
+    model.reset()
+    #expect(store.settings.activeProfile.customTheme == .light)   // on System: what the system is now
+  }
+
+  @Test func profilesAreMadeRenamedCopiedAndDeleted() {
+    model.startNameEdit(.create)
+    #expect(model.nameDraft == "")
+    model.nameDraft = "   "
+    model.submitName()
+    #expect(store.settings.appearanceProfiles.count == 1)   // a blank name does nothing
+    #expect(model.nameMode == .create)
+    model.nameDraft = "  Night  "
+    model.submitName()
+    sync()
+    #expect(store.settings.appearanceProfiles.map(\.name) == ["Default", "Night"])
+    #expect(model.profile.name == "Night")
+    #expect(model.profile.theme == .system)
+    #expect(model.profile.id.wholeMatch(of: /[0-9a-f-]{36}/) != nil)
+    #expect(model.nameMode == nil)
+
+    model.startNameEdit(.rename)
+    #expect(model.nameDraft == "Night")
+    model.nameDraft = "Dusk"
+    model.submitName()
+    sync()
+    #expect(model.profile.name == "Dusk")
+
+    model.duplicate()
+    sync()
+    #expect(store.settings.appearanceProfiles.map(\.name) == ["Default", "Dusk", "Dusk Copy"])
+    #expect(model.profile.name == "Dusk Copy")
+
+    model.delete()
+    sync()
+    #expect(store.settings.appearanceProfiles.map(\.name) == ["Default", "Dusk"])
+    #expect(model.profile.name == "Dusk")
+    model.switchProfile(store.settings.appearanceProfiles[0].id)
+    sync()
+    #expect(model.profile.name == "Default")
+  }
+
+  @Test func escapeClosesTheMenuFirstThenThePanel() {
+    var closed = 0
+    model.onClose = { closed += 1 }
+    model.menuOpen = true
+    model.escape()
+    #expect(!model.menuOpen)
+    #expect(closed == 0)
+    model.escape()
+    #expect(closed == 1)
+  }
+
+  @Test func installedFontsAreListedSortedAndSearched() {
+    #expect(model.families.isEmpty)
+    model.browseFonts()
+    #expect(model.fontStatus == .loaded)
+    #expect(model.families.count > 10)
+    #expect(model.families == model.families.sorted { $0.localizedCompare($1) == .orderedAscending })
+    #expect(Set(model.families).count == model.families.count)
+    model.fontSearch = "  HELVET "
+    #expect(!model.filteredFamilies.isEmpty)
+    #expect(model.filteredFamilies.allSatisfy { $0.lowercased().contains("helvet") })
+  }
+
+  @Test func numbersAreShownAsJavaScriptWroteThem() {
+    #expect(AppearancePanel.number(1) == "1")
+    #expect(AppearancePanel.number(1.5) == "1.5")
+    #expect(AppearancePanel.number(720) == "720")
+  }
+}

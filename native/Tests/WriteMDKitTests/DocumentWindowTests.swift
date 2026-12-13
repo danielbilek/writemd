@@ -1,0 +1,303 @@
+import AppKit
+import Foundation
+import Testing
+import VimMode
+@testable import WriteMDKit
+
+/// A window nobody sees (it is never put on screen), with settings in a folder of its own.
+@MainActor struct DocumentWindowTests {
+  let folder: URL
+  let store: SettingsStore
+  let controller: DocumentWindowController
+
+  init() {
+    _ = NSApplication.shared
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    store = SettingsStore(fileURL: folder.appendingPathComponent("config.json"))
+    controller = DocumentWindowController(store: store)
+  }
+
+  func file(_ name: String, _ content: String) -> String {
+    let url = folder.appendingPathComponent(name)
+    try? content.write(to: url, atomically: true, encoding: .utf8)
+    return url.path
+  }
+
+  /// Timers and the main queue's next turn, which the editor and the autosave wait for.
+  nonisolated func pump() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+
+  func settle(_ seconds: Double = 0.1) async {
+    let end = Date(timeIntervalSinceNow: seconds)
+    while Date() < end {
+      pump()
+      try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+  }
+
+  @Test func aNewWindowIsAnUntitledEmptyText() {
+    #expect(controller.name == "Untitled.md")
+    #expect(controller.path == nil)
+    #expect(!controller.isDirty)
+    #expect(controller.window.title == "Untitled.md — Write.md")
+    #expect(controller.statusBar.wordCount == 0)
+    #expect(controller.window.minSize == NSSize(width: 500, height: 400))
+    #expect(controller.window.frame.size.width == 900)
+  }
+
+  @Test func wordsAreCountedAsTheElectronAppCountedThem() {
+    #expect(StatusBarView.wordCount(of: "") == 0)
+    #expect(StatusBarView.wordCount(of: "   \n ") == 0)
+    #expect(StatusBarView.wordCount(of: "one") == 1)
+    #expect(StatusBarView.wordCount(of: "  one two\n\nthree ") == 3)
+    #expect(StatusBarView.wordCount(of: "# Title **bold**") == 3)
+  }
+
+  @Test func openingAFileShowsItAndRemembersIt() async {
+    let path = file("note.md", "# Hello\n\nthree more words\n")
+    #expect(controller.open(path: path))
+    #expect(controller.textView.string == "# Hello\n\nthree more words\n")
+    #expect(controller.name == "note.md")
+    #expect(controller.window.title == "note.md — Write.md")
+    #expect(controller.statusBar.wordCount == 5)
+    #expect(!controller.isDirty)
+    #expect(store.recentFiles.first?.path == path)
+    #expect(controller.textView.undoManager?.canUndo == false)
+    #expect(!controller.open(path: folder.appendingPathComponent("missing.md").path))
+    #expect(controller.name == "note.md")
+  }
+
+  @Test func anEditMakesItDirtyAndASecondLaterItIsSaved() async throws {
+    let path = file("auto.md", "start\n")
+    controller.open(path: path)
+    controller.textView.insertText("more ", replacementRange: NSRange(location: 0, length: 0))
+    await settle()
+    #expect(controller.isDirty)
+    #expect(controller.window.title == "● auto.md — Write.md")
+    #expect(controller.statusBar.isDirty)
+    #expect(try String(contentsOfFile: path, encoding: .utf8) == "start\n")
+    await settle(1.3)
+    #expect(try String(contentsOfFile: path, encoding: .utf8) == "more start\n")
+    #expect(!controller.isDirty)
+    #expect(controller.window.title == "auto.md — Write.md")
+  }
+
+  @Test func undoingBackToTheSavedTextMakesItCleanAgain() async {
+    controller.open(path: file("clean.md", "same\n"))
+    controller.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+    await settle()
+    #expect(controller.isDirty)
+    controller.textView.insertText("", replacementRange: NSRange(location: 0, length: 1))
+    await settle()
+    #expect(!controller.isDirty)
+    #expect(controller.window.title == "clean.md — Write.md")
+  }
+
+  @Test func anUntitledTextIsNeverSavedByItself() async {
+    controller.textView.insertText("words here", replacementRange: NSRange(location: 0, length: 0))
+    await settle(1.3)
+    #expect(controller.isDirty)
+    #expect(controller.path == nil)
+    #expect(controller.statusBar.wordCount == 2)
+  }
+
+  @Test func theViewsToggleAsTheElectronAppsDid() {
+    #expect(controller.viewMode == .unified)
+    controller.toggleSplitView()
+    #expect(controller.viewMode == .split)
+    #expect(store.settings.viewMode == .split)
+    #expect(!controller.previewPane.isHidden)
+    controller.togglePreview()          // from split: to the preview alone
+    #expect(controller.viewMode == .preview)
+    controller.toggleSplitView()        // from the preview: to split
+    #expect(controller.viewMode == .split)
+    controller.toggleSplitView()
+    #expect(controller.viewMode == .unified)
+    #expect(controller.previewPane.isHidden)
+    controller.togglePreview()
+    controller.togglePreview()
+    #expect(controller.viewMode == .unified)
+  }
+
+  @Test func vimShowsItsModeInTheStatusBar() {
+    #expect(controller.statusBar.vim == nil)
+    controller.toggleVim()
+    #expect(store.settings.vimMode)
+    #expect(controller.textView.hasVim)
+    #expect(controller.statusBar.vim == .normal)
+    controller.window.makeFirstResponder(controller.textView)
+    let i = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                             windowNumber: controller.window.windowNumber, context: nil, characters: "i",
+                             charactersIgnoringModifiers: "i", isARepeat: false, keyCode: 34)!
+    controller.textView.keyDown(with: i)
+    #expect(controller.statusBar.vim == .insert)
+    controller.toggleVim()
+    #expect(controller.statusBar.vim == nil)
+    #expect(!controller.textView.hasVim)
+  }
+
+  @Test func aProfilesLookReachesTheEditor() throws {
+    var theme = CustomTheme.dark
+    theme.accentColor = "#ff8800"
+    theme.fontSize = 20
+    theme.contentWidth = 600
+    theme.fontFamily = "mono"
+    try store.mutate(.activeProfileCustomTheme(theme))
+    controller.applyAppearance()
+    #expect(controller.textView.theme.fontSize == 20)
+    #expect(controller.textView.theme.contentWidth == 600)
+    #expect(controller.textView.theme.accent.isSame(as: RGB(hex: "#ff8800")!.color()))
+    #expect(controller.palette.theme.accentColor == "#ff8800")
+  }
+
+  @Test func aBackgroundPictureIsDecodedForTheWindowNotAtItsFullSize() async throws {
+    // a picture as large as a camera's
+    let size = NSSize(width: 6000, height: 4000)
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 6000, pixelsHigh: 4000, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                               isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    rep.size = size
+    let url = folder.appendingPathComponent("large.png")
+    try rep.representation(using: .png, properties: [:])!.write(to: url)
+    #expect(BackgroundMediaView.pixelSize(of: url.path) == CGSize(width: 6000, height: 4000))
+
+    let view = BackgroundMediaView()
+    view.frame = NSRect(x: 0, y: 0, width: 900, height: 700)
+    // 900 by 700 points on a screen of two pixels a point: the picture must cover 1800 by 1400, so its long side is 2100,
+    // and a tenth more
+    let scale = NSScreen.main?.backingScaleFactor ?? 2
+    #expect(view.neededSide(for: CGSize(width: 6000, height: 4000)) == Int((6000 * (700 / 4000.0) * scale * 1.1).rounded(.up)))
+    #expect(view.neededSide(for: CGSize(width: 800, height: 600)) == 800)   // never more than the picture has
+    view.show(BackgroundMedia(id: "a1", name: "large.png", path: url.path, kind: .image))
+    #expect(view.decodedSide == view.neededSide(for: CGSize(width: 6000, height: 4000)))
+    #expect(view.decodedSide < 3000)
+    // the window made much larger: the picture is decoded again, larger
+    view.setFrameSize(NSSize(width: 1800, height: 1400))
+    await settle(0.6)
+    #expect(view.decodedSide > 4000)
+    view.show(nil)
+  }
+
+  @Test func theMenuIsTheElectronAppsMenu() {
+    let app = WriteMDApp(store: store)
+    store.addRecentFile(path: "/tmp/a.md")
+    let menu = app.makeMenu()
+    #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "View", "Window"])
+    func titles(_ index: Int) -> [String] { menu.items[index].submenu!.items.map { $0.isSeparatorItem ? "-" : $0.title } }
+    #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Appearance...", "Profiles", "-", "Services", "-",
+                          "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
+    #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "-", "Save", "Save As..."])
+    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"])
+    #expect(titles(3) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "-", "Toggle Full Screen"])
+    #expect(titles(4) == ["Minimize", "Zoom", "-", "Bring All to Front"])
+    let recent = menu.items[1].submenu!.items[3].submenu!.items
+    #expect(recent.map { $0.isSeparatorItem ? "-" : $0.title } == ["1  a.md", "-", "Clear Recent Files"])
+    let profiles = menu.items[0].submenu!.items[4].submenu!.items
+    #expect(profiles.map(\.title) == ["Default"])
+    #expect(profiles[0].state == .on)
+    let view = menu.items[3].submenu!.items
+    #expect(view[0].keyEquivalent == "/")
+    #expect(view[1].keyEquivalent == "p")
+    #expect(view[2].keyEquivalent == "v" && view[2].keyEquivalentModifierMask == [.command, .shift])
+  }
+
+  /// A picture of the window's content, drawn without the window being on screen, for a person to look at.
+  /// Written only when WRITEMD_SNAPSHOT_DIR is set. The glass behind the window is not in it: that is the system's.
+  @Test func snapshots() async throws {
+    guard let directory = ProcessInfo.processInfo.environment["WRITEMD_SNAPSHOT_DIR"] else { return }
+    let sample = """
+      # Write.md, native
+
+      A paragraph with **bold**, *italic*, ~~struck~~ and `inline code`, a [link](https://writemd.app) and a bare
+      https://example.com address. Marks stay visible, only dimmed.
+
+      ## Second heading
+
+      - a list item
+      - [ ] a task
+      1. numbered
+
+      > A quote with *emphasis*.
+
+      ### Third heading
+
+      ```swift
+      let answer = 42
+      ```
+
+      | Column | Other |
+      |--------|-------|
+      | cell   | `x`   |
+      """
+    func shoot(_ name: String, background: NSColor) throws {
+      let view = controller.window.contentView!
+      controller.window.layoutIfNeeded()
+      view.layoutSubtreeIfNeeded()
+      let size = view.bounds.size
+      let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2,
+                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+      rep.size = size
+      let context = NSGraphicsContext(bitmapImageRep: rep)!
+      NSGraphicsContext.saveGraphicsState()
+      NSGraphicsContext.current = context
+      background.setFill()
+      NSRect(origin: .zero, size: size).fill()
+      NSGraphicsContext.restoreGraphicsState()
+      view.cacheDisplay(in: view.bounds, to: rep)
+      try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+    controller.open(path: file("Sample.md", sample + "\n\nA sentance with a mispelled word.\n"))
+    await settle(1.4)   // the corrections' check has run
+    try shoot("1-default-dark.png", background: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.15, alpha: 1))
+    // the end of the text, where the misspelled words are, with the popup a click on one opens
+    controller.textView.scrollToEndOfDocument(nil)
+    await settle(0.2)
+    if let correction = controller.textView.corrections.first {
+      controller.textView.onCorrectionClick?(correction, NSPoint(x: 300, y: 330))
+      await settle(0.2)
+      try shoot("9-corrections.png", background: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.15, alpha: 1))
+      NSApp.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: controller.window.windowNumber,
+                                       context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
+    }
+    controller.textView.scrollToBeginningOfDocument(nil)
+    controller.toggleVim()
+    await settle(0.2)
+    try shoot("2-vim.png", background: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.15, alpha: 1))
+    var theme = CustomTheme.dark
+    theme.backgroundMode = .regions
+    theme.backgroundColor = "#14141c"; theme.backgroundOpacity = 0.9
+    theme.headerBackgroundColor = "#2a1a3a"; theme.headerBackgroundOpacity = 1
+    theme.footerBackgroundColor = "#1a2a3a"; theme.footerBackgroundOpacity = 1
+    theme.windowBorderVisible = true; theme.windowBorderWidth = 2; theme.windowBorderColor = "#ff8800"
+    theme.accentColor = "#ff8800"; theme.fontFamily = "serif"; theme.fontSize = 18
+    try store.mutate(.activeProfileCustomTheme(theme))
+    await settle(0.2)
+    try shoot("3-regions-serif.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
+    try store.mutate(.activeProfileCustomTheme(.light))
+    try store.mutate(.activeProfileTheme(.light))
+    await settle(0.2)
+    try shoot("4-light.png", background: .white)
+    controller.toggleSplitView()
+    await settle(0.4)
+    try shoot("7-split-light.png", background: .white)
+    controller.togglePreview()
+    await settle(0.4)
+    try shoot("8-preview-light.png", background: .white)
+    controller.togglePreview()
+    controller.showAppearance()
+    await settle(0.4)
+    try shoot("5-panel-light.png", background: .white)
+    try store.mutate(.activeProfileTheme(.dark))
+    try store.mutate(.activeProfileCustomTheme(theme))
+    await settle(0.4)
+    try shoot("6-panel-dark-regions.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
+    // the fonts list and the two text fields of the panel
+    controller.appearanceModelForTests?.browseFonts()
+    controller.appearanceModelForTests?.startNameEdit(.rename)
+    controller.setContentHeightForTests(1500)
+    await settle(0.6)
+    try shoot("10-panel-fields.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
+    controller.closeAppearance()
+    NSApp.appearance = nil
+  }
+}
