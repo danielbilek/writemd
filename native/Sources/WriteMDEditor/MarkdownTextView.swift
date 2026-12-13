@@ -1,0 +1,621 @@
+/* Write.md's editor: a text view that shows a Markdown text styled and whole. Nothing is hidden or rendered; the marks
+   are dimmed, and headings, emphasis, code and links take their look. Vim's keys come from VimTextView, which it is.
+   On TextKit 1, which vim's keys are fast on. */
+import AppKit
+import VimMode
+
+extension NSAttributedString.Key {
+  /// On inline code and the lines of a code block: the layout manager draws the rounded background.
+  nonisolated static let writeMDCode = NSAttributedString.Key("WriteMDCode")
+}
+
+/// A place in the text that a check found something at, with what it would put there instead.
+nonisolated public struct EditorCorrection: Equatable, Sendable {
+  public enum Kind: String, Sendable { case spelling, grammar, style }
+  public var id: String
+  public var range: NSRange
+  public var message: String
+  public var suggestions: [String]
+  public var kind: Kind
+  public var ruleID: String
+
+  public init(id: String, range: NSRange, message: String, suggestions: [String], kind: Kind, ruleID: String) {
+    self.id = id; self.range = range; self.message = message; self.suggestions = suggestions; self.kind = kind; self.ruleID = ruleID
+  }
+}
+
+/// Draws the background of code: a rounded box as tall as the letters, not as the line.
+nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
+  nonisolated(unsafe) var codeBackground = NSColor.clear
+  /// The wavy lines under what the checks found, each with its colour.
+  nonisolated(unsafe) var squiggles: [(range: NSRange, color: NSColor)] = []
+
+  override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+    guard !squiggles.isEmpty, let storage = textStorage, let container = textContainers.first else { return }
+    let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+    for squiggle in squiggles {
+      let range = NSIntersectionRange(squiggle.range, NSRange(location: 0, length: storage.length))
+      guard range.length > 0, NSIntersectionRange(range, shown).length > 0 else { continue }
+      let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+        let part = NSIntersectionRange(glyphs, lineGlyphs)
+        guard part.length > 0 else { return }
+        let box = self.boundingRect(forGlyphRange: part, in: container)
+        // CSS: a wavy underline, 3px under the baseline
+        let y = fragment.minY + self.location(forGlyphAt: part.location).y + 3 + origin.y
+        let path = NSBezierPath()
+        var x = box.minX + origin.x
+        let end = box.maxX + origin.x
+        path.move(to: NSPoint(x: x, y: y))
+        var up = true
+        while x < end {
+          let next = min(end, x + 2)
+          path.line(to: NSPoint(x: next, y: y + (up ? 1.5 : 0)))
+          up.toggle()
+          x = next
+        }
+        path.lineWidth = 1
+        path.lineJoinStyle = .round
+        squiggle.color.setStroke()
+        path.stroke()
+      }
+    }
+  }
+
+  override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    guard let storage = textStorage, let container = textContainers.first, glyphsToShow.length > 0 else { return }
+    let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+    codeBackground.setFill()
+    storage.enumerateAttribute(.writeMDCode, in: shown) { value, range, _ in
+      guard value != nil else { return }
+      let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+        var part = NSIntersectionRange(glyphs, lineGlyphs)
+        // not the line break at the end of a line of a code block
+        while part.length > 0 {
+          let last = self.characterIndexForGlyph(at: NSMaxRange(part) - 1)
+          guard last < storage.length, MarkdownHighlighter.isLineBreak((storage.string as NSString).character(at: last)) else { break }
+          part.length -= 1
+        }
+        guard part.length > 0 else { return }
+        let box = self.boundingRect(forGlyphRange: part, in: container)
+        let index = self.characterIndexForGlyph(at: part.location)
+        let font = storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 13)
+        let baseline = fragment.minY + self.location(forGlyphAt: part.location).y
+        // CSS: padding 1px 4px, radius 3px. The 4px is not room in the line here, so the box reaches 2px out.
+        let rect = NSRect(x: box.minX - 2 + origin.x, y: baseline - font.ascender - 1 + origin.y,
+                          width: box.width + 4, height: font.ascender - font.descender + 2)
+        NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+      }
+    }
+  }
+}
+
+open class MarkdownTextView: VimTextView {
+  open override class var setsUpPlainTextLook: Bool { false }
+
+  public var theme = EditorTheme.dark {
+    didSet {
+      guard theme != oldValue else { return }
+      applyLook()
+      restyleAll()
+    }
+  }
+
+  /// The space around the text, as the Electron app's `.cm-content` padding (60px 40px 200px) and `.cm-line` (0 2px).
+  static let topPadding: CGFloat = 60, bottomPadding: CGFloat = 200, sidePadding: CGFloat = 42
+
+  private let storage = NSTextStorage()
+  private let codeLayout = CodeBackgroundLayoutManager()
+
+  /// What the checks found, drawn as wavy lines. Their places follow the text as it is typed in.
+  public var corrections: [EditorCorrection] = [] { didSet { showCorrections() } }
+  /// The colours of the three kinds of line.
+  public var correctionColors: [EditorCorrection.Kind: NSColor] = [.spelling: .systemRed, .grammar: .systemBlue, .style: .systemOrange] {
+    didSet { showCorrections() }
+  }
+  /// A click on a wavy line: what is under it, and where the click was, in the window.
+  public var onCorrectionClick: ((EditorCorrection, NSPoint) -> Void)?
+
+  private func showCorrections() {
+    codeLayout.squiggles = corrections.filter { $0.range.length > 0 }.sorted { $0.range.location < $1.range.location }
+      .map { ($0.range, correctionColors[$0.kind] ?? .systemRed) }
+    setNeedsDisplay(visibleRect)
+  }
+
+  /// The correction at a place in the text, its ends counted in.
+  public func correction(at location: Int) -> EditorCorrection? {
+    corrections.first { location >= $0.range.location && location <= NSMaxRange($0.range) }
+  }
+
+  /// Puts `suggestion` in place of what a correction marks, with the caret after it. One step of undo.
+  public func apply(_ correction: EditorCorrection, suggestion: String) {
+    guard let current = corrections.first(where: { $0.id == correction.id }) else { return }
+    insertText(suggestion, replacementRange: current.range)
+    setSelectedRange(NSRange(location: current.range.location + (suggestion as NSString).length, length: 0))
+    window?.makeFirstResponder(self)
+  }
+
+  /// A change of `removed` units at `location` to `inserted` units: each correction's ends move with the text around
+  /// them, and one whose own text is gone is dropped.
+  private func remapCorrections(location: Int, removed: Int, inserted: Int) {
+    guard !corrections.isEmpty else { return }
+    let end = location + removed
+    func map(_ position: Int, after: Bool) -> Int {
+      if position < location { return position }
+      if position > end { return position + inserted - removed }
+      if position == location, position == end { return after ? location + inserted : location }
+      if position == location { return location }
+      if position == end { return location + inserted }
+      return after ? location + inserted : location
+    }
+    var kept: [EditorCorrection] = []
+    for var correction in corrections {
+      let from = map(correction.range.location, after: true)
+      let to = map(NSMaxRange(correction.range), after: false)
+      guard to > from else { continue }
+      correction.range = NSRange(location: from, length: to - from)
+      kept.append(correction)
+    }
+    corrections = kept
+  }
+
+  // MARK: cursors
+
+  /// The letters' own height in the middle of a line's height: a line here is 1.75 times as tall as its letters, and a
+  /// cursor as tall as the line looked too large beside the Electron app's, which was as tall as the letters.
+  private func letterRect(_ rect: NSRect, at offset: Int) -> NSRect {
+    let length = storage.length
+    var font = typingAttributes[.font] as? NSFont ?? bodyFont
+    for at in [offset, offset - 1] where at >= 0 && at < length {
+      // the font of a line's own break is that line's; the letter before is the better guide at a line's end
+      if let found = storage.attribute(.font, at: at, effectiveRange: nil) as? NSFont { font = found; break }
+    }
+    let height = min(rect.height, (font.ascender - font.descender).rounded(.up))
+    return NSRect(x: rect.minX, y: rect.minY + ((rect.height - height) / 2).rounded(.down), width: rect.width, height: height)
+  }
+
+  open override func blockCursorRect(_ rect: NSRect, at offset: Int) -> NSRect { letterRect(rect, at: offset) }
+  /// A solid block when it has the keys, an outline when it has not, as the Electron app's.
+  open override var blockCursorOpacity: (active: CGFloat, idle: CGFloat) { (1, 1) }
+
+  private var cursorLetter: NSRange?
+  /// The letter under the solid block is drawn in the colour that reads on it.
+  public var blockCursorLetterColor = NSColor.white { didSet { blockCursorDidChange() } }
+
+  open override func blockCursorDidChange() {
+    if let old = cursorLetter, NSMaxRange(old) <= storage.length {
+      codeLayout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: old)
+    }
+    cursorLetter = nil
+    guard let offset = blockCursorOffset, isBlockCursorActive, offset < storage.length else { return }
+    let range = (storage.string as NSString).rangeOfComposedCharacterSequence(at: offset)
+    codeLayout.addTemporaryAttribute(.foregroundColor, value: blockCursorLetterColor, forCharacterRange: range)
+    cursorLetter = range
+  }
+
+  private var keyObservers: [NSObjectProtocol] = []
+  open override func viewDidMoveToWindow() {
+    super.viewDidMoveToWindow()
+    keyObservers.forEach(NotificationCenter.default.removeObserver(_:))
+    keyObservers = []
+    guard let window else { return }
+    for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+      keyObservers.append(NotificationCenter.default.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+          self?.blockCursorDidChange()
+          self?.setNeedsDisplay(self?.visibleRect ?? .zero)
+        }
+      })
+    }
+  }
+
+  /// The line cursor: AppKit makes it as tall as the line; it is set to the letters' height each time AppKit places it.
+  open override func updateInsertionPointStateAndRestartTimer(_ restartFlag: Bool) {
+    super.updateInsertionPointStateAndRestartTimer(restartFlag)
+    guard let indicator = subviews.first(where: { $0 is NSTextInsertionIndicator }) else { return }
+    let fitted = letterRect(indicator.frame, at: selectedRange().location)
+    if fitted.height < indicator.frame.height - 0.5 { indicator.frame = fitted }
+  }
+
+  // MARK: lists and quotes as they are typed
+
+  /// What a line starts with: the quote marks, then a list's mark with its task box, then the line's own text.
+  struct LinePrefix: Equatable {
+    var quotes = ""       // "> > ", with the spaces before and between
+    var indent = ""       // spaces before a list's mark
+    var bullet: String?   // "-", "*" or "+"
+    var number: Int?
+    var delimiter = ""    // "." or ")"
+    var gap = ""          // the space after the mark
+    var task: String?     // "[ ] " or "[x] "
+    var length = 0        // of all of it, in UTF-16 units
+
+    var isList: Bool { bullet != nil || number != nil }
+    var marker: String { bullet ?? (number.map { "\($0)\(delimiter)" } ?? "") }
+  }
+
+  static func prefix(of line: String) -> LinePrefix? {
+    let pattern = /^((?:[ \t]{0,3}>[ ]?)*)([ \t]*)(?:(?:([-*+])|(\d{1,9})([.)]))([ \t]+)(\[[ xX]\][ \t]+)?)?/
+    guard let match = line.prefixMatch(of: pattern) else { return nil }
+    var prefix = LinePrefix()
+    prefix.quotes = String(match.1)
+    if match.3 != nil || match.4 != nil {
+      prefix.indent = String(match.2)
+      prefix.bullet = match.3.map(String.init)
+      prefix.number = match.4.flatMap { Int($0) }
+      prefix.delimiter = match.5.map(String.init) ?? ""
+      prefix.gap = match.6.map(String.init) ?? " "
+      prefix.task = match.7.map(String.init)
+      prefix.length = String(match.0).utf16.count
+    } else {
+      prefix.length = prefix.quotes.utf16.count
+    }
+    return prefix.quotes.isEmpty && !prefix.isList ? nil : prefix
+  }
+
+  /// Return in a list item or a quote starts the next one; in an empty one it ends the list or the quote.
+  open override func insertNewline(_ sender: Any?) {
+    let selection = selectedRange()
+    let text = string as NSString
+    guard selection.length == 0, !hasMarkedText(), lines.isEmpty || lineKind(at: selection.location) != .fencedCode else {
+      super.insertNewline(sender)
+      return
+    }
+    let lineRange = text.lineRange(for: NSRange(location: selection.location, length: 0))
+    var end = NSMaxRange(lineRange)
+    while end > lineRange.location, MarkdownHighlighter.isLineBreak(text.character(at: end - 1)) { end -= 1 }
+    let line = text.substring(with: NSRange(location: lineRange.location, length: end - lineRange.location))
+    guard let prefix = Self.prefix(of: line), selection.location >= lineRange.location + prefix.length else {
+      super.insertNewline(sender)
+      return
+    }
+    let rest = (line as NSString).substring(from: prefix.length)
+    if rest.allSatisfy({ $0 == " " || $0 == "\t" }) {
+      // an empty item: its mark goes, and with it the list or the innermost quote
+      let keep = prefix.isList ? prefix.quotes : String(prefix.quotes.dropLast(prefix.quotes.hasSuffix(" ") ? 2 : 1))
+      let kept = prefix.isList ? keep : Self.trimmedQuote(keep)
+      insertText(kept, replacementRange: NSRange(location: lineRange.location, length: end - lineRange.location))
+      setSelectedRange(NSRange(location: lineRange.location + kept.utf16.count, length: 0))
+      return
+    }
+    var next = prefix.quotes + prefix.indent
+    if let bullet = prefix.bullet { next += bullet + prefix.gap } else if let number = prefix.number { next += "\(number + 1)\(prefix.delimiter)\(prefix.gap)" }
+    if prefix.task != nil { next += "[ ] " }
+    insertText("\n" + next, replacementRange: selection)
+    let caret = selection.location + 1 + next.utf16.count
+    setSelectedRange(NSRange(location: caret, length: 0))   // the caret is not always left after what was put in
+    if let number = prefix.number { renumber(after: caret, from: number + 2, like: prefix) }
+  }
+
+  private static func trimmedQuote(_ quotes: String) -> String {
+    // "> > " with its last mark off is "> "
+    var out = quotes
+    while out.hasSuffix(" ") { out.removeLast() }
+    if out.hasSuffix(">") { out += " " }
+    return out
+  }
+
+  /// The numbered items that follow, counted on from `number`.
+  private func renumber(after location: Int, from number: Int, like prefix: LinePrefix) {
+    var next = number
+    var position = NSMaxRange((string as NSString).lineRange(for: NSRange(location: location, length: 0)))
+    while position < (string as NSString).length {
+      let text = string as NSString
+      let lineRange = text.lineRange(for: NSRange(location: position, length: 0))
+      let line = text.substring(with: lineRange)
+      guard let other = Self.prefix(of: line), let old = other.number, other.quotes == prefix.quotes, other.indent == prefix.indent,
+            other.delimiter == prefix.delimiter else { break }
+      let start = lineRange.location + (other.quotes + other.indent).utf16.count
+      let digits = String(old).utf16.count
+      if old != next {
+        let caret = selectedRange()
+        insertText(String(next), replacementRange: NSRange(location: start, length: digits))
+        setSelectedRange(caret)
+      }
+      position = NSMaxRange((string as NSString).lineRange(for: NSRange(location: start, length: 0)))
+      next += 1
+    }
+  }
+
+  /// Backspace straight after a list's mark or a quote's takes the mark away, not one space of it.
+  open override func deleteBackward(_ sender: Any?) {
+    let selection = selectedRange()
+    let text = string as NSString
+    if selection.length == 0, selection.location > 0, !hasMarkedText(), lineKind(at: selection.location) != .fencedCode {
+      let lineRange = text.lineRange(for: NSRange(location: selection.location, length: 0))
+      let line = text.substring(with: NSRange(location: lineRange.location, length: selection.location - lineRange.location))
+      if let prefix = Self.prefix(of: line), prefix.length == (line as NSString).length, prefix.length > 0 {
+        let keep = prefix.isList ? prefix.quotes : Self.trimmedQuote(String(prefix.quotes.dropLast(prefix.quotes.hasSuffix(" ") ? 2 : 1)))
+        insertText(keep, replacementRange: NSRange(location: lineRange.location, length: prefix.length))
+        setSelectedRange(NSRange(location: lineRange.location + keep.utf16.count, length: 0))
+        return
+      }
+    }
+    super.deleteBackward(sender)
+  }
+
+  private func lineKind(at location: Int) -> MarkdownLineKind? {
+    guard !lines.isEmpty else { return nil }
+    return lines[lineIndex(at: location, in: lines)].kind
+  }
+
+  open override func mouseDown(with event: NSEvent) {
+    let down = characterIndex(atWindowPoint: event.locationInWindow)
+    super.mouseDown(with: event)   // returns when the button is let go
+    guard event.clickCount == 1, event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
+          let window, let onCorrectionClick, let down else { return }
+    let upPoint = window.mouseLocationOutsideOfEventStream
+    guard let up = characterIndex(atWindowPoint: upPoint), let hit = correction(at: up), correction(at: down)?.id == hit.id else { return }
+    onCorrectionClick(hit, upPoint)
+  }
+
+  /// The place in the text under a point of the window, or nil when the point is not on a line of text.
+  private func characterIndex(atWindowPoint point: NSPoint) -> Int? {
+    guard let container = textContainer, let layout = layoutManager else { return nil }
+    var local = convert(point, from: nil)
+    local.x -= textContainerOrigin.x
+    local.y -= textContainerOrigin.y
+    var fraction: CGFloat = 0
+    let glyph = layout.glyphIndex(for: local, in: container, fractionOfDistanceThroughGlyph: &fraction)
+    guard glyph < layout.numberOfGlyphs, layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+      .insetBy(dx: -2, dy: -4).contains(local) else { return nil }
+    return layout.characterIndexForGlyph(at: glyph) + (fraction > 0.5 ? 1 : 0)
+  }
+  public private(set) var lines: [MarkdownLine] = []
+
+  public override init(frame: NSRect) {
+    let container = NSTextContainer(size: NSSize(width: max(0, frame.width), height: .greatestFiniteMagnitude))
+    container.widthTracksTextView = false
+    container.lineFragmentPadding = 0
+    storage.addLayoutManager(codeLayout)
+    codeLayout.addTextContainer(container)
+    codeLayout.allowsNonContiguousLayout = true
+    super.init(frame: frame, textContainer: container)
+    isRichText = false
+    importsGraphics = false
+    usesFindBar = false
+    allowsUndo = true
+    isAutomaticQuoteSubstitutionEnabled = false
+    isAutomaticDashSubstitutionEnabled = false
+    isAutomaticTextReplacementEnabled = false
+    isAutomaticSpellingCorrectionEnabled = false
+    isContinuousSpellCheckingEnabled = false
+    isGrammarCheckingEnabled = false
+    isAutomaticLinkDetectionEnabled = false
+    isAutomaticDataDetectionEnabled = false
+    smartInsertDeleteEnabled = false
+    isVerticallyResizable = true
+    isHorizontallyResizable = false
+    autoresizingMask = [.width]
+    drawsBackground = false
+    minSize = NSSize(width: 0, height: 0)
+    maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+    applyLook()
+    lines = MarkdownHighlighter.scan("")
+  }
+
+  public required init?(coder: NSCoder) { fatalError("MarkdownTextView is made in code") }
+
+  /// The editor in a scroll view that shows through to what is behind it.
+  public static func scrollable(frame: NSRect = NSRect(x: 0, y: 0, width: 720, height: 480)) -> (scrollView: NSScrollView, textView: MarkdownTextView) {
+    let scroll = NSScrollView(frame: frame)
+    scroll.hasVerticalScroller = true
+    scroll.hasHorizontalScroller = false
+    scroll.drawsBackground = false
+    scroll.scrollerStyle = .overlay
+    let view = MarkdownTextView(frame: NSRect(origin: .zero, size: scroll.contentSize))
+    scroll.documentView = view
+    return (scroll, view)
+  }
+
+  // MARK: look
+
+  private func applyLook() {
+    codeLayout.codeBackground = theme.codeBackground
+    blockCursorColor = theme.accent
+    barCursorColor = theme.text
+    selectedTextAttributes = [.backgroundColor: theme.selection]
+    typingAttributes = attributes(for: [], lineHeight: bodyLineHeight, lineFont: bodyFont)
+    font = bodyFont
+    layOutColumn()
+  }
+
+  private var bodyFont: NSFont { theme.font(size: theme.fontSize, weight: .regular, italic: false, monospace: false) }
+  private var bodyLineHeight: CGFloat { (theme.lineHeight * theme.fontSize).rounded() }
+
+  /// The text in a column of at most `contentWidth`, centred, with the app's padding around it.
+  private func layOutColumn() {
+    guard let container = textContainer else { return }
+    let width = enclosingScrollView?.contentSize.width ?? bounds.width
+    let column = max(80, min(theme.contentWidth, width) - 2 * Self.sidePadding)
+    let side = max(Self.sidePadding, ((width - column) / 2).rounded(.down))
+    let inset = NSSize(width: side, height: (Self.topPadding + Self.bottomPadding) / 2)
+    if container.size.width != column { container.size = NSSize(width: column, height: .greatestFiniteMagnitude) }
+    if textContainerInset != inset { textContainerInset = inset }
+  }
+
+  /// The inset is the same above and below; the text starts at the top padding and the rest is left under it.
+  open override var textContainerOrigin: NSPoint {
+    NSPoint(x: super.textContainerOrigin.x, y: Self.topPadding)
+  }
+
+  open override func setFrameSize(_ newSize: NSSize) {
+    super.setFrameSize(newSize)
+    layOutColumn()
+  }
+
+  open override func viewDidMoveToSuperview() {
+    super.viewDidMoveToSuperview()
+    layOutColumn()
+  }
+
+  // MARK: styling
+
+  private func attributes(for style: MarkdownStyle, lineHeight: CGFloat, lineFont: NSFont) -> [NSAttributedString.Key: Any] {
+    let scale: CGFloat = style.contains(.heading1) ? 2 : style.contains(.heading2) ? 1.5 : style.contains(.heading3) ? 1.25 : 1
+    let monospace = style.contains(.monospace)
+    let weight: EditorTheme.Weight = style.contains(.strong) || style.contains(.heading1) ? .bold
+      : style.contains(.heading2) || style.contains(.heading3) ? .semibold : .regular
+    let font = theme.font(size: theme.fontSize * scale * (monospace ? 0.9 : 1), weight: weight,
+                          italic: style.contains(.emphasis), monospace: monospace)
+    // as the app's CSS, where the rule written last decides: a URL's 0.7, then strikethrough's 0.6, then a mark's 0.35
+    let alpha: CGFloat = style.contains(.url) ? 0.7 : style.contains(.strikethrough) ? 0.6 : style.contains(.mark) ? 0.35 : 1
+    let color = style.contains(.link) || style.contains(.url) ? theme.accent : theme.text
+    let paragraph = NSMutableParagraphStyle()
+    paragraph.minimumLineHeight = lineHeight
+    paragraph.maximumLineHeight = lineHeight
+    // the letters in the middle of the line's height, as CSS sets them, not at its foot
+    let natural = codeLayout.defaultLineHeight(for: lineFont)
+    var attributes: [NSAttributedString.Key: Any] = [
+      .font: font,
+      .foregroundColor: alpha < 1 ? color.withAlphaComponent(color.alphaComponent * alpha) : color,
+      .paragraphStyle: paragraph,
+      .baselineOffset: ((lineHeight - natural) / 2).rounded(.down),
+    ]
+    if style.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+    if monospace { attributes[.writeMDCode] = true }
+    return attributes
+  }
+
+  /// A heading's line is as tall as its own size asks: 1.3 for the largest, the body's multiple for the others.
+  private func metrics(for line: MarkdownLine) -> (lineHeight: CGFloat, font: NSFont) {
+    var level = line.setextLevel
+    if case .heading(let l) = line.kind { level = l }
+    if case .setextUnderline(let l) = line.kind { level = l }
+    switch level {
+    case 1:
+      let size = theme.fontSize * 2
+      return ((1.3 * size).rounded(), theme.font(size: size, weight: .bold, italic: false, monospace: false))
+    case 2, 3:
+      let size = theme.fontSize * (level == 2 ? 1.5 : 1.25)
+      return ((theme.lineHeight * size).rounded(), theme.font(size: size, weight: .semibold, italic: false, monospace: false))
+    default:
+      return (bodyLineHeight, bodyFont)
+    }
+  }
+
+  private func apply(_ lineRange: Range<Int>) {
+    let text = storage.string as NSString
+    let (range, styles) = MarkdownHighlighter.styles(text, lines: lines, lineRange: lineRange)
+    guard range.length > 0 else { return }
+    for index in lineRange {
+      let line = lines[index]
+      guard line.range.length > 0 else { continue }
+      let (lineHeight, lineFont) = metrics(for: line)
+      var from = line.range.location - range.location
+      let end = NSMaxRange(line.range) - range.location
+      while from < end {
+        var to = from + 1
+        while to < end, styles[to] == styles[from] { to += 1 }
+        storage.setAttributes(attributes(for: styles[from], lineHeight: lineHeight, lineFont: lineFont),
+                              range: NSRange(location: range.location + from, length: to - from))
+        from = to
+      }
+    }
+  }
+
+  public func restyleAll() {
+    lines = MarkdownHighlighter.scan(storage.string as NSString)
+    storage.beginEditing()
+    apply(0..<lines.count)
+    storage.endEditing()
+  }
+
+  private func lineIndex(at location: Int, in lines: [MarkdownLine]) -> Int {
+    var lo = 0, hi = lines.count - 1
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      if lines[mid].range.location <= location { lo = mid } else { hi = mid - 1 }
+    }
+    return max(0, lo)
+  }
+
+  private static func sameShape(_ a: MarkdownLine, _ b: MarkdownLine) -> Bool {
+    a.kind == b.kind && a.setextLevel == b.setextLevel && a.startsItem == b.startsItem && a.quoteDepth == b.quoteDepth
+  }
+
+  /// The characters whose style is out of date, in the text as it is now.
+  private var staleStyles: NSRange?
+
+  /// After a change to the characters: which lines must be styled again is worked out here, and they are styled once
+  /// the change is over (`flushStyles`). Styling them inside the change would make it look, to the text view, as if
+  /// the whole of those lines had been typed, and it would put the caret at their end.
+  @objc(textStorage:willProcessEditing:range:changeInLength:)
+  public func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions,
+                          range editedRange: NSRange, changeInLength delta: Int) {
+    guard editedMask.contains(.editedCharacters) else { return }
+    remapCorrections(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
+    // what was stale before this change, moved with the text
+    if var stale = staleStyles {
+      let oldEnd = editedRange.location + editedRange.length - delta
+      if stale.location >= oldEnd {
+        stale.location += delta
+      } else if NSMaxRange(stale) > editedRange.location {
+        let end = max(NSMaxRange(stale) + delta, NSMaxRange(editedRange))
+        stale.location = min(stale.location, editedRange.location)
+        stale.length = max(0, end - stale.location)
+      }
+      staleStyles = stale
+    }
+    let old = lines
+    lines = MarkdownHighlighter.scan(textStorage.string as NSString)
+    guard !lines.isEmpty else { return }
+    var first = lineIndex(at: editedRange.location, in: lines)
+    var last = lineIndex(at: max(editedRange.location, NSMaxRange(editedRange) - 1), in: lines)
+    // the lines after the change that are still what they were
+    var same = 0
+    while same < old.count, same < lines.count - 1 - last,
+          Self.sameShape(old[old.count - 1 - same], lines[lines.count - 1 - same]) { same += 1 }
+    last = max(last, lines.count - 1 - same)
+    // out to the blank lines around them, and further where the change turned later lines into something else
+    while first > 0, lines[first - 1].kind != .blank { first -= 1 }
+    while last < lines.count - 1, lines[last + 1].kind != .blank { last += 1 }
+    let range = NSRange(location: lines[first].range.location, length: NSMaxRange(lines[last].range) - lines[first].range.location)
+    staleStyles = staleStyles.map { NSUnionRange($0, range) } ?? range
+    // when nothing else styles them first, before the window is next drawn
+    RunLoop.main.perform(inModes: [.common]) { [weak self] in
+      MainActor.assumeIsolated { self?.flushStyles() }
+    }
+  }
+
+  /// Styles the lines a change left stale. Called when a change is over: after typing, a key of vim's, an undo, a load.
+  public func flushStyles() {
+    guard let stale = staleStyles, !lines.isEmpty else { return }
+    staleStyles = nil
+    let length = storage.length
+    let from = min(stale.location, length), to = min(NSMaxRange(stale), length)
+    let first = lineIndex(at: from, in: lines)
+    let last = lineIndex(at: max(from, to - 1), in: lines)
+    storage.beginEditing()
+    apply(first..<(last + 1))
+    storage.endEditing()
+  }
+
+  open override func didChangeText() {
+    flushStyles()
+    super.didChangeText()
+  }
+
+  open override func load(_ text: String) {
+    super.load(text)
+    flushStyles()
+  }
+
+  open override func keyDown(with event: NSEvent) {
+    super.keyDown(with: event)
+    flushStyles()
+  }
+
+  open override func undo(_ sender: Any?) {
+    super.undo(sender)
+    flushStyles()
+  }
+
+  open override func redo(_ sender: Any?) {
+    super.redo(sender)
+    flushStyles()
+  }
+}

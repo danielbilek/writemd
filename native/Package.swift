@@ -7,9 +7,11 @@ let package = Package(
   platforms: [.macOS(.v14)],
   targets: [
     .target(name: "VimMode", exclude: ["DEVIATIONS.md"], swiftSettings: [.defaultIsolation(MainActor.self)]),
+    .target(name: "WriteMDEditor", dependencies: ["VimMode"], swiftSettings: [.defaultIsolation(MainActor.self)]),
     .testTarget(
       name: "VimModeTests", dependencies: ["VimMode"],
       resources: [.copy("vim_test.js"), .copy("suite.js"), .copy("swift-suite.js")],
       swiftSettings: [.defaultIsolation(MainActor.self)]),
+    .testTarget(name: "WriteMDEditorTests", dependencies: ["WriteMDEditor", "VimMode"], swiftSettings: [.defaultIsolation(MainActor.self)]),
   ]
 )
