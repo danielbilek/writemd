@@ -1,0 +1,254 @@
+name: Release macOS (native)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-macos
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    runs-on: ubuntu-latest
+    outputs:
+      commit: ${{ steps.release.outputs.commit }}
+      tag: ${{ steps.release.outputs.tag }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: release
+        name: Create or resume draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+
+          if [ "$GITHUB_REPOSITORY" != "danielbilek/writemd" ]; then
+            echo "::error::Release workflow must run in danielbilek/writemd, not $GITHUB_REPOSITORY."
+            exit 1
+          fi
+
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          COMMIT=$(git rev-parse HEAD)
+
+          gh repo view "$GITHUB_REPOSITORY" >/dev/null
+
+          RELEASE_JSON=$(mktemp)
+          RELEASE_ERROR=$(mktemp)
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RELEASE_JSON" 2> "$RELEASE_ERROR"; then
+            if [ "$(jq -r '.draft' "$RELEASE_JSON")" != "true" ]; then
+              echo "::error::Release $TAG is already published. Bump package.json before releasing again."
+              exit 1
+            fi
+            if ! git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+              echo "::error::Draft release $TAG exists, but its Git tag is missing."
+              exit 1
+            fi
+            COMMIT=$(git rev-list -n 1 "$TAG")
+            echo "Resuming draft release $TAG at tagged commit $COMMIT."
+          else
+            if ! grep -Fqx 'gh: Not Found (HTTP 404)' "$RELEASE_ERROR"; then
+              cat "$RELEASE_ERROR" >&2
+              echo "::error::Could not query release $TAG."
+              exit 1
+            fi
+
+            if git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
+              COMMIT=$(git rev-list -n 1 "$TAG")
+            else
+              git tag "$TAG" "$COMMIT"
+              git push origin "$TAG"
+            fi
+
+            gh release create "$TAG" --title "Write.md $VERSION" --draft --generate-notes
+            echo "Created draft release $TAG at tagged commit $COMMIT."
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    needs: prepare-release
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ needs.prepare-release.outputs.commit }}
+
+      - name: Verify release identity
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          ACTUAL_VERSION=$(node -p "require('./package.json').version")
+          if [ "$ACTUAL_VERSION" != "$EXPECTED_VERSION" ]; then
+            echo "::error::Expected version $EXPECTED_VERSION, found $ACTUAL_VERSION."
+            exit 1
+          fi
+          grep -q '^BUNDLE_ID=app.writemd.desktop$' native/scripts/build-release.sh
+          swift --version
+
+      - name: Test what needs no window
+        working-directory: native
+        run: swift test --no-parallel --filter 'UpdaterTests|SettingsTests|MarkdownHighlighterTests'
+
+      - name: Verify signing secrets
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::Missing required GitHub Actions secret: $name"
+              exit 1
+            fi
+          done
+
+      - name: Put the signing certificate in a keychain of the run's own
+        env:
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          KEYCHAIN="$RUNNER_TEMP/release.keychain-db"
+          KEYCHAIN_PASSWORD=$(openssl rand -hex 24)
+          # CSC_LINK is the certificate and its key as base64, as electron-builder took it
+          echo "$CSC_LINK" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CSC_KEY_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          security find-identity -v -p codesigning "$KEYCHAIN" | grep -q 'Developer ID Application'
+
+      - name: Build, sign, and notarize ARM64 release
+        env:
+          NOTARIZE: 1
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: native/scripts/build-release.sh
+
+      - name: Verify signature and notarization
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          APP_PATH="native/release/Write.md.app"
+          test -d "$APP_PATH"
+
+          codesign --verify --strict --deep --verbose=2 "$APP_PATH"
+          SIGNATURE=$(codesign -dv --verbose=4 "$APP_PATH" 2>&1)
+          echo "$SIGNATURE"
+          echo "$SIGNATURE" | grep -q 'Authority=Developer ID Application:'
+          echo "$SIGNATURE" | grep -q "TeamIdentifier=$APPLE_TEAM_ID"
+
+          xcrun stapler validate "$APP_PATH"
+          spctl --assess --type execute --verbose=4 "$APP_PATH"
+
+          ARCH=$(file "$APP_PATH/Contents/MacOS/Write.md")
+          echo "$ARCH"
+          echo "$ARCH" | grep -q 'arm64'
+
+          BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$APP_PATH/Contents/Info.plist")
+          test "$BUNDLE_ID" = 'app.writemd.desktop'
+
+      - name: Verify that the Electron app's updater will let this in
+        run: |
+          set -euo pipefail
+          # The requirement the installed Electron app (1.0.x) holds an update to, read from its signature. Squirrel
+          # refuses an update that does not meet it, and those who have that app would then stay on it.
+          REQUIREMENT='identifier "app.writemd.desktop" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] /* exists */ and certificate leaf[field.1.2.840.113635.100.6.1.13] /* exists */ and certificate leaf[subject.OU] = DWBCQA26TH'
+          UNPACKED="$RUNNER_TEMP/update-check"
+          mkdir -p "$UNPACKED"
+          ditto -x -k native/release/*.zip "$UNPACKED"
+          codesign --verify --strict --deep -R="$REQUIREMENT" "$UNPACKED/Write.md.app"
+
+      - name: Verify release artifacts
+        env:
+          EXPECTED_VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          dmgs=(native/release/*.dmg)
+          zips=(native/release/*.zip)
+          test ${#dmgs[@]} -eq 1
+          test ${#zips[@]} -eq 1
+          test -f native/release/latest-mac.yml
+          grep -Fqx "version: $EXPECTED_VERSION" native/release/latest-mac.yml
+          for file in "${dmgs[@]}" "${zips[@]}"; do
+            [[ "$(basename "$file")" == *"$EXPECTED_VERSION"* ]]
+          done
+          # the checksum the updaters will hold the zip to
+          EXPECTED_SUM=$(sed -n 's/^sha512: //p' native/release/latest-mac.yml)
+          ACTUAL_SUM=$(openssl dgst -sha512 -binary "${zips[0]}" | openssl base64 -A)
+          test "$EXPECTED_SUM" = "$ACTUAL_SUM"
+
+      - name: Upload release artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(native/release/*.dmg native/release/*.zip native/release/latest-mac.yml)
+          gh release upload "$TAG" "${files[@]}" --clobber
+
+  publish-release:
+    needs: [prepare-release, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify and publish completed release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          set -euo pipefail
+
+          fail() {
+            echo "::error::$1"
+            exit 1
+          }
+
+          echo "Inspecting draft release $TAG."
+          RELEASE=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft,assets)
+          test "$(echo "$RELEASE" | jq -r '.isDraft')" = "true" \
+            || fail "Release $TAG is not a draft."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".dmg"))] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one DMG."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name | endswith(".zip"))] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one ZIP."
+          test "$(echo "$RELEASE" | jq '[.assets[] | select(.name == "latest-mac.yml")] | length')" -eq 1 \
+            || fail "Release $TAG must contain exactly one latest-mac.yml."
+          test "$(echo "$RELEASE" | jq --arg version "$VERSION" '[.assets[] | select(.name != "latest-mac.yml" and (.name | contains($version)))] | length')" -ge 2 \
+            || fail "Release assets do not consistently contain version $VERSION."
+          test "$(echo "$RELEASE" | jq 'all(.assets[]; .size > 0)')" = "true" \
+            || fail "Release $TAG contains an empty asset."
+
+          echo "Downloading latest-mac.yml from draft release $TAG."
+          VERIFY_DIR="$RUNNER_TEMP/release-verification"
+          mkdir -p "$VERIFY_DIR"
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest-mac.yml --dir "$VERIFY_DIR"
+          grep -Fqx "version: $VERSION" "$VERIFY_DIR/latest-mac.yml" \
+            || fail "Uploaded latest-mac.yml does not declare version $VERSION."
+
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
+          echo "Published $TAG after signing, notarization, verification, and artifact upload completed."
