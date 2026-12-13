@@ -1,11 +1,11 @@
 #!/bin/sh
-# Builds the native Write.md as an app to try, beside the installed one: native/build/Write.md Native.app.
+# Builds the native Write.md as an app to try, beside the installed one: build/Write.md Native.app.
 # It has an identifier of its own, so it keeps its settings in a file of its own (copied from the installed app's the
 # first time) and macOS does not take it for the installed app. Signed for this Mac only; not for giving to others.
 set -eu
 cd "$(dirname "$0")/.."
 
-VERSION=$(sed -n 's/^  "version": "\(.*\)",$/\1/p' ../package.json)
+VERSION=$(tr -d '[:space:]' < VERSION)
 swift build -c release --product WriteMD
 BIN=$(swift build -c release --show-bin-path)
 
@@ -14,7 +14,7 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/WriteMD" "$APP/Contents/MacOS/Write.md"
 cp -R "$BIN/WriteMD_WriteMDKit.bundle" "$APP/Contents/Resources/"
-cp ../build/icon.icns "$APP/Contents/Resources/icon.icns"
+cp assets/brand/write-md-icon.icns "$APP/Contents/Resources/icon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

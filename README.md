@@ -104,23 +104,20 @@ Packaged builds can contact GitHub Releases to check for app updates. Your docum
 
 ## Development
 
-Write.md is built with Electron, TypeScript, React, CodeMirror 6, and Bun.
+Write.md is a native macOS app written in Swift with AppKit and SwiftUI. It needs Xcode 26 or later; there is nothing else to install.
 
 ```bash
-bun install
-bun run dev
+swift test --no-parallel   # Run the tests; their windows are never shown
+scripts/build-app.sh       # Build "Write.md Native.app" in build/, to try beside an installed Write.md
 ```
 
-Useful commands:
+The app's version is the one line of `VERSION`.
 
-```bash
-bun run typecheck         # Type-check main and renderer code
-bun run build             # Build the application
-bun run build:mac:local   # Create an unsigned local ARM64 macOS build
-bun run build:dir         # Create an unpacked local ARM64 build
-```
+Signed and notarized releases are produced by the manual `Release macOS` GitHub Actions workflow, which runs `scripts/build-release.sh`.
 
-Signed and notarized releases are produced by the manual `Release macOS` GitHub Actions workflow.
+Write.md was an Electron app up to version 1.0.1; that source is at the tag `v1.0.1`. The native app reads the same settings file and the same release files, so that an installed 1.0.1 updates itself to it.
+
+Source copied into this repository, and its licences, are listed in [`Vendor-Licenses`](Vendor-Licenses/README.md).
 
 ## Contributing
 

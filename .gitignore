@@ -1,16 +1,7 @@
-# Dependencies and generated output
-node_modules/
-out/
-dist/
-release/
-coverage/
-*.tsbuildinfo
-
-# Local environment and package-manager credentials
+# Local environment
 .env
 .env.*
 !.env.example
-.npmrc
 
 # Signing credentials and provisioning files
 *.pem
@@ -31,12 +22,11 @@ coverage/
 
 # Logs and temporary files
 *.log
-.eslintcache
 *.swp
 *.swo
 *~
 
 # Swift build output
-native/.build/
-native/build/
-native/release/
+.build/
+build/
+release/

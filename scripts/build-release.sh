@@ -1,9 +1,9 @@
 #!/bin/sh
-# Builds the native Write.md for release into native/release/: the app, signed as the Electron app was, and the files a
+# Builds the native Write.md for release into release/: the app, signed as the Electron app was, and the files a
 # release on GitHub holds: the zip updates are made from, the disk image for a first install, and latest-mac.yml, which
 # both the Electron app's updater and the native one read.
 #
-#   scripts/build-release.sh              the version of ../package.json
+#   scripts/build-release.sh              the version in VERSION
 #   WRITEMD_VERSION=2.0.0 scripts/build-release.sh
 #   NOTARIZE=1 ...                        also has Apple notarize the app and the disk image; needs APPLE_ID,
 #                                         APPLE_APP_SPECIFIC_PASSWORD and APPLE_TEAM_ID, in the environment or in
@@ -14,17 +14,18 @@ cd "$(dirname "$0")/.."
 
 # The Apple account for notarizing, from the repository's .env when it is there (it is never committed) and the
 # environment has not already given it. Only the three names below are taken from it.
-if [ -f ../.env ]; then
+if [ -f .env ]; then
   for name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
     eval "set=\${$name:-}"
     if [ -z "$set" ]; then
-      value=$(sed -n "s/^$name=//p" ../.env | tail -1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
+      value=$(sed -n "s/^$name=//p" .env | tail -1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/")
       [ -n "$value" ] && export "$name=$value"
     fi
   done
 fi
 
-VERSION=${WRITEMD_VERSION:-$(sed -n 's/^  "version": "\(.*\)",$/\1/p' ../package.json)}
+VERSION=${WRITEMD_VERSION:-$(tr -d '[:space:]' < VERSION)}
+echo "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.-]+)?$' || { echo "not a version: '$VERSION' (from WRITEMD_VERSION or VERSION)" >&2; exit 1; }
 TEAM=DWBCQA26TH
 # the Developer ID certificate of the team, by its fingerprint: its name has a letter that is written in two ways
 IDENTITY=${SIGN_IDENTITY:-$(security find-identity -v -p codesigning | grep "Developer ID Application" | grep "($TEAM)" | awk 'NR==1 {print $2}')}
@@ -42,7 +43,7 @@ rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/WriteMD" "$APP/Contents/MacOS/Write.md"
 cp -R "$BIN/WriteMD_WriteMDKit.bundle" "$APP/Contents/Resources/"
-cp ../build/icon.icns "$APP/Contents/Resources/icon.icns"
+cp assets/brand/write-md-icon.icns "$APP/Contents/Resources/icon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -95,7 +96,7 @@ notarize() {
 if [ "${NOTARIZE:-0}" = 1 ]; then
   for name in APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
     eval "set=\${$name:-}"
-    [ -n "$set" ] || { echo "NOTARIZE=1 needs $name, in the environment or in ../.env" >&2; exit 1; }
+    [ -n "$set" ] || { echo "NOTARIZE=1 needs $name, in the environment or in .env" >&2; exit 1; }
   done
   ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/notarize.zip"
   notarize "$OUT/notarize.zip"

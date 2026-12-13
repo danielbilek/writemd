@@ -1,7 +1,7 @@
 #!/bin/sh
 # Rehearses the update people will get: the Electron Write.md updating itself to the native one, with nothing published.
 #
-# Needs:  native/release/ (scripts/build-release.sh, with a version above the Electron app's)
+# Needs:  release/ (scripts/build-release.sh, with a version above the Electron app's)
 #         ~/WriteMD-Rehearsal/Write.md.app (scripts/make-rehearsal-electron.sh)
 #
 # It serves the release's files on this Mac only, opens the Electron app, and waits for it to become the native one.
@@ -72,7 +72,7 @@ second_update() {
       echo "PASSED: the app in $DEST is now Write.md $NEXT."
       codesign --verify --strict --deep "$APP" && echo "Its signature is whole."
       running_within 30 && echo "It is running: the restart worked." || echo "It is NOT running after 30 seconds: the restart did not open it."
-      echo "Both updates worked. The app in $DEST and the release in native/release are rehearsal builds: delete them when done."
+      echo "Both updates worked. The app in $DEST and the release in release are rehearsal builds: delete them when done."
       return 0
     fi
   done

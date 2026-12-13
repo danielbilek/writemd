@@ -1,14 +1,15 @@
 #!/bin/sh
-# Makes the app an update is rehearsed from: the Electron Write.md of the main branch, signed as the released one is,
-# but looking for its updates on this Mac (http://localhost:8765/) instead of on GitHub. Put in ~/WriteMD-Rehearsal.
+# Makes the app an update is rehearsed from: the last Electron Write.md (the source at tag v1.0.1, which is no longer on
+# the main branch), signed as the released one is, but looking for its updates on this Mac (http://localhost:8765/)
+# instead of on GitHub. Put in ~/WriteMD-Rehearsal.
 # It is not notarized and not for giving to anyone. Needs bun, and the Developer ID certificate in the keychain.
 set -eu
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 TEAM=DWBCQA26TH
 WORK=$(mktemp -d)
 DEST="$HOME/WriteMD-Rehearsal"
 
-git archive main | tar -x -C "$WORK"
+git archive v1.0.1 | tar -x -C "$WORK"
 cd "$WORK"
 # the release's updater asks GitHub; this one asks the folder rehearse-update.sh serves
 python3 - <<'PY'
