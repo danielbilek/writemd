@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  A free, open-source Markdown editor for macOS that you can shape around the way you like to write.
+  A free, open-source, native Markdown editor for macOS that you can shape around the way you like to write.
 </p>
 
 <p align="center">
@@ -28,6 +28,18 @@
 
 Write.md is a focused desktop editor for ordinary Markdown files. It starts with a clean macOS glass appearance, then gives you control over the writing environment without changing the document underneath.
 
+## Native, and small
+
+Since version 2.0.1, Write.md is a native macOS app written in Swift (AppKit and SwiftUI). It no longer bundles a browser engine, and there is no runtime to install. The features, the look and the keyboard shortcuts are the same as before.
+
+| | 1.0.1 (Electron) | 2.0.1 (native) |
+| --- | --- | --- |
+| Installed app | 317 MB | 5.5 MB |
+| Download (DMG) | 126 MB | 2.2 MB |
+| Update download | 125 MB | 1.7 MB |
+
+Already using Write.md? It updates itself in place as usual. Your settings, appearance profiles and recent files carry over untouched.
+
 ## Make it yours
 
 Create and save appearance profiles for different moods, projects, or times of day. You can adjust:
@@ -36,7 +48,7 @@ Create and save appearance profiles for different moods, projects, or times of d
 - Text, background, accent, header, footer, and border colors
 - Window opacity, glass effects, and visible borders
 - Unified or separated window regions
-- Image and video backgrounds
+- Image, GIF and video backgrounds
 - Reusable profiles you name and switch yourself
 
 Write.md does not ship a catalog of premade themes. The examples below were built with the same appearance controls available in the app.
@@ -55,10 +67,10 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 ## Small tools, only when you want them
 
 - **Optional Vim mode:** Modal editing without opening an IDE.
-- **Optional local corrections:** US English spelling and basic style suggestions. No AI service or account.
+- **Optional local corrections:** US English spelling, checked on your Mac. No AI service or account.
 - **Three views:** Write in the unified editor, open a rendered preview, or use split view.
 - **Useful status details:** File name, word count, reading time, correction count, and Vim mode.
-- **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac.
+- **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows.
 
 <table>
   <tr>
@@ -71,7 +83,7 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 
 Download the latest signed and notarized release from the [GitHub Releases page](https://github.com/danielbilek/writemd/releases/latest), or use the direct download on [writemd.app](https://writemd.app/).
 
-Current public builds support **Apple silicon Macs**.
+Requires an **Apple silicon Mac** with **macOS 14** or later.
 
 1. Download the DMG.
 2. Open it and drag Write.md into Applications.
@@ -100,7 +112,7 @@ Current public builds support **Apple silicon Macs**.
 - Local Markdown files
 - Apache 2.0 licensed source
 
-Packaged builds can contact GitHub Releases to check for app updates. Your document content is not sent with that request.
+The app contacts GitHub Releases to check for updates, and your document content is not sent with that request. The preview also loads images from `https` links when a document contains them. Nothing else goes over the network.
 
 ## Development
 
@@ -115,7 +127,9 @@ The app's version is the one line of `VERSION`.
 
 Signed and notarized releases are produced by the manual `Release macOS` GitHub Actions workflow, which runs `scripts/build-release.sh`.
 
-Write.md was an Electron app up to version 1.0.1; that source is at the tag `v1.0.1`. The native app reads the same settings file and the same release files, so that an installed 1.0.1 updates itself to it.
+Write.md was an Electron app up to version 1.0.1, and that source is at the tag `v1.0.1`. The native app reads the same settings file and uses the same release files, so an installed 1.0.1 updates itself to it.
+
+Vim mode is a Swift port of CodeMirror's Vim mode, the engine the Electron app used. Spelling uses the same dictionary and engine as before, so suggestions are identical.
 
 Source copied into this repository, and its licences, are listed in [`Vendor-Licenses`](Vendor-Licenses/README.md).
 
@@ -129,4 +143,4 @@ Write.md is available under the [Apache License 2.0](LICENSE).
 
 ---
 
-Built by [Daniel Bilek](https://danielbilek.me/) with [Jean2](https://jean2.ai/).
+Built by [Daniel Bilek](https://danielbilek.me/).
