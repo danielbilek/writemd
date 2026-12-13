@@ -42,7 +42,10 @@ BIN=$(swift build -c release --arch arm64 --show-bin-path)
 rm -rf "$OUT"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/WriteMD" "$APP/Contents/MacOS/Write.md"
-cp -R "$BIN/WriteMD_WriteMDKit.bundle" "$APP/Contents/Resources/"
+# what the app carries, straight from the source and straight into its Resources: not by way of the bundle the build
+# makes of them, whose layout depends on the version of the build tools
+cp Sources/WriteMDKit/Resources/spell.js Sources/WriteMDKit/Resources/en.aff Sources/WriteMDKit/Resources/en.dic \
+   Sources/WriteMDKit/Resources/highlight.min.js Sources/WriteMDKit/Resources/*LICENSE.txt "$APP/Contents/Resources/"
 cp assets/brand/write-md-icon.icns "$APP/Contents/Resources/icon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -84,6 +87,16 @@ PLIST
 # only if it meets the installed app's requirement, which names exactly these.
 codesign --force --options runtime --timestamp --entitlements scripts/entitlements.plist --sign "$IDENTITY" "$APP"
 codesign --verify --strict --deep --verbose=2 "$APP"
+# The app as it is now, run from a place the build never knew, must find what it carries. Built where it is tried, an
+# app can find its files in the build's own folder and hide that it would not find them anywhere else.
+selftest() {
+  AWAY=$(mktemp -d)
+  ditto "$1" "$AWAY/Write.md.app"
+  ( cd / && "$AWAY/Write.md.app/Contents/MacOS/Write.md" --self-test ) || { rm -rf "$AWAY"; echo "the built app failed its self-test" >&2; exit 1; }
+  rm -rf "$AWAY"
+}
+selftest "$APP"
+
 REQUIREMENT=$(codesign -d -r- "$APP" 2>&1)
 echo "$REQUIREMENT" | grep -q "identifier \"$BUNDLE_ID\"" || { echo "the app's requirement does not name $BUNDLE_ID" >&2; exit 1; }
 echo "$REQUIREMENT" | grep -q "subject.OU\] = $TEAM" || { echo "the app's requirement does not name team $TEAM" >&2; exit 1; }
@@ -107,6 +120,12 @@ fi
 
 # the zip an update is made from: the app as it is now, with its notarization ticket when it has one
 ditto -c -k --sequesterRsrc --keepParent "$APP" "$OUT/$ZIP"
+
+# and the app as it comes out of the zip, which is what an update installs
+UNZIPPED=$(mktemp -d)
+ditto -x -k "$OUT/$ZIP" "$UNZIPPED"
+selftest "$UNZIPPED/Write.md.app"
+rm -rf "$UNZIPPED"
 
 # the disk image: the app, and the Applications folder to drag it to
 STAGE=$(mktemp -d)

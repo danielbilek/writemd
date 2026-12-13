@@ -15,10 +15,7 @@ nonisolated final class SpellingEngine: @unchecked Sendable {
   private func load() {
     guard !loaded else { return }
     loaded = true
-    let bundle = Bundle.module
-    guard let script = bundle.url(forResource: "spell", withExtension: "js").flatMap({ try? String(contentsOf: $0, encoding: .utf8) }),
-          let aff = bundle.url(forResource: "en", withExtension: "aff").flatMap({ try? String(contentsOf: $0, encoding: .utf8) }),
-          let dic = bundle.url(forResource: "en", withExtension: "dic").flatMap({ try? String(contentsOf: $0, encoding: .utf8) }),
+    guard let script = AppResources.text("spell.js"), let aff = AppResources.text("en.aff"), let dic = AppResources.text("en.dic"),
           let context = JSContext() else { return }
     context.evaluateScript(script)
     context.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("init", withArguments: [aff, dic])

@@ -15,8 +15,42 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     self.store = store
   }
 
+  /// `Write.md --self-test`: the built app checks, with no window, that it finds what it carries and that the spelling
+  /// check and the code colours work from where it is. Prints what it found; the exit status is 0 only when all is well.
+  /// The release is not made unless this passes on the app as it will be sent.
+  static func selfTest() -> Never {
+    var failures: [String] = []
+    for name in AppResources.missing { failures.append("missing file: \(name)") }
+    let found = SpellingEngine.shared.checkNow("A sentance.")
+    if found.map(\.suggestions.first) != ["sentence"] { failures.append("the spelling check did not correct a misspelled word") }
+    let tokens = CodeHighlighter.shared.tokens(code: "let a = 1", language: "swift")
+    if tokens?.contains(where: { $0.scopes == ["hljs-keyword"] && $0.text == "let" }) != true { failures.append("the code colours did not mark a keyword") }
+    if Settings(json: nil).appearanceProfiles.count != 1 { failures.append("the default settings are wrong") }
+    // what a person does first: a window, a file opened, a moment for the corrections, a change, a save
+    _ = NSApplication.shared
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-self-test-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("note.md")
+    try? "# A note\n\nWith a sentance in it.\n".write(to: file, atomically: true, encoding: .utf8)
+    let controller = DocumentWindowController(store: SettingsStore(fileURL: folder.appendingPathComponent("config.json")))
+    if !controller.open(path: file.path) { failures.append("a file could not be opened") }
+    let until = Date(timeIntervalSinceNow: 2)
+    while Date() < until { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    if controller.visibleCorrections.count != 1 { failures.append("an opened file's misspelled word was not marked (\(controller.visibleCorrections.count) marks)") }
+    controller.textView.insertText("More. ", replacementRange: NSRange(location: 0, length: 0))
+    controller.save()
+    if (try? String(contentsOf: file, encoding: .utf8))?.hasPrefix("More. # A note") != true { failures.append("a changed file was not saved") }
+    controller.window.close()
+    try? FileManager.default.removeItem(at: folder)
+    print("Write.md \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") self-test, resources in \(AppResources.folder?.path ?? "nowhere")")
+    failures.forEach { print("FAILED: \($0)") }
+    if failures.isEmpty { print("PASSED") }
+    exit(failures.isEmpty ? 0 : 1)
+  }
+
   /// Starts the app; does not return.
   public static func run() -> Never {
+    if CommandLine.arguments.contains("--self-test") { selfTest() }
     let app = NSApplication.shared
     let delegate = WriteMDApp()
     app.delegate = delegate

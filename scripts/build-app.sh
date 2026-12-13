@@ -13,7 +13,10 @@ APP="build/Write.md Native.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/WriteMD" "$APP/Contents/MacOS/Write.md"
-cp -R "$BIN/WriteMD_WriteMDKit.bundle" "$APP/Contents/Resources/"
+# what the app carries, straight from the source and straight into its Resources: not by way of the bundle the build
+# makes of them, whose layout depends on the version of the build tools
+cp Sources/WriteMDKit/Resources/spell.js Sources/WriteMDKit/Resources/en.aff Sources/WriteMDKit/Resources/en.dic \
+   Sources/WriteMDKit/Resources/highlight.min.js Sources/WriteMDKit/Resources/*LICENSE.txt "$APP/Contents/Resources/"
 cp assets/brand/write-md-icon.icns "$APP/Contents/Resources/icon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
@@ -53,7 +56,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-codesign --force --sign - "$APP/Contents/Resources/WriteMD_WriteMDKit.bundle" 2>/dev/null || true
 codesign --force --sign - "$APP"
+"$APP/Contents/MacOS/Write.md" --self-test
 echo "Built: $(pwd)/$APP"
 du -sh "$APP" | cut -f1

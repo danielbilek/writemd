@@ -21,8 +21,7 @@ final class CodeHighlighter {
   ]
 
   private lazy var context: JSContext? = {
-    guard let url = Bundle.module.url(forResource: "highlight.min", withExtension: "js"),
-          let source = try? String(contentsOf: url, encoding: .utf8), let context = JSContext() else { return nil }
+    guard let source = AppResources.text("highlight.min.js"), let context = JSContext() else { return nil }
     context.evaluateScript(source)
     context.evaluateScript("""
       function __writemdHighlight(code, name) {
