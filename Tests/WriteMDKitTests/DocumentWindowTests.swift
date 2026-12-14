@@ -217,6 +217,48 @@ import VimMode
     #expect(controller.visibleCorrections.first?.range.location == 2)
   }
 
+  @Test func aLongNameStaysOnOneLineInTheStrip() async {
+    controller.open(path: file("a-file-with-a-rather-long-name-to-see-what-the-strip-does-with-it-when-there-is-no-room.md", "text\n"))
+    controller.window.setContentSize(NSSize(width: 500, height: 400))
+    controller.window.layoutIfNeeded()
+    await settle()
+    let title = controller.headerTitle
+    #expect(title.frame.height < 20)                      // one line of 12 point letters
+    #expect(title.frame.minX >= HeaderTitleView.sideClearance)   // clear of the three buttons
+    #expect(title.frame.maxX <= 500 - HeaderTitleView.sideClearance)
+  }
+
+  @Test func theEditorAndThePreviewHaveTheSameColumn() async {
+    controller.open(path: file("note.md", "# Title\n\ntext\n"))
+    for (mode, width) in [(ViewMode.unified, 900.0), (.split, 1400.0), (.split, 500.0)] {
+      controller.show(viewMode: mode)
+      controller.window.setContentSize(NSSize(width: width, height: 600))
+      controller.window.layoutIfNeeded()
+      await settle(0.3)
+      // taken now: the editor is laid out again once it is hidden
+      let width = controller.textView.textContainer!.size.width, origin = controller.textView.textContainerOrigin
+      controller.show(viewMode: mode == .unified ? .preview : mode)   // the preview alone has the whole window, as the editor had
+      controller.window.layoutIfNeeded()
+      await settle(0.3)
+      let preview = controller.preview.textView
+      #expect(preview.textContainer!.size.width == width)
+      #expect(preview.textContainerOrigin.x == origin.x)
+      #expect(preview.textContainerOrigin.y == origin.y)
+    }
+  }
+
+  @Test func theTextFadesOutUnderTheStrip() async {
+    controller.window.setContentSize(NSSize(width: 900, height: 700))
+    controller.window.layoutIfNeeded()
+    await settle()
+    let (body, edge) = controller.topFadeFramesForTests
+    // the panes are the window less the strip of 38 and the status bar of 36: all of them shown but the top 16
+    #expect(edge.height == 16)
+    #expect(body.height == controller.window.contentView!.bounds.height - 38 - 36 - 16)
+    #expect(body.width == 900 && edge.width == 900)
+    #expect(body.intersection(edge).isEmpty)
+  }
+
   @Test func theMenuIsTheElectronAppsMenu() {
     let app = WriteMDApp(store: store)
     store.addRecentFile(path: "/tmp/a.md")

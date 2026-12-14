@@ -187,6 +187,8 @@ public final class HeaderTitleView: NSView {
     super.init(frame: .zero)
     edited.alphaValue = 0
     title.lineBreakMode = .byTruncatingMiddle
+    title.maximumNumberOfLines = 1
+    title.cell?.usesSingleLineMode = true
     title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     for field in [title, edited] {
       field.translatesAutoresizingMaskIntoConstraints = false
@@ -222,8 +224,11 @@ public final class HeaderTitleView: NSView {
       nameColor = text.mixed(with: header, 0.3).readable(on: header, dark: dark, minimum: 3).color()
       mutedColor = text.mixed(with: header, 0.58).readable(on: header, dark: dark, minimum: 2).color()
     }
+    // one line whatever its length: a name too long for the strip loses its middle
+    let oneLine = NSMutableParagraphStyle()
+    oneLine.lineBreakMode = .byTruncatingMiddle
     title.attributedStringValue = NSAttributedString(string: name, attributes: [
-      .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: nameColor,
+      .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: nameColor, .paragraphStyle: oneLine,
     ])
     edited.attributedStringValue = NSAttributedString(string: "●", attributes: [
       .font: NSFont.systemFont(ofSize: 8, weight: .regular), .foregroundColor: mutedColor,

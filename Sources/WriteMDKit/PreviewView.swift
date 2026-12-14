@@ -81,7 +81,7 @@ nonisolated final class PreviewLayoutManager: NSLayoutManager {
 }
 
 public final class PreviewTextView: NSTextView {
-  static let topPadding = MarkdownTextView.topPadding, bottomPadding: CGFloat = 200, sidePadding: CGFloat = 40
+  static let topPadding = MarkdownTextView.topPadding, bottomPadding: CGFloat = 200
   var contentWidth: CGFloat = 720 { didSet { layOutColumn() } }
 
   public override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: Self.topPadding) }
@@ -89,8 +89,8 @@ public final class PreviewTextView: NSTextView {
   func layOutColumn() {
     guard let container = textContainer else { return }
     let width = enclosingScrollView?.contentSize.width ?? bounds.width
-    let column = max(80, min(contentWidth, width - 2 * Self.sidePadding))
-    let side = max(Self.sidePadding, ((width - column) / 2).rounded(.down))
+    // the editor's own column, so that the text is in the same place and breaks at the same width in both
+    let (column, side) = MarkdownTextView.column(contentWidth: contentWidth, available: width)
     let inset = NSSize(width: side, height: (Self.topPadding + Self.bottomPadding) / 2)
     PreviewImageCell.maxWidth = column
     if container.size.width != column { container.size = NSSize(width: column, height: .greatestFiniteMagnitude) }

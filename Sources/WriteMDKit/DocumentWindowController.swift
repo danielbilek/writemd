@@ -39,6 +39,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public let preview = PreviewView(frame: .zero)
   private var syncingScroll = false
   private let previewBorder = ColorView()
+  /// What of the panes is shown: all of it but their top edge, which goes from nothing to all over `topFadeHeight`.
+  private let topFade = CALayer(), topFadeBody = CALayer(), topFadeEdge = CAGradientLayer()
+  static let topFadeHeight: CGFloat = 16
   private let vimBar: VimBar
   private var vimBarHeight: NSLayoutConstraint!
   private var observers: [NSObjectProtocol] = []
@@ -156,6 +159,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       ])
     }
     pin(glass); pin(media, inset: 2); pin(tint); pin(borderView)
+    // the text goes out softly under the strip at the top, not cut in a line
+    panes.wantsLayer = true
+    topFade.addSublayer(topFadeBody)
+    topFade.addSublayer(topFadeEdge)
+    topFadeBody.backgroundColor = NSColor.black.cgColor
+    topFadeEdge.colors = [NSColor.black.cgColor, NSColor.clear.cgColor]
+    panes.layer?.mask = topFade
+    panes.postsFrameChangedNotifications = true
+    observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: panes, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.layOutTopFade() }
+    })
     vimBarHeight = vimBar.heightAnchor.constraint(equalToConstant: 0)
     NSLayoutConstraint.activate([
       headerTint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -248,6 +262,26 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     vimBarHeight.isActive = !needed
   }
 
+  private func layOutTopFade() {
+    let bounds = panes.bounds, edge = min(Self.topFadeHeight, bounds.height)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    topFade.frame = bounds
+    // the layer's top is at the largest y unless the view counts from the top
+    if panes.isFlipped {
+      topFadeEdge.frame = NSRect(x: 0, y: 0, width: bounds.width, height: edge)
+      topFadeBody.frame = NSRect(x: 0, y: edge, width: bounds.width, height: bounds.height - edge)
+      topFadeEdge.startPoint = CGPoint(x: 0.5, y: 1); topFadeEdge.endPoint = CGPoint(x: 0.5, y: 0)
+    } else {
+      topFadeBody.frame = NSRect(x: 0, y: 0, width: bounds.width, height: bounds.height - edge)
+      topFadeEdge.frame = NSRect(x: 0, y: bounds.height - edge, width: bounds.width, height: edge)
+      topFadeEdge.startPoint = CGPoint(x: 0.5, y: 0); topFadeEdge.endPoint = CGPoint(x: 0.5, y: 1)
+    }
+    CATransaction.commit()
+  }
+  /// For the tests: the part of the panes that is shown whole, and the edge above it that fades.
+  var topFadeFramesForTests: (body: CGRect, edge: CGRect) { (topFadeBody.frame, topFadeEdge.frame) }
+
   // MARK: appearance
 
   public func applyAppearance() {
@@ -322,6 +356,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private func applyViewMode() {
     editorPane.isHidden = viewMode == .preview
     previewPane.isHidden = viewMode == .unified
+    previewBorder.isHidden = viewMode != .split   // the line between the two, not an edge of the preview alone
     updatePreview()
   }
 

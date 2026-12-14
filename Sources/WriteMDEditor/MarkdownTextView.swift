@@ -148,6 +148,16 @@ open class MarkdownTextView: VimTextView {
   /// is less than its 60, now that the strip above the text is not empty.
   public static let topPadding: CGFloat = 24
   static let bottomPadding: CGFloat = 200, sidePadding: CGFloat = 42
+  /// In a pane narrower than `narrowPane` the sides give way to the text: half the padding and no more.
+  static let narrowSidePadding: CGFloat = 20, narrowPane: CGFloat = 400
+
+  /// The column of text in a pane `available` wide: how wide it is and how far in from the pane's left it starts.
+  /// At most `contentWidth` with the side padding counted in it, centred. The editor's and the preview's are the same.
+  public static func column(contentWidth: CGFloat, available: CGFloat) -> (width: CGFloat, side: CGFloat) {
+    let padding = available < narrowPane ? narrowSidePadding : sidePadding
+    let width = max(80, min(contentWidth, available) - 2 * padding)
+    return (width, max(padding, ((available - width) / 2).rounded(.down)))
+  }
 
   private let storage = NSTextStorage()
   private let codeLayout = CodeBackgroundLayoutManager()
@@ -472,8 +482,7 @@ open class MarkdownTextView: VimTextView {
   private func layOutColumn() {
     guard let container = textContainer else { return }
     let width = enclosingScrollView?.contentSize.width ?? bounds.width
-    let column = max(80, min(theme.contentWidth, width) - 2 * Self.sidePadding)
-    let side = max(Self.sidePadding, ((width - column) / 2).rounded(.down))
+    let (column, side) = Self.column(contentWidth: theme.contentWidth, available: width)
     let inset = NSSize(width: side, height: (Self.topPadding + Self.bottomPadding) / 2)
     if container.size.width != column { container.size = NSSize(width: column, height: .greatestFiniteMagnitude) }
     if textContainerInset != inset { textContainerInset = inset }

@@ -265,6 +265,15 @@ import VimMode
     #expect(!view.isSpellChecked(text.range(of: "blockcode")))
   }
 
+  @Test func aNarrowPaneGivesItsSidesToTheText() {
+    // 42 on each side from 400 up, 20 under it
+    #expect(MarkdownTextView.column(contentWidth: 720, available: 900) == (636, 132))
+    #expect(MarkdownTextView.column(contentWidth: 720, available: 400) == (316, 42))
+    #expect(MarkdownTextView.column(contentWidth: 720, available: 399) == (359, 20))
+    #expect(MarkdownTextView.column(contentWidth: 720, available: 250) == (210, 20))
+    #expect(MarkdownTextView.column(contentWidth: 480, available: 900) == (396, 252))
+  }
+
   @Test func theColumnIsCentredAndNoWiderThanTheContentWidth() {
     view.load("text")
     // 900 wide, content width 720: a column of 720 less the padding of 42 on each side, in the middle
