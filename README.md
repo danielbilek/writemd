@@ -30,7 +30,7 @@ Write.md is a focused desktop editor for ordinary Markdown files. It starts with
 
 ## Native, and small
 
-Since version 2.0.1, Write.md is a native macOS app written in Swift (AppKit and SwiftUI). It no longer bundles a browser engine, and there is no runtime to install. The features, the look and the keyboard shortcuts are the same as before.
+Since version 2.0.1, Write.md is a native macOS app written in Swift (AppKit and SwiftUI). It no longer bundles a browser engine, and there is no runtime to install. Your files, profiles and shortcuts work as before.
 
 | | 1.0.1 (Electron) | 2.0.1 (native) |
 | --- | --- | --- |
@@ -42,14 +42,14 @@ Already using Write.md? It updates itself in place as usual. Your settings, appe
 
 ## Make it yours
 
-Create and save appearance profiles for different moods, projects, or times of day. You can adjust:
+Create and save appearance profiles for different moods, projects, or times of day. Press `⌘,` to open Settings, a standard macOS window with four tabs. Every change shows live in your open windows and is saved to the current profile.
 
-- Fonts, font size, line height, and content width
-- Text, background, accent, header, footer, and border colors
-- Window opacity, glass effects, and visible borders
-- Unified or separated window regions
-- Image, GIF and video backgrounds
-- Reusable profiles you name and switch yourself
+- **General:** Vim mode, spell checking, the view (editor, split or preview), and access for AI agents.
+- **Appearance:** create, rename, duplicate and delete profiles; System, Light or Dark; one unified surface or separate regions; opacity; a background picture with an optional blur; glass or clear backdrop; window border colour and width.
+- **Colours:** text, background (plus header and footer in Regions layout) and accent. Eight more (headings, links, Markdown marks, code background, selection, cursor, file name, status bar text) stay automatic until you pick one, and each can be reset to automatic.
+- **Typography:** eight font presets or any font installed on your Mac, font size, line height and content width.
+
+Backgrounds can be an image, a GIF or a video. For a busy picture or GIF, the picture blur slider (0 to 40) keeps text readable. The small text the app colours itself, such as the file name, word count and Vim badge, is chosen to stay readable against what is actually behind it, including the picture. Colours you pick yourself are used exactly as picked.
 
 Write.md does not ship a catalog of premade themes. The examples below were built with the same appearance controls available in the app.
 
@@ -67,10 +67,12 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 ## Small tools, only when you want them
 
 - **Optional Vim mode:** Modal editing without opening an IDE.
-- **Optional local corrections:** US English spelling, checked on your Mac. No AI service or account.
-- **Three views:** Write in the unified editor, open a rendered preview, or use split view.
-- **Useful status details:** File name, word count, reading time, correction count, and Vim mode.
+- **Optional local corrections:** US English spelling, checked on your Mac. It skips web addresses, link targets and code. No AI service or account.
+- **Three views:** Write in the unified editor, open a rendered preview, or use split view. Editor and preview share the same text column, so nothing jumps when you switch.
+- **Tidy Markdown:** A long list item or quote wraps under its own text, not under the dash, and a fenced code block reads as one even block.
+- **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, correction count, and Vim mode.
 - **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows.
+- **Optional agent access:** Let an AI agent on your Mac edit your open document or build you a profile. See below.
 
 <table>
   <tr>
@@ -78,6 +80,31 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
     <td><img src="https://writemd.app/screenshots/correction.webp" alt="Write.md showing a local correction"></td>
   </tr>
 </table>
+
+## Agents, if you invite them
+
+Write.md has a built-in [Model Context Protocol](https://modelcontextprotocol.io/) (MCP) server, so an AI agent running on the same Mac, such as Claude Code or Codex, can work with the app while you write. Ask it to fix the slips in the post you have open, or to build a profile from your website's colours, and watch it happen in the window.
+
+It is off until you turn it on in **Settings → General → Allow agents (MCP)**. Under that switch, **Connect an agent** gives a ready-to-copy setup as a plain command, a JSON `mcpServers` block, a `claude mcp add` line for Claude Code, or a `config.toml` block for Codex. The agent starts the app's own program with `--mcp`:
+
+```bash
+"/Applications/Write.md.app/Contents/MacOS/Write.md" --mcp
+```
+
+There is nothing extra to install. While an agent is connected, the status bar shows the word `agent`.
+
+What an agent can do (11 tools):
+
+- **Documents:** `list_documents`, `read_document` (the text as it is in the editor, plus the selection and cursor), `edit_document` (replace a piece of text), `write_document` (replace all of it).
+- **Profiles:** `list_profiles`, `get_profile`, `create_profile`, `update_profile`, `activate_profile`, `list_fonts`.
+- **Looking:** `look_at_window` returns a picture of the window, so an agent can judge a profile it made and improve it.
+
+What keeps it in check:
+
+- Every agent edit is one undo step. `⌘Z` takes it back, and so does `u` in Vim mode. Edits go through the editor like typing, so a saved file is autosaved as usual.
+- Agents only work with documents that are already open. They cannot open files and cannot delete profiles.
+- Bad values are refused with a reason: an invalid colour, a font that is not installed, a picture file that does not exist.
+- No network port is opened. The agent's process talks to the running app through a private socket file in the app's own folder, which only your macOS account can open.
 
 ## Download
 
@@ -114,14 +141,19 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 
 The app contacts GitHub Releases to check for updates, and your document content is not sent with that request. The preview also loads images from `https` links when a document contains them. Nothing else goes over the network.
 
+Agent access is off unless you turn it on. If you allow agents and connect one, that agent can read the documents you have open, and what it reads goes to that agent's AI provider under that provider's terms. Write.md itself still sends nothing.
+
 ## Development
 
 Write.md is a native macOS app written in Swift with AppKit and SwiftUI. It needs Xcode 26 or later; there is nothing else to install.
 
 ```bash
-swift test --no-parallel   # Run the tests; their windows are never shown
-scripts/build-app.sh       # Build "Write.md Native.app" in build/, to try beside an installed Write.md
+make        # List the commands
+make dev    # Build the dev version, close the open one, open the new one
+make test   # Run all tests; their windows are never shown
 ```
+
+The dev version is built as "Write.md Native.app" in `build/`, with settings of its own, so you can try it beside an installed Write.md.
 
 The app's version is the one line of `VERSION`.
 
