@@ -3,6 +3,10 @@ import AppKit
 import SwiftUI
 import WriteMDEditor
 
+// A method of the model is never handed over by its name here (`set: model.setVimMode`): it is called in a closure
+// (`set: { model.setVimMode($0) }`). Swift 6.3, which GitHub builds the release with, stops with an error of its own
+// on the first form.
+
 // MARK: rows
 
 /// A colour well for one of a profile's colours, held as "#rrggbb".
@@ -54,7 +58,7 @@ private struct ProfileRow: View {
   var body: some View {
     LabeledContent("Profile") {
       HStack(spacing: 6) {
-        Picker("Profile", selection: Binding(get: { model.settings.activeAppearanceProfileId }, set: model.switchProfile)) {
+        Picker("Profile", selection: Binding(get: { model.settings.activeAppearanceProfileId }, set: { model.switchProfile($0) })) {
           ForEach(model.settings.appearanceProfiles, id: \.id) { Text($0.name).tag($0.id) }
         }
         .labelsHidden()
@@ -128,17 +132,17 @@ struct GeneralSettingsTab: View {
   var body: some View {
     Form {
       Section {
-        Toggle(isOn: Binding(get: { model.settings.vimMode }, set: model.setVimMode)) {
+        Toggle(isOn: Binding(get: { model.settings.vimMode }, set: { model.setVimMode($0) })) {
           Text("Vim mode")
           Text("Edit with Vim keys")
         }
-        Toggle(isOn: Binding(get: { model.settings.correctionsEnabled }, set: model.setCorrections)) {
+        Toggle(isOn: Binding(get: { model.settings.correctionsEnabled }, set: { model.setCorrections($0) })) {
           Text("Check spelling")
           Text("Underline misspelled words as you write")
         }
       }
       Section {
-        Picker(selection: Binding(get: { model.settings.viewMode }, set: model.setViewMode)) {
+        Picker(selection: Binding(get: { model.settings.viewMode }, set: { model.setViewMode($0) })) {
           Text("Editor").tag(ViewMode.unified)
           Text("Split").tag(ViewMode.split)
           Text("Preview").tag(ViewMode.preview)
@@ -149,7 +153,7 @@ struct GeneralSettingsTab: View {
         .pickerStyle(.segmented)
       }
       Section {
-        Toggle(isOn: Binding(get: { model.settings.agentAccess }, set: model.setAgentAccess)) {
+        Toggle(isOn: Binding(get: { model.settings.agentAccess }, set: { model.setAgentAccess($0) })) {
           Text("Allow agents (MCP)")
           Text("An AI agent on this Mac can read and change what is open here. What it reads goes to that agent's provider.")
         }
@@ -196,7 +200,7 @@ struct AppearanceSettingsTab: View {
     Form {
       Section {
         ProfileRow(model: model, editable: true)
-        Picker(selection: Binding(get: { model.profile.theme }, set: model.setThemeMode)) {
+        Picker(selection: Binding(get: { model.profile.theme }, set: { model.setThemeMode($0) })) {
           Text("System").tag(ThemeMode.system)
           Text("Light").tag(ThemeMode.light)
           Text("Dark").tag(ThemeMode.dark)
@@ -265,7 +269,7 @@ struct AppearanceSettingsTab: View {
       Section {
         HStack {
           Spacer()
-          Button("Reset Profile to Defaults", action: model.reset)
+          Button("Reset Profile to Defaults") { model.reset() }
             .accessibilityHint("Colours, window and typography go back to the \(model.profile.theme == .system ? model.resolvedTheme.rawValue : model.profile.theme.rawValue) defaults")
         }
       }
@@ -274,7 +278,7 @@ struct AppearanceSettingsTab: View {
     .alert(model.nameMode == .rename ? "Rename Profile" : "New Profile",
            isPresented: Binding(get: { model.nameMode != nil }, set: { if !$0 { model.nameMode = nil } })) {
       TextField("Profile name", text: $model.nameDraft)
-      Button(model.nameMode == .rename ? "Rename" : "Create", action: model.submitName)
+      Button(model.nameMode == .rename ? "Rename" : "Create") { model.submitName() }
         .disabled(Settings.trim(model.nameDraft).isEmpty)
       Button("Cancel", role: .cancel) { model.nameMode = nil }
     }
@@ -408,6 +412,6 @@ struct TypographySettingsTab: View {
       }
     }
     .formStyle(.grouped)
-    .onAppear(perform: model.loadFonts)
+    .onAppear { model.loadFonts() }
   }
 }
