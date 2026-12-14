@@ -1,5 +1,6 @@
 /* The preview pane: the rendered text in a column of its own, read and selected but not edited. */
 import AppKit
+import WriteMDEditor
 
 /// Draws what text alone cannot: the tint behind inline code, the box of a code block, a quote's bar, a rule.
 nonisolated final class PreviewLayoutManager: NSLayoutManager {
@@ -80,7 +81,7 @@ nonisolated final class PreviewLayoutManager: NSLayoutManager {
 }
 
 public final class PreviewTextView: NSTextView {
-  static let topPadding: CGFloat = 60, bottomPadding: CGFloat = 200, sidePadding: CGFloat = 40
+  static let topPadding = MarkdownTextView.topPadding, bottomPadding: CGFloat = 200, sidePadding: CGFloat = 40
   var contentWidth: CGFloat = 720 { didSet { layOutColumn() } }
 
   public override var textContainerOrigin: NSPoint { NSPoint(x: super.textContainerOrigin.x, y: Self.topPadding) }

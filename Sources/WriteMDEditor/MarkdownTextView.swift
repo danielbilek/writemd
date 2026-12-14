@@ -7,6 +7,10 @@ import VimMode
 extension NSAttributedString.Key {
   /// On inline code and the lines of a code block: the layout manager draws the rounded background.
   nonisolated static let writeMDCode = NSAttributedString.Key("WriteMDCode")
+  /// On every line of a code block, its fences and line breaks included: the layout manager draws one box behind all of it.
+  nonisolated static let writeMDCodeBlock = NSAttributedString.Key("WriteMDCodeBlock")
+  /// On code and web addresses: not words, so the spelling check leaves them alone.
+  nonisolated static let writeMDNoSpelling = NSAttributedString.Key("WriteMDNoSpelling")
 }
 
 /// A place in the text that a check found something at, with what it would put there instead.
@@ -68,6 +72,20 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
     guard let storage = textStorage, let container = textContainers.first, glyphsToShow.length > 0 else { return }
     let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
     codeBackground.setFill()
+    // a code block: one box as wide as the column, its corners round where it begins and ends
+    let whole = NSRange(location: 0, length: storage.length)
+    storage.enumerateAttribute(.writeMDCodeBlock, in: shown) { value, range, _ in
+      guard value != nil else { return }
+      var block = NSRange()
+      _ = storage.attribute(.writeMDCodeBlock, at: range.location, longestEffectiveRange: &block, in: whole)
+      let blockGlyphs = glyphRange(forCharacterRange: block, actualCharacterRange: nil)
+      let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+        let rect = NSRect(x: origin.x, y: fragment.minY + origin.y, width: container.size.width, height: fragment.height)
+        Self.box(rect, roundTop: lineGlyphs.location <= blockGlyphs.location,
+                 roundBottom: NSMaxRange(lineGlyphs) >= NSMaxRange(blockGlyphs)).fill()
+      }
+    }
     storage.enumerateAttribute(.writeMDCode, in: shown) { value, range, _ in
       guard value != nil else { return }
       let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -93,6 +111,28 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
   }
 }
 
+nonisolated extension CodeBackgroundLayoutManager {
+  /// How far a code block's lines are set in from the sides of its box, which is as wide as the column.
+  static let blockInset: CGFloat = 12
+
+  /// A box with its upper or lower corners round, in the text view's coordinates, where y grows downwards.
+  static func box(_ rect: NSRect, roundTop: Bool, roundBottom: Bool, radius: CGFloat = 6) -> NSBezierPath {
+    let top = roundTop ? radius : 0, bottom = roundBottom ? radius : 0
+    let path = NSBezierPath()
+    path.move(to: NSPoint(x: rect.minX + top, y: rect.minY))
+    path.line(to: NSPoint(x: rect.maxX - top, y: rect.minY))
+    if top > 0 { path.curve(to: NSPoint(x: rect.maxX, y: rect.minY + top), controlPoint1: NSPoint(x: rect.maxX, y: rect.minY), controlPoint2: NSPoint(x: rect.maxX, y: rect.minY)) }
+    path.line(to: NSPoint(x: rect.maxX, y: rect.maxY - bottom))
+    if bottom > 0 { path.curve(to: NSPoint(x: rect.maxX - bottom, y: rect.maxY), controlPoint1: NSPoint(x: rect.maxX, y: rect.maxY), controlPoint2: NSPoint(x: rect.maxX, y: rect.maxY)) }
+    path.line(to: NSPoint(x: rect.minX + bottom, y: rect.maxY))
+    if bottom > 0 { path.curve(to: NSPoint(x: rect.minX, y: rect.maxY - bottom), controlPoint1: NSPoint(x: rect.minX, y: rect.maxY), controlPoint2: NSPoint(x: rect.minX, y: rect.maxY)) }
+    path.line(to: NSPoint(x: rect.minX, y: rect.minY + top))
+    if top > 0 { path.curve(to: NSPoint(x: rect.minX + top, y: rect.minY), controlPoint1: NSPoint(x: rect.minX, y: rect.minY), controlPoint2: NSPoint(x: rect.minX, y: rect.minY)) }
+    path.close()
+    return path
+  }
+}
+
 open class MarkdownTextView: VimTextView {
   open override class var setsUpPlainTextLook: Bool { false }
 
@@ -104,8 +144,10 @@ open class MarkdownTextView: VimTextView {
     }
   }
 
-  /// The space around the text, as the Electron app's `.cm-content` padding (60px 40px 200px) and `.cm-line` (0 2px).
-  static let topPadding: CGFloat = 60, bottomPadding: CGFloat = 200, sidePadding: CGFloat = 42
+  /// The space around the text. The sides and the foot are the Electron app's (`.cm-content` and `.cm-line`); the top
+  /// is less than its 60, now that the strip above the text is not empty.
+  public static let topPadding: CGFloat = 24
+  static let bottomPadding: CGFloat = 200, sidePadding: CGFloat = 42
 
   private let storage = NSTextStorage()
   private let codeLayout = CodeBackgroundLayoutManager()
@@ -454,7 +496,9 @@ open class MarkdownTextView: VimTextView {
 
   // MARK: styling
 
-  private func attributes(for style: MarkdownStyle, lineHeight: CGFloat, lineFont: NSFont) -> [NSAttributedString.Key: Any] {
+  private func attributes(for style: MarkdownStyle, lineHeight: CGFloat, lineFont: NSFont, hangingIndent: CGFloat = 0,
+                          inCodeBlock: Bool = false) -> [NSAttributedString.Key: Any] {
+    let style = inCodeBlock ? style.union(.monospace) : style
     let scale: CGFloat = style.contains(.heading1) ? 2 : style.contains(.heading2) ? 1.5 : style.contains(.heading3) ? 1.25 : 1
     let monospace = style.contains(.monospace)
     let weight: EditorTheme.Weight = style.contains(.strong) || style.contains(.heading1) ? .bold
@@ -467,6 +511,13 @@ open class MarkdownTextView: VimTextView {
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight
+    // what does not fit on the line goes on under the text, not under the mark before it
+    paragraph.headIndent = hangingIndent
+    if inCodeBlock {
+      paragraph.firstLineHeadIndent = CodeBackgroundLayoutManager.blockInset
+      paragraph.headIndent = CodeBackgroundLayoutManager.blockInset
+      paragraph.tailIndent = -CodeBackgroundLayoutManager.blockInset
+    }
     // the letters in the middle of the line's height, as CSS sets them, not at its foot
     let natural = codeLayout.defaultLineHeight(for: lineFont)
     var attributes: [NSAttributedString.Key: Any] = [
@@ -476,7 +527,8 @@ open class MarkdownTextView: VimTextView {
       .baselineOffset: ((lineHeight - natural) / 2).rounded(.down),
     ]
     if style.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
-    if monospace { attributes[.writeMDCode] = true }
+    if monospace { attributes[inCodeBlock ? .writeMDCodeBlock : .writeMDCode] = true }
+    if monospace || style.contains(.url) { attributes[.writeMDNoSpelling] = true }
     return attributes
   }
 
@@ -505,16 +557,44 @@ open class MarkdownTextView: VimTextView {
       let line = lines[index]
       guard line.range.length > 0 else { continue }
       let (lineHeight, lineFont) = metrics(for: line)
+      let hang = hangingIndent(of: line, in: text)
+      var inCodeBlock = false
+      switch line.kind {
+      case .fenceOpen, .fenceClose, .fencedCode, .indentedCode: inCodeBlock = true
+      default: break
+      }
       var from = line.range.location - range.location
       let end = NSMaxRange(line.range) - range.location
       while from < end {
         var to = from + 1
         while to < end, styles[to] == styles[from] { to += 1 }
-        storage.setAttributes(attributes(for: styles[from], lineHeight: lineHeight, lineFont: lineFont),
+        storage.setAttributes(attributes(for: styles[from], lineHeight: lineHeight, lineFont: lineFont, hangingIndent: hang,
+                                         inCodeBlock: inCodeBlock),
                               range: NSRange(location: range.location + from, length: to - from))
         from = to
       }
     }
+  }
+
+  /// How far in a line's own text starts, after the marks of the list or quote it is in: where its next lines start
+  /// too when it is too long for one. Nothing for a line with a tab before its text, or with half the column before it.
+  private func hangingIndent(of line: MarkdownLine, in text: NSString) -> CGFloat {
+    guard line.kind == .paragraph, line.contentStart > line.range.location, line.contentStart < line.contentEnd else { return 0 }
+    let prefix = text.substring(with: NSRange(location: line.range.location, length: line.contentStart - line.range.location))
+    guard !prefix.contains("\t") else { return 0 }
+    let width = (prefix as NSString).size(withAttributes: [.font: bodyFont]).width.rounded(.up)
+    return width <= (textContainer?.size.width ?? 0) / 2 ? width : 0
+  }
+
+  /// False for a place in code or in a web address, which the spelling check does not mark.
+  public func isSpellChecked(_ range: NSRange) -> Bool {
+    let range = NSIntersectionRange(range, NSRange(location: 0, length: storage.length))
+    guard range.length > 0 else { return true }
+    var checked = true
+    storage.enumerateAttribute(.writeMDNoSpelling, in: range) { value, _, stop in
+      if value != nil { checked = false; stop.pointee = true }
+    }
+    return checked
   }
 
   public func restyleAll() {

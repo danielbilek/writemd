@@ -34,9 +34,6 @@ final class BadgeView: NSView {
 public final class StatusBarView: NSView {
   public static let height: CGFloat = 36
 
-  private let dirty = NSTextField(labelWithString: "•")
-  private let fileName = NSTextField(labelWithString: "")
-  private let separator1 = NSTextField(labelWithString: "·")
   private let words = NSTextField(labelWithString: "")
   private let separator2 = NSTextField(labelWithString: "·")
   private let reading = NSTextField(labelWithString: "")
@@ -44,16 +41,6 @@ public final class StatusBarView: NSView {
   private let badge = BadgeView()
   private var palette: Palette?
 
-  public var isDirty = false {
-    didSet {
-      guard isDirty != oldValue else { return }
-      NSAnimationContext.runAnimationGroup { context in
-        context.duration = 0.15
-        dirty.animator().alphaValue = isDirty ? 1 : 0
-      }
-    }
-  }
-  public var name = "" { didSet { fileName.stringValue = name; restyle() } }
   public var wordCount = 0 {
     didSet {
       words.stringValue = "\(wordCount) words"
@@ -81,9 +68,8 @@ public final class StatusBarView: NSView {
   public init() {
     super.init(frame: .zero)
     wantsLayer = true
-    dirty.alphaValue = 0
     wordCount = 0
-    let left = NSStackView(views: [fileName, separator1, words, separator2, reading])
+    let left = NSStackView(views: [words, separator2, reading])
     let right = NSStackView(views: [corrections, badge])
     for stack in [left, right] {
       stack.orientation = .horizontal
@@ -92,21 +78,14 @@ public final class StatusBarView: NSView {
       stack.translatesAutoresizingMaskIntoConstraints = false
       addSubview(stack)
     }
-    dirty.translatesAutoresizingMaskIntoConstraints = false
-    addSubview(dirty)
     NSLayoutConstraint.activate([
-      dirty.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
-      dirty.centerYAnchor.constraint(equalTo: centerYAnchor),
-      // the dot's own width and its margin of 5
-      left.leadingAnchor.constraint(equalTo: dirty.trailingAnchor, constant: 5),
+      left.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
       left.centerYAnchor.constraint(equalTo: centerYAnchor),
       right.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
       right.centerYAnchor.constraint(equalTo: centerYAnchor),
       left.trailingAnchor.constraint(lessThanOrEqualTo: right.leadingAnchor, constant: -8),
       heightAnchor.constraint(equalToConstant: Self.height),
     ])
-    fileName.lineBreakMode = .byTruncatingMiddle
-    fileName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     showCorrections()
     showBadge()
   }
@@ -130,9 +109,6 @@ public final class StatusBarView: NSView {
 
   private func restyle() {
     guard let p = palette else { return }
-    set(dirty, p.footerTextSecondary)
-    set(fileName, p.footerTextSecondary, weight: .medium)
-    set(separator1, p.footerTextMuted, alpha: 0.5)
     set(separator2, p.footerTextMuted, alpha: 0.5)
     set(words, p.footerTextSecondary)
     set(reading, p.footerTextSecondary)
@@ -180,5 +156,77 @@ public final class StatusBarView: NSView {
   public override func viewDidMoveToWindow() {
     super.viewDidMoveToWindow()
     restyle()
+  }
+}
+
+/// The file's name in the strip at the top of the window, where a Mac window has its title, and a dot before it while
+/// there is something unsaved. In the profile's colours, as the status bar is. It takes no click: the strip under it
+/// still moves the window.
+public final class HeaderTitleView: NSView {
+  /// What is kept free on each side of the strip: the three buttons on the left, and as much on the right to stay centred.
+  static let sideClearance: CGFloat = 90
+
+  private let title = NSTextField(labelWithString: "")
+  private let edited = NSTextField(labelWithString: "●")
+  private var palette: Palette?
+
+  public var name = "" { didSet { if name != oldValue { restyle() } } }
+  public var isEdited = false {
+    didSet {
+      guard isEdited != oldValue else { return }
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = 0.15
+        edited.animator().alphaValue = isEdited ? 1 : 0
+      }
+    }
+  }
+  /// What is shown, for the tests.
+  var shownName: String { title.stringValue }
+
+  public init() {
+    super.init(frame: .zero)
+    edited.alphaValue = 0
+    title.lineBreakMode = .byTruncatingMiddle
+    title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    for field in [title, edited] {
+      field.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(field)
+    }
+    // the name alone is what is centred: the dot hangs before it, so that the name does not move when it comes and goes
+    NSLayoutConstraint.activate([
+      title.leadingAnchor.constraint(equalTo: leadingAnchor),
+      title.trailingAnchor.constraint(equalTo: trailingAnchor),
+      title.topAnchor.constraint(equalTo: topAnchor),
+      title.bottomAnchor.constraint(equalTo: bottomAnchor),
+      edited.trailingAnchor.constraint(equalTo: title.leadingAnchor, constant: -6),
+      edited.centerYAnchor.constraint(equalTo: title.centerYAnchor),
+    ])
+  }
+  public required init?(coder: NSCoder) { fatalError() }
+
+  public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+  public func apply(_ palette: Palette) {
+    self.palette = palette
+    restyle()
+  }
+
+  private func restyle() {
+    guard let p = palette else { return }
+    // over the header's own colour when the window is in regions; over the window's otherwise
+    let regions = p.theme.backgroundMode == .regions
+    let header = RGB(hex: p.theme.headerBackgroundColor), text = RGB(hex: p.theme.textColor)
+    var nameColor = p.textSecondary, mutedColor = p.textMuted
+    if regions, let header, let text {
+      let dark = header.luminance < 0.4
+      nameColor = text.mixed(with: header, 0.3).readable(on: header, dark: dark, minimum: 3).color()
+      mutedColor = text.mixed(with: header, 0.58).readable(on: header, dark: dark, minimum: 2).color()
+    }
+    title.attributedStringValue = NSAttributedString(string: name, attributes: [
+      .font: NSFont.systemFont(ofSize: 12, weight: .medium), .foregroundColor: nameColor,
+    ])
+    edited.attributedStringValue = NSAttributedString(string: "●", attributes: [
+      .font: NSFont.systemFont(ofSize: 8, weight: .regular), .foregroundColor: mutedColor,
+    ])
   }
 }

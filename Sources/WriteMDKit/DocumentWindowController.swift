@@ -31,6 +31,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private let tint = ColorView()
   private let contentTint = ColorView()
   private let headerTint = ColorView()
+  let headerTitle = HeaderTitleView()
   private let borderView = ColorView()
   private let panes = NSStackView()
   private let editorPane = NSView()
@@ -133,7 +134,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panes.addArrangedSubview(editorPane)
     panes.addArrangedSubview(previewPane)
 
-    for view in [glass, media, tint, contentTint, headerTint, panes, statusBar, borderView] as [NSView] {
+    for view in [glass, media, tint, contentTint, headerTint, headerTitle, panes, statusBar, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -161,6 +162,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       headerTint.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       headerTint.topAnchor.constraint(equalTo: root.topAnchor),
       headerTint.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+
+      // the file's name in the middle of the strip, clear of the three buttons on its left
+      headerTitle.centerXAnchor.constraint(equalTo: root.centerXAnchor),
+      headerTitle.centerYAnchor.constraint(equalTo: root.topAnchor, constant: Self.headerHeight / 2),
+      headerTitle.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -2 * HeaderTitleView.sideClearance),
 
       statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -247,7 +253,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public func applyAppearance() {
     let settings = store.settings
     Self.applyAppAppearance(settings.activeProfile.theme)
+    let before = palette
     palette = Palette(settings: settings, systemIsDark: Self.systemIsDark)
+    if palette != before { closeCorrectionPopup() }
     let theme = palette.theme
     let regions = theme.backgroundMode == .regions
 
@@ -265,6 +273,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     borderView.layer?.borderColor = palette.windowBorder.cgColor
     previewBorder.color = palette.border
     statusBar.apply(palette)
+    headerTitle.apply(palette)
 
     var editor = EditorTheme()
     editor.text = palette.text
@@ -393,7 +402,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     SpellingEngine.shared.check(text) { [weak self] found in
       guard let self, sequence == self.correctionsSequence else { return }
       // what was typed while the check ran has moved the places; the next check, already waiting, puts them right
-      self.allCorrections = self.textView.string == text ? found : []
+      self.allCorrections = self.textView.string == text ? found.filter { self.textView.isSpellChecked($0.range) } : []
       self.checking = false
       self.showCorrections()
     }
@@ -456,8 +465,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let dirty = isDirty
     window.title = (dirty ? "● " : "") + name + " — Write.md"
     window.isDocumentEdited = false   // the Electron app's close button never showed a dot
-    statusBar.isDirty = dirty
-    statusBar.name = name
+    headerTitle.name = name
+    headerTitle.isEdited = dirty
   }
 
   private func show(path: String, content: String) {

@@ -34,7 +34,11 @@ import VimMode
   func color(_ at: Int) -> NSColor { view.textStorage!.attribute(.foregroundColor, at: at, effectiveRange: nil) as! NSColor }
   func isBold(_ at: Int) -> Bool { font(at).fontDescriptor.symbolicTraits.contains(.bold) }
   func isItalic(_ at: Int) -> Bool { font(at).fontDescriptor.symbolicTraits.contains(.italic) }
-  func isCode(_ at: Int) -> Bool { view.textStorage!.attribute(.writeMDCode, at: at, effectiveRange: nil) != nil }
+  /// Inline code, or a line of a code block.
+  func isCode(_ at: Int) -> Bool {
+    view.textStorage!.attribute(.writeMDCode, at: at, effectiveRange: nil) != nil
+      || view.textStorage!.attribute(.writeMDCodeBlock, at: at, effectiveRange: nil) != nil
+  }
 
   @Test func aLoadedTextIsStyledAndNothingIsHidden() {
     let text = "# Title\n\nSome **bold** and *it* and `code`.\n"
@@ -211,12 +215,62 @@ import VimMode
     #expect(view.string == "- iem")
   }
 
+  func headIndent(at index: Int) -> CGFloat {
+    (view.textStorage!.attribute(.paragraphStyle, at: index, effectiveRange: nil) as? NSParagraphStyle)?.headIndent ?? -1
+  }
+
+  @Test func aLongListItemOrQuoteGoesOnUnderItsText() {
+    view.load("plain text\n- an item\n> a quote\n1. numbered\n# Heading\n")
+    let text = view.string as NSString
+    #expect(headIndent(at: 0) == 0)
+    let item = headIndent(at: text.range(of: "- an").location)
+    let quote = headIndent(at: text.range(of: "> a").location)
+    let numbered = headIndent(at: text.range(of: "1. n").location)
+    #expect(item > 5 && item < 20)       // as wide as "- " in the text's own font
+    #expect(quote > 5 && quote < 24)
+    #expect(numbered > item)
+    #expect(headIndent(at: text.range(of: "# H").location) == 0)
+    // the first line stays where it was
+    let style = view.textStorage!.attribute(.paragraphStyle, at: text.range(of: "- an").location, effectiveRange: nil) as! NSParagraphStyle
+    #expect(style.firstLineHeadIndent == 0)
+  }
+
+  @Test func aCodeBlockIsOneBlockFromFenceToFence() {
+    view.load("before\n```swift\nlet a = 1\n\nlet b = 2\n```\nafter `inline` text\n")
+    let text = view.string as NSString
+    let storage = view.textStorage!
+    let start = text.range(of: "```swift").location
+    var block = NSRange()
+    #expect(storage.attribute(.writeMDCodeBlock, at: start, longestEffectiveRange: &block, in: NSRange(location: 0, length: storage.length)) != nil)
+    #expect(block.location == start)
+    #expect(NSMaxRange(block) == text.range(of: "after").location)   // the empty line in it and the last line's break too
+    // the language's name is in the code's letters, as the rest of the block
+    let name = storage.attribute(.font, at: text.range(of: "swift").location, effectiveRange: nil) as! NSFont
+    #expect(name.isFixedPitch)
+    // no small boxes inside the block; inline code keeps its own
+    #expect(storage.attribute(.writeMDCode, at: text.range(of: "let a").location, effectiveRange: nil) == nil)
+    #expect(storage.attribute(.writeMDCode, at: text.range(of: "inline").location, effectiveRange: nil) != nil)
+    #expect(storage.attribute(.writeMDCodeBlock, at: 0, effectiveRange: nil) == nil)
+    #expect(storage.attribute(.writeMDCodeBlock, at: text.range(of: "inline").location, effectiveRange: nil) == nil)
+  }
+
+  @Test func codeAndWebAddressesAreNotForTheSpellingCheck() {
+    view.load("See [the site](https://writemd.app) and https://example.com with `somecode` here\n```\nblockcode\n```\n")
+    let text = view.string as NSString
+    #expect(view.isSpellChecked(text.range(of: "the site")))
+    #expect(view.isSpellChecked(text.range(of: "here")))
+    #expect(!view.isSpellChecked(text.range(of: "writemd")))
+    #expect(!view.isSpellChecked(text.range(of: "example")))
+    #expect(!view.isSpellChecked(text.range(of: "somecode")))
+    #expect(!view.isSpellChecked(text.range(of: "blockcode")))
+  }
+
   @Test func theColumnIsCentredAndNoWiderThanTheContentWidth() {
     view.load("text")
     // 900 wide, content width 720: a column of 720 less the padding of 42 on each side, in the middle
     #expect(view.textContainer!.size.width == 636)
     #expect(view.textContainerOrigin.x == 132)
-    #expect(view.textContainerOrigin.y == 60)
+    #expect(view.textContainerOrigin.y == 24)
     scroll.frame.size.width = 500
     scroll.tile()
     view.setFrameSize(NSSize(width: scroll.contentSize.width, height: view.frame.height))

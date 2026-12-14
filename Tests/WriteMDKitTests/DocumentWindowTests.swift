@@ -74,7 +74,7 @@ import VimMode
     await settle()
     #expect(controller.isDirty)
     #expect(controller.window.title == "● auto.md — Write.md")
-    #expect(controller.statusBar.isDirty)
+    #expect(controller.headerTitle.isEdited)
     #expect(try String(contentsOfFile: path, encoding: .utf8) == "start\n")
     await settle(1.3)
     #expect(try String(contentsOfFile: path, encoding: .utf8) == "more start\n")
@@ -196,6 +196,27 @@ import VimMode
     settings.close()
   }
 
+  @Test func theFilesNameIsInTheStripAtTheTop() async {
+    #expect(controller.headerTitle.shownName == "Untitled.md")
+    #expect(!controller.headerTitle.isEdited)
+    controller.open(path: file("trip.md", "text\n"))
+    #expect(controller.headerTitle.shownName == "trip.md")
+    controller.textView.insertText("more ", replacementRange: NSRange(location: 0, length: 0))
+    await settle()
+    #expect(controller.headerTitle.isEdited)
+    controller.save()
+    #expect(!controller.headerTitle.isEdited)
+    // it takes no click: the strip still moves the window
+    #expect(controller.headerTitle.hitTest(NSPoint(x: 1, y: 1)) == nil)
+  }
+
+  @Test func theSpellingCheckLeavesAddressesAndCodeAlone() async {
+    controller.open(path: file("links.md", "A sentance, see [here](https://writemd.app) and `sentance` and https://sentance.example\n"))
+    await settle(1.6)
+    #expect(controller.visibleCorrections.count == 1)
+    #expect(controller.visibleCorrections.first?.range.location == 2)
+  }
+
   @Test func theMenuIsTheElectronAppsMenu() {
     let app = WriteMDApp(store: store)
     store.addRecentFile(path: "/tmp/a.md")
@@ -231,7 +252,7 @@ import VimMode
 
       ## Second heading
 
-      - a list item
+      - a list item that is long enough to run onto a second line of the window, so that where it goes on can be seen
       - [ ] a task
       1. numbered
 
@@ -241,6 +262,9 @@ import VimMode
 
       ```swift
       let answer = 42
+      func greet(name: String) {
+        print(name)
+      }
       ```
 
       | Column | Other |
