@@ -437,6 +437,7 @@ import VimMode
 
     // the Settings window, each tab, never put on screen
     let app = WriteMDApp(store: store)
+    try store.mutate(.agentAccess(true))   // so that the picture has the way an agent is set up in it
     let settings = app.showSettings(visibly: false)
     func shootSettings(_ name: String) throws {
       let view = settings.window.contentView!

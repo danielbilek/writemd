@@ -197,6 +197,14 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
      vim's undo, as gvim's Edit menu gives it: u in normal mode, after <C-o> in insert mode, after Esc in visual mode
      (where u lowercases); NSUndoManager alone would leave its restored selection to be read as the user's */
   // Write.md: open, so that the markdown editor's view (another module) can name them when it validates the menu.
+  // Write.md: a change made for the person by something else (an agent) is a step of undo of its own, apart from
+  // what was typed before it and what is typed after it.
+  public func replaceAsOneUndoStep(_ range: NSRange, with text: String) {
+    vimUndo.cut()
+    insertText(text, replacementRange: range)
+    vimUndo.cut()
+  }
+
   @objc open func undo(_ sender: Any?) { menuUndo(redo: false) }
   @objc open func redo(_ sender: Any?) { menuUndo(redo: true) }
   private func menuUndo(redo: Bool) {

@@ -38,6 +38,7 @@ public final class StatusBarView: NSView {
   private let separator2 = NSTextField(labelWithString: "·")
   private let reading = NSTextField(labelWithString: "")
   private let corrections = NSTextField(labelWithString: "")
+  private let agent = NSTextField(labelWithString: "agent")
   private let badge = BadgeView()
   private var palette: Palette?
 
@@ -50,6 +51,8 @@ public final class StatusBarView: NSView {
   }
   /// nil while corrections are off: nothing is shown.
   public var correctionsStatus: CorrectionsStatus? { didSet { showCorrections() } }
+  /// While an agent is connected to the app: a word says so.
+  public var agentConnected = false { didSet { agent.isHidden = !agentConnected; restyle() } }
   /// nil while vim is off: no badge.
   public var vim: VimBadge? { didSet { showBadge() } }
 
@@ -70,7 +73,8 @@ public final class StatusBarView: NSView {
     wantsLayer = true
     wordCount = 0
     let left = NSStackView(views: [words, separator2, reading])
-    let right = NSStackView(views: [corrections, badge])
+    agent.isHidden = true
+    let right = NSStackView(views: [agent, corrections, badge])
     for stack in [left, right] {
       stack.orientation = .horizontal
       stack.spacing = 8
@@ -111,6 +115,7 @@ public final class StatusBarView: NSView {
     guard let p = palette else { return }
     set(separator2, p.footerTextMuted, alpha: 0.5)
     set(words, p.footerTextSecondary)
+    set(agent, p.onFooter(p.accent))
     set(reading, p.footerTextSecondary)
     switch correctionsStatus {
     case .checking: set(corrections, p.onFooter(p.accent))

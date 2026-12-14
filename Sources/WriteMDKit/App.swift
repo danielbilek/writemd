@@ -9,6 +9,27 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private var launched = false
   private var observer: NSObjectProtocol?
   private var settingsWindow: SettingsWindowController?
+  // agents: let in only while the setting is on
+  private var agentListener: AgentListener?
+  private lazy var agentTools = AgentTools(app: self)
+  /// How many agents are connected now.
+  public private(set) var agentClients = 0 { didSet { controllers.forEach { $0.statusBar.agentConnected = agentClients > 0 } } }
+
+  /// Opens the socket agents come in by, or closes it, as the setting says. `socketPath` is for the tests.
+  func applyAgentAccess(socketPath: String? = nil) {
+    let wanted = store.settings.agentAccess
+    if wanted, agentListener == nil {
+      let path = socketPath ?? AgentSocket.path(in: store.fileURL.deletingLastPathComponent())
+      let tools = agentTools
+      agentListener = AgentListener(path: path, handle: { tools.answer($0) }, onClients: { [weak self] count in
+        DispatchQueue.main.async { self?.agentClients = count }
+      })
+    } else if !wanted, let listener = agentListener {
+      listener.stop()
+      agentListener = nil
+      agentClients = 0
+    }
+  }
   /// Its questions are sheets on the window that has the keys, or stand alone when none has.
   public private(set) lazy var updater = Updater(environment: .live(window: { [weak self] in self?.keyController?.window ?? self?.controllers.first?.window }))
 
@@ -52,6 +73,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// Starts the app; does not return.
   public static func run() -> Never {
     if CommandLine.arguments.contains("--self-test") { selfTest() }
+    if CommandLine.arguments.contains("--mcp") {
+      MCPServer.run(socketPath: AgentSocket.path(in: SettingsStore.standardFileURL().deletingLastPathComponent()),
+                    version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")
+    }
     let app = NSApplication.shared
     let delegate = WriteMDApp()
     app.delegate = delegate
@@ -64,8 +89,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     launched = true
     rebuildMenu()
     observer = NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated { self?.rebuildMenu() }
+      MainActor.assumeIsolated { self?.rebuildMenu(); self?.applyAgentAccess() }
     }
+    applyAgentAccess()
     let first = newWindow()
     // a file named on the command line: the first argument that is one, if Finder has not handed one over already
     if pendingPaths.isEmpty {
@@ -94,6 +120,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.controllers.removeAll { $0 === closed } }
     controllers.append(controller)
+    controller.statusBar.agentConnected = agentClients > 0
     if visibly { controller.showWindow() }
     return controller
   }
@@ -170,6 +197,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 
   public func applicationWillTerminate(_ notification: Notification) {
     updater.installOnQuit()
+    agentListener?.stop()
   }
 
   // MARK: the menu bar

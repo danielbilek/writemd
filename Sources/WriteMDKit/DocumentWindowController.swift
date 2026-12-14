@@ -35,6 +35,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   public let window: NSWindow
+  /// What an agent calls this window's document by, for as long as the window is open.
+  public let agentID = String(UUID().uuidString.prefix(8)).lowercased()
   public let store: SettingsStore
   public let textView: MarkdownTextView
   public let statusBar = StatusBarView()

@@ -121,6 +121,9 @@ private func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()
 
 struct GeneralSettingsTab: View {
   @ObservedObject var model: SettingsModel
+  @State private var setup = AgentSetup.command
+  /// The one last copied, so that its button says so until another is chosen.
+  @State private var copied: AgentSetup?
 
   var body: some View {
     Form {
@@ -144,6 +147,38 @@ struct GeneralSettingsTab: View {
           Text("What a window shows")
         }
         .pickerStyle(.segmented)
+      }
+      Section {
+        Toggle(isOn: Binding(get: { model.settings.agentAccess }, set: model.setAgentAccess)) {
+          Text("Allow agents (MCP)")
+          Text("An AI agent on this Mac can read and change what is open here. What it reads goes to that agent's provider.")
+        }
+        if model.settings.agentAccess {
+          let text = setup.text(program: SettingsModel.agentProgram)
+          LabeledContent {
+            HStack(spacing: 6) {
+              Picker("Set up for", selection: $setup) {
+                ForEach(AgentSetup.allCases) { Text($0.title).tag($0) }
+              }
+              .labelsHidden()
+              .fixedSize()
+              Button(copied == setup ? "Copied" : "Copy") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(text, forType: .string)
+                copied = setup
+              }
+            }
+          } label: {
+            Text("Connect an agent")
+            Text(setup.hint)
+          }
+          // what will be copied, to read and to select
+          Text(text)
+            .font(.system(size: 11, design: .monospaced))
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel("What is copied")
+        }
       }
     }
     .formStyle(.grouped)

@@ -50,6 +50,13 @@ final class SettingsModel: ObservableObject {
     try? store.mutate(.correctionsEnabled(on))
   }
 
+  func setAgentAccess(_ on: Bool) {
+    try? store.mutate(.agentAccess(on))
+  }
+
+  /// The app's own program, which an agent starts with `--mcp`.
+  static var agentProgram: String { Bundle.main.executablePath ?? "/Applications/Write.md.app/Contents/MacOS/Write.md" }
+
   func setViewMode(_ mode: ViewMode) {
     try? store.mutate(.viewMode(mode))
     applyViewMode(mode)
@@ -136,5 +143,50 @@ final class SettingsModel: ObservableObject {
   /// A number without ".0" on a whole one.
   static func number(_ value: Double) -> String {
     value == value.rounded() ? String(Int(value)) : String(value)
+  }
+}
+
+/// The ways an agent is told where Write.md is. Agents differ in how they are set up: a plain command suits any that
+/// asks for one, the JSON is what most keep in a settings file, and two have a way of their own.
+enum AgentSetup: String, CaseIterable, Identifiable {
+  case command, json, claudeCode, codex
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .command: return "Command"
+    case .json: return "JSON settings"
+    case .claudeCode: return "Claude Code"
+    case .codex: return "Codex"
+    }
+  }
+
+  /// Where what is copied goes.
+  var hint: String {
+    switch self {
+    case .command: return "For any agent that asks for a command. Where it asks for arguments apart, the argument is --mcp."
+    case .json: return "For agents that keep MCP servers in a JSON file, as most do. Put it with the other servers in that file."
+    case .claudeCode: return "Paste it into a terminal once."
+    case .codex: return "Add it to ~/.codex/config.toml."
+    }
+  }
+
+  /// What is copied, for the program at `program`.
+  func text(program: String) -> String {
+    // inside double quotes: a backslash and a quote are written with a backslash before them, in the shell, JSON and TOML alike
+    let quoted = "\"" + program.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    switch self {
+    case .command:
+      // a dollar sign or a backtick would be read by the shell even in double quotes
+      let shell = quoted.replacingOccurrences(of: "$", with: "\\$").replacingOccurrences(of: "`", with: "\\`")
+      return "\(shell) --mcp"
+    case .claudeCode:
+      let shell = quoted.replacingOccurrences(of: "$", with: "\\$").replacingOccurrences(of: "`", with: "\\`")
+      return "claude mcp add writemd -- \(shell) --mcp"
+    case .json:
+      return "{\n  \"mcpServers\": {\n    \"writemd\": {\n      \"command\": \(quoted),\n      \"args\": [\"--mcp\"]\n    }\n  }\n}"
+    case .codex:
+      return "[mcp_servers.writemd]\ncommand = \(quoted)\nargs = [\"--mcp\"]"
+    }
   }
 }

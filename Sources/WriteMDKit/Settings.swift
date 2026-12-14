@@ -227,6 +227,8 @@ public struct Settings: Equatable, Sendable {
   public var vimMode: Bool
   public var correctionsEnabled: Bool
   public var ignoredRules: [String]
+  /// Whether an agent on this Mac may reach the app. New in the native app, and off unless it is turned on.
+  public var agentAccess = false
 
   public static let `default` = Settings(
     appearanceProfiles: [AppearanceProfile(id: "default", name: "Default", theme: .dark, customTheme: .dark)],
@@ -279,13 +281,14 @@ public struct Settings: Equatable, Sendable {
     self.vimMode = CustomTheme.bool(source["vimMode"]) ?? false
     self.correctionsEnabled = CustomTheme.bool(source["correctionsEnabled"]) ?? true
     self.ignoredRules = (source["ignoredRules"] as? [Any] ?? []).compactMap { $0 as? String }
+    self.agentAccess = CustomTheme.bool(source["agentAccess"]) ?? false
   }
 
   public var json: [String: Any] {
     [
       "appearanceProfiles": appearanceProfiles.map(\.json), "activeAppearanceProfileId": activeAppearanceProfileId,
       "viewMode": viewMode.rawValue, "vimMode": vimMode, "correctionsEnabled": correctionsEnabled,
-      "ignoredRules": ignoredRules,
+      "ignoredRules": ignoredRules, "agentAccess": agentAccess,
     ]
   }
 }
@@ -296,6 +299,7 @@ public enum SettingsMutation: Sendable {
   case vimMode(Bool)
   case correctionsEnabled(Bool)
   case ignoredRules([String])
+  case agentAccess(Bool)
   case activeProfileTheme(ThemeMode)
   /// The whole theme of the active profile, as it is after the change.
   case activeProfileCustomTheme(CustomTheme)
@@ -304,6 +308,8 @@ public enum SettingsMutation: Sendable {
   case renameProfile(id: String, name: String)
   case duplicateProfile(id: String, newID: String)
   case deleteProfile(String)
+  /// A profile, active or not, with what is given of its name, its light or dark and its look put in place.
+  case updateProfile(id: String, name: String?, theme: ThemeMode?, customTheme: CustomTheme?)
 }
 
 public enum SettingsError: Error, Equatable {
@@ -320,6 +326,7 @@ extension Settings {
     case .vimMode(let on): next.vimMode = on
     case .correctionsEnabled(let on): next.correctionsEnabled = on
     case .ignoredRules(let rules): next.ignoredRules = rules
+    case .agentAccess(let on): next.agentAccess = on
     case .activeProfileTheme(let theme):
       if let i = activeIndex() { next.appearanceProfiles[i].theme = theme }
     case .activeProfileCustomTheme(let theme):
@@ -346,6 +353,14 @@ extension Settings {
         id: newID, name: AppearanceProfile.name(source.name + " Copy", fallback: "Profile Copy"), theme: source.theme,
         customTheme: source.customTheme))
       next.activeAppearanceProfileId = newID
+    case .updateProfile(let id, let name, let theme, let customTheme):
+      guard let i = next.appearanceProfiles.firstIndex(where: { $0.id == id }) else { throw SettingsError.invalid }
+      if let name { next.appearanceProfiles[i].name = AppearanceProfile.name(name, fallback: next.appearanceProfiles[i].name) }
+      if let theme { next.appearanceProfiles[i].theme = theme }
+      if let customTheme {
+        let fallback: ResolvedTheme = next.appearanceProfiles[i].theme == .light ? .light : .dark
+        next.appearanceProfiles[i].customTheme = CustomTheme(json: customTheme.json, fallback: fallback)
+      }
     case .deleteProfile(let id):
       guard next.appearanceProfiles.count > 1, let i = next.appearanceProfiles.firstIndex(where: { $0.id == id }) else { break }
       next.appearanceProfiles.remove(at: i)
