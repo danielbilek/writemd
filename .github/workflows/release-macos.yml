@@ -45,10 +45,11 @@ jobs:
 
           gh repo view "$GITHUB_REPOSITORY" >/dev/null
 
+          # A draft is looked for with "gh release view": GitHub's own "release by tag" does not find drafts, and a
+          # second run would make a second draft beside the first.
           RELEASE_JSON=$(mktemp)
-          RELEASE_ERROR=$(mktemp)
-          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" > "$RELEASE_JSON" 2> "$RELEASE_ERROR"; then
-            if [ "$(jq -r '.draft' "$RELEASE_JSON")" != "true" ]; then
+          if gh release view "$TAG" --json isDraft,assets > "$RELEASE_JSON" 2>/dev/null; then
+            if [ "$(jq -r '.isDraft' "$RELEASE_JSON")" != "true" ]; then
               echo "::error::Release $TAG is already published. Bump VERSION before releasing again."
               exit 1
             fi
@@ -56,15 +57,19 @@ jobs:
               echo "::error::Draft release $TAG exists, but its Git tag is missing."
               exit 1
             fi
-            COMMIT=$(git rev-list -n 1 "$TAG")
+            if [ "$(jq -r '.assets | length' "$RELEASE_JSON")" = "0" ]; then
+              # A draft with no files in it was never built: its run failed. What is built now is what is on the branch
+              # now, with whatever put the failure right, so the tag goes there. Nobody was ever offered this tag.
+              if [ "$(git rev-list -n 1 "$TAG")" != "$COMMIT" ]; then
+                git tag -f "$TAG" "$COMMIT"
+                git push -f origin "refs/tags/$TAG"
+                echo "Draft release $TAG had no files: its tag is moved to $COMMIT."
+              fi
+            else
+              COMMIT=$(git rev-list -n 1 "$TAG")
+            fi
             echo "Resuming draft release $TAG at tagged commit $COMMIT."
           else
-            if ! grep -Fqx 'gh: Not Found (HTTP 404)' "$RELEASE_ERROR"; then
-              cat "$RELEASE_ERROR" >&2
-              echo "::error::Could not query release $TAG."
-              exit 1
-            fi
-
             if git rev-parse --verify "refs/tags/$TAG" >/dev/null 2>&1; then
               COMMIT=$(git rev-list -n 1 "$TAG")
             else
