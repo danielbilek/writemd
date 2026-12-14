@@ -177,13 +177,32 @@ import VimMode
     view.show(nil)
   }
 
+  @Test func theSettingsWindowsSwitchesReachAnOpenWindow() {
+    let app = WriteMDApp(store: store)
+    let window = app.newWindow(visibly: false)
+    defer { window.window.close() }
+    let settings = app.showSettings(visibly: false)
+    settings.model.setVimMode(true)
+    settings.model.setViewMode(.split)
+    #expect(window.vimMode)
+    #expect(window.textView.hasVim)
+    #expect(window.viewMode == .split)
+    #expect(store.settings.vimMode)
+    settings.model.setVimMode(false)
+    settings.model.setViewMode(.unified)
+    #expect(!window.textView.hasVim)
+    #expect(window.viewMode == .unified)
+    #expect(app.showSettings(visibly: false) === settings)   // one for the app
+    settings.close()
+  }
+
   @Test func theMenuIsTheElectronAppsMenu() {
     let app = WriteMDApp(store: store)
     store.addRecentFile(path: "/tmp/a.md")
     let menu = app.makeMenu()
     #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "View", "Window"])
     func titles(_ index: Int) -> [String] { menu.items[index].submenu!.items.map { $0.isSeparatorItem ? "-" : $0.title } }
-    #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Appearance...", "Profiles", "-", "Services", "-",
+    #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
     #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "-", "Save", "Save As..."])
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"])
@@ -284,20 +303,29 @@ import VimMode
     await settle(0.4)
     try shoot("8-preview-light.png", background: .white)
     controller.togglePreview()
-    controller.showAppearance()
-    await settle(0.4)
-    try shoot("5-panel-light.png", background: .white)
     try store.mutate(.activeProfileTheme(.dark))
     try store.mutate(.activeProfileCustomTheme(theme))
-    await settle(0.4)
-    try shoot("6-panel-dark-regions.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
-    // the fonts list and the two text fields of the panel
-    controller.appearanceModelForTests?.browseFonts()
-    controller.appearanceModelForTests?.startNameEdit(.rename)
-    controller.setContentHeightForTests(1500)
-    await settle(0.6)
-    try shoot("10-panel-fields.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
-    controller.closeAppearance()
+    await settle(0.2)
+
+    // the Settings window, each tab, never put on screen
+    let app = WriteMDApp(store: store)
+    let settings = app.showSettings(visibly: false)
+    func shootSettings(_ name: String) throws {
+      let view = settings.window.contentView!
+      settings.window.layoutIfNeeded()
+      view.layoutSubtreeIfNeeded()
+      let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+      view.cacheDisplay(in: view.bounds, to: rep)
+      try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+    }
+    for (index, name) in ["general", "appearance", "typography"].enumerated() {
+      settings.selectTab(index)
+      await settle(0.5)
+      #expect(settings.window.title == name.capitalized)
+      try shootSettings("5-settings-\(name).png")
+    }
+    #expect(settings.window.contentView!.bounds.height == 480)
+    settings.close()
     NSApp.appearance = nil
   }
 }

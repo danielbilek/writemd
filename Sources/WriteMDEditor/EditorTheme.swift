@@ -3,7 +3,7 @@
 import AppKit
 
 public enum EditorFontFamily: Equatable, Sendable {
-  /// The eight presets of the appearance panel, by their ids.
+  /// The eight presets of the Settings window, by their ids.
   case system, avenir, humanist, serif, book, contemporarySerif, mono, typewriter
   /// An installed family, by its name.
   case local(String)

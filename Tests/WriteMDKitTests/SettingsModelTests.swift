@@ -3,16 +3,16 @@ import Foundation
 import Testing
 @testable import WriteMDKit
 
-/// What the appearance panel does to the settings, control by control.
-@MainActor struct AppearanceModelTests {
+/// What the Settings window does to the settings, control by control.
+@MainActor struct SettingsModelTests {
   let folder: URL
   let store: SettingsStore
-  let model: AppearanceModel
+  let model: SettingsModel
 
   init() {
     folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)")
     store = SettingsStore(fileURL: folder.appendingPathComponent("config.json"))
-    model = AppearanceModel(store: store, palette: Palette(settings: store.settings, systemIsDark: true))
+    model = SettingsModel(store: store, palette: Palette(settings: store.settings, systemIsDark: true))
   }
 
   func sync(systemIsDark: Bool = true) { model.refresh(palette: Palette(settings: store.settings, systemIsDark: systemIsDark)) }
@@ -88,32 +88,39 @@ import Testing
     #expect(model.profile.name == "Default")
   }
 
-  @Test func escapeClosesTheMenuFirstThenThePanel() {
-    var closed = 0
-    model.onClose = { closed += 1 }
-    model.menuOpen = true
-    model.escape()
-    #expect(!model.menuOpen)
-    #expect(closed == 0)
-    model.escape()
-    #expect(closed == 1)
-  }
-
-  @Test func installedFontsAreListedSortedAndSearched() {
+  @Test func installedFontsAreListedSortedEachOnce() {
     #expect(model.families.isEmpty)
-    model.browseFonts()
-    #expect(model.fontStatus == .loaded)
+    model.loadFonts()
     #expect(model.families.count > 10)
     #expect(model.families == model.families.sorted { $0.localizedCompare($1) == .orderedAscending })
     #expect(Set(model.families).count == model.families.count)
-    model.fontSearch = "  HELVET "
-    #expect(!model.filteredFamilies.isEmpty)
-    #expect(model.filteredFamilies.allSatisfy { $0.lowercased().contains("helvet") })
+  }
+
+  @Test func theGeneralSwitchesAreSavedAndHandedToTheOpenWindows() {
+    var vim: [Bool] = [], views: [ViewMode] = []
+    model.applyVimMode = { vim.append($0) }
+    model.applyViewMode = { views.append($0) }
+    model.setVimMode(true)
+    model.setViewMode(.split)
+    model.setCorrections(false)
+    let saved = SettingsStore(fileURL: store.fileURL).settings
+    #expect(saved.vimMode)
+    #expect(saved.viewMode == .split)
+    #expect(!saved.correctionsEnabled)
+    #expect(vim == [true])
+    #expect(views == [.split])
+  }
+
+  @Test func aChangeThatChangesNothingIsNotSaved() {
+    model.patch { $0.fontSize = 16 }
+    #expect(!FileManager.default.fileExists(atPath: store.fileURL.path))
+    model.patch { $0.fontSize = 17 }
+    #expect(FileManager.default.fileExists(atPath: store.fileURL.path))
   }
 
   @Test func numbersAreShownAsJavaScriptWroteThem() {
-    #expect(AppearancePanel.number(1) == "1")
-    #expect(AppearancePanel.number(1.5) == "1.5")
-    #expect(AppearancePanel.number(720) == "720")
+    #expect(SettingsModel.number(1) == "1")
+    #expect(SettingsModel.number(1.5) == "1.5")
+    #expect(SettingsModel.number(720) == "720")
   }
 }

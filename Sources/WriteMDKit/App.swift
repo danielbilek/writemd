@@ -8,6 +8,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private var pendingPaths: [String] = []
   private var launched = false
   private var observer: NSObjectProtocol?
+  private var settingsWindow: SettingsWindowController?
   /// Its questions are sheets on the window that has the keys, or stand alone when none has.
   public private(set) lazy var updater = Updater(environment: .live(window: { [weak self] in self?.keyController?.window ?? self?.controllers.first?.window }))
 
@@ -86,11 +87,14 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   // MARK: windows
 
   @discardableResult
-  public func newWindow() -> DocumentWindowController {
+  public func newWindow() -> DocumentWindowController { newWindow(visibly: true) }
+
+  /// `visibly` false is for the tests, whose windows are never put on screen.
+  func newWindow(visibly: Bool) -> DocumentWindowController {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.controllers.removeAll { $0 === closed } }
     controllers.append(controller)
-    controller.showWindow()
+    if visibly { controller.showWindow() }
     return controller
   }
 
@@ -138,7 +142,21 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     guard keyController != nil else { return }
     try? store.mutate(.correctionsEnabled(!store.settings.correctionsEnabled))
   }
-  @objc func appearanceAction(_ sender: Any?) { keyController?.showAppearance() }
+  @objc func settingsAction(_ sender: Any?) { showSettings() }
+
+  /// ⌘, : the Settings window, one for the app, with or without a document window open.
+  @discardableResult
+  func showSettings(visibly: Bool = true) -> SettingsWindowController {
+    let settings = settingsWindow ?? {
+      let made = SettingsWindowController(store: store)
+      made.model.applyVimMode = { [weak self] on in self?.controllers.forEach { $0.setVim(on) } }
+      made.model.applyViewMode = { [weak self] mode in self?.controllers.forEach { $0.show(viewMode: mode) } }
+      settingsWindow = made
+      return made
+    }()
+    if visibly { settings.show() }
+    return settings
+  }
   @objc func switchProfileAction(_ sender: NSMenuItem) {
     guard let id = sender.representedObject as? String else { return }
     try? store.mutate(.switchProfile(id))
@@ -204,7 +222,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("About Write.md", #selector(NSApplication.orderFrontStandardAboutPanel(_:))),
       item("Check for Updates...", #selector(checkForUpdatesAction(_:)), target: self),
       .separator(),
-      item("Appearance...", #selector(appearanceAction(_:)), ",", target: self),
+      item("Settings...", #selector(settingsAction(_:)), ",", target: self),
       submenu("Profiles", profiles),
       .separator(),
       services,

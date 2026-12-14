@@ -55,7 +55,6 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var vimMode: Bool
 
   var onClose: ((DocumentWindowController) -> Void)?
-  private var appearancePanel: AppearancePanelController?
 
   // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
   private var correctionsTimer: Timer?
@@ -65,7 +64,6 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private var correctionPopup: CorrectionPopupController?
   private var checking = false
   public var visibleCorrections: [EditorCorrection] { allCorrections.filter { !ignoredRules.contains($0.ruleID) } }
-  public var isAppearanceOpen: Bool { appearancePanel != nil }
 
   public init(store: SettingsStore) {
     self.store = store
@@ -248,12 +246,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   public func applyAppearance() {
     let settings = store.settings
-    // light, dark or the system's, for the whole app, as Electron's nativeTheme.themeSource
-    switch settings.activeProfile.theme {
-    case .system: if NSApp.appearance != nil { NSApp.appearance = nil }
-    case .light: if NSApp.appearance?.name != .aqua { NSApp.appearance = NSAppearance(named: .aqua) }
-    case .dark: if NSApp.appearance?.name != .darkAqua { NSApp.appearance = NSAppearance(named: .darkAqua) }
-    }
+    Self.applyAppAppearance(settings.activeProfile.theme)
     palette = Palette(settings: settings, systemIsDark: Self.systemIsDark)
     let theme = palette.theme
     let regions = theme.backgroundMode == .regions
@@ -286,7 +279,6 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     textView.correctionColors = [.spelling: palette.error, .grammar: palette.info, .style: palette.warning]
     textView.blockCursorLetterColor = palette.accentForeground
     scheduleCorrections()
-    appearancePanel?.refresh(palette: palette)
     updatePreview()
   }
 
@@ -304,24 +296,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
-  /// ⌘, : the panel over the text; the text stays in use behind it.
-  public func showAppearance() {
-    guard appearancePanel == nil, let root = window.contentView else { return }
-    let previous = window.firstResponder
-    appearancePanel = AppearancePanelController(store: store, palette: palette, root: root, window: window) { [weak self] in
-      self?.closeAppearance(returningTo: previous)
+  /// Light, dark or the system's, for the whole app, as Electron's nativeTheme.themeSource.
+  static func applyAppAppearance(_ mode: ThemeMode) {
+    switch mode {
+    case .system: if NSApp.appearance != nil { NSApp.appearance = nil }
+    case .light: if NSApp.appearance?.name != .aqua { NSApp.appearance = NSAppearance(named: .aqua) }
+    case .dark: if NSApp.appearance?.name != .darkAqua { NSApp.appearance = NSAppearance(named: .darkAqua) }
     }
   }
 
-  var appearanceModelForTests: AppearanceModel? { appearancePanel?.model }
-  /// A window tall enough to show the whole of the panel in one picture.
+  /// A window tall enough to show the whole of it in one picture.
   func setContentHeightForTests(_ height: CGFloat) { window.setContentSize(NSSize(width: window.frame.width, height: height)) }
-
-  public func closeAppearance(returningTo responder: NSResponder? = nil) {
-    appearancePanel?.close()
-    appearancePanel = nil
-    window.makeFirstResponder((responder as? NSView)?.window === window ? responder : textView)
-  }
 
   // MARK: views and vim
 
@@ -337,16 +322,28 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public func togglePreview() { setViewMode(viewMode == .preview ? .unified : .preview) }
 
   private func setViewMode(_ mode: ViewMode) {
-    viewMode = mode
-    applyViewMode()
+    show(viewMode: mode)
     try? store.mutate(.viewMode(mode))
     if mode != .preview { window.makeFirstResponder(textView) }
   }
 
+  /// What the Settings window chose for every window; saving it is the Settings window's.
+  func show(viewMode mode: ViewMode) {
+    guard mode != viewMode else { return }
+    viewMode = mode
+    applyViewMode()
+  }
+
   public func toggleVim() {
-    vimMode.toggle()
-    applyVim()
+    setVim(!vimMode)
     try? store.mutate(.vimMode(vimMode))
+  }
+
+  /// Vim on or off in this window, without saving it.
+  func setVim(_ on: Bool) {
+    guard on != vimMode else { return }
+    vimMode = on
+    applyVim()
   }
 
   private func applyVim() {
@@ -539,8 +536,6 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     appearanceObservation = nil
     correctionsTimer?.invalidate()
     closeCorrectionPopup()
-    appearancePanel?.close()
-    appearancePanel = nil
     media.show(nil)
     onClose?(self)
   }

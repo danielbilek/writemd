@@ -97,7 +97,7 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Open file | `⌘O` |
 | Save | `⌘S` |
 | Save as | `⌘⇧S` |
-| Appearance | `⌘,` |
+| Settings | `⌘,` |
 | Toggle split view | `⌘/` |
 | Toggle preview | `⌘P` |
 | Toggle Vim mode | `⌘⇧V` |
