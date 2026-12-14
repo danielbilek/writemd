@@ -258,7 +258,7 @@ struct PreviewRenderer {
       let (style, baseline) = paragraphStyle(fontSize: fontSize, lineFactor: level == 1 ? 1.3 : factor)
       style.paragraphSpacingBefore = spaceBefore
       style.firstLineHeadIndent = x; style.headIndent = x
-      appendInline(block.pieces, to: out, size: fontSize, weight: level == 1 ? .bold : .semibold, color: textColor,
+      appendInline(block.pieces, to: out, size: fontSize, weight: level == 1 ? .bold : .semibold, color: quoted ? textColor : palette.heading,
                    kern: level == 1 ? -0.02 * fontSize : level == 2 ? -0.01 * fontSize : 0)
       out.append(NSAttributedString(string: "\n", attributes: [.font: font(fontSize)]))
       finish(style, baseline: baseline)
@@ -327,7 +327,7 @@ struct PreviewRenderer {
       }
       if let link = piece.link {
         attributes[.link] = link
-        attributes[.foregroundColor] = palette.accent
+        attributes[.foregroundColor] = palette.link
       }
       out.append(NSAttributedString(string: text, attributes: attributes))
     }

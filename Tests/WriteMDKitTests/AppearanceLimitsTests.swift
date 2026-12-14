@@ -127,6 +127,64 @@ import Testing
     try await scene("i-low-contrast", width: 900, height: 500) {
       $0.textColor = "#ffffff"; $0.backgroundColor = "#f4f4f4"; $0.backgroundOpacity = 1; $0.accentColor = "#f0f0f0"
     }
+    // the panels: their colours, edges and places, mixed
+    controller.textView.scrollToBeginningOfDocument(nil)
+    let picture = folder.appendingPathComponent("picture.png")
+    let image = NSImage(size: NSSize(width: 600, height: 400), flipped: false) { rect in
+      NSGradient(colors: [.systemPink, .systemYellow, .systemTeal])!.draw(in: rect, angle: 30)
+      return true
+    }
+    try NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: picture)
+    let media = BackgroundMedia(id: "limits", name: "picture.png", path: picture.path, kind: .image)
+
+    try await scene("j-light-colour-barely-there", width: 900, height: 420) {
+      // a light background at 15% over what is dark behind it, with light text to read on it
+      $0.backgroundColor = "#f5f0e6"; $0.backgroundOpacity = 0.15; $0.textColor = "#f2f2f7"
+    }
+    try await scene("k-regions-half-seen", width: 900, height: 420, view: .split) {
+      $0.backgroundMode = .regions; $0.backgroundColor = "#101418"; $0.backgroundOpacity = 0.5
+      $0.headerBackgroundColor = "#ffffff"; $0.headerBackgroundOpacity = 0.1
+      $0.footerBackgroundColor = "#ffffff"; $0.footerBackgroundOpacity = 0.1
+    }
+    try await scene("l-picture-thin-border", width: 900, height: 420) {
+      $0.backgroundMedia = media; $0.windowBorderVisible = true; $0.windowBorderWidth = 0.5; $0.windowBorderColor = "#ffffff"
+    }
+    try await scene("m-picture-thick-border-regions", width: 900, height: 420) {
+      $0.backgroundMedia = media; $0.windowBorderVisible = true; $0.windowBorderWidth = 4; $0.windowBorderColor = "#000000"
+      $0.backgroundMode = .regions; $0.backgroundOpacity = 0.6; $0.headerBackgroundOpacity = 0.9; $0.footerBackgroundOpacity = 0.9
+    }
+    // a picture with hard edges all over, sharp and then blurred
+    let busy = folder.appendingPathComponent("busy.png")
+    let busyImage = NSImage(size: NSSize(width: 1200, height: 800), flipped: false) { rect in
+      NSGradient(colors: [.systemTeal, .white, .systemBlue])!.draw(in: rect, angle: 60)
+      NSColor.black.setFill()
+      for i in 0..<30 { NSRect(x: CGFloat(i) * 41, y: CGFloat(i * 37 % 800), width: 22, height: 300).fill() }
+      NSColor.systemRed.setFill()
+      for i in 0..<12 { NSBezierPath(ovalIn: NSRect(x: CGFloat(i) * 97, y: CGFloat(i * 131 % 700), width: 90, height: 90)).fill() }
+      return true
+    }
+    try NSBitmapImageRep(data: busyImage.tiffRepresentation!)!.representation(using: .png, properties: [:])!.write(to: busy)
+    let busyMedia = BackgroundMedia(id: "busy", name: "busy.png", path: busy.path, kind: .image)
+    for (name, blur) in [("o-picture-sharp", 0.0), ("p-picture-blur-8", 8), ("q-picture-blur-40", 40)] {
+      try await scene(name, width: 900, height: 420) {
+        $0.backgroundMedia = busyMedia; $0.backgroundMediaBlur = blur; $0.textColor = "#111111"
+        $0.backgroundColor = "#ffffff"; $0.backgroundOpacity = 0.35
+      }
+    }
+
+    // every colour of its own chosen, each one loud, to see what each one reaches
+    try await scene("r-own-colours", width: 900, height: 520, view: .split) {
+      $0.headingColor = "#ff5f57"; $0.linkColor = "#28c840"; $0.markColor = "#febc2e"; $0.codeBackgroundColor = "#402060"
+      $0.selectionColor = "#205080"; $0.cursorColor = "#ff00ff"; $0.titleColor = "#00ffff"; $0.statusTextColor = "#ffff00"
+    }
+
+    // a click on a marked word near the foot and the right of the window: where its popup goes
+    try await scene("n-popup-near-the-edge", width: 900, height: 420, scrollTo: "| cell") { _ in }
+    if let correction = controller.textView.corrections.last {
+      controller.textView.onCorrectionClick?(correction, NSPoint(x: 820, y: 60))
+      await settle(0.3)
+      try shoot("n-popup-near-the-edge.png")
+    }
     controller.window.close()
   }
 }

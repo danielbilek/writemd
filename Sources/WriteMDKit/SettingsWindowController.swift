@@ -48,7 +48,8 @@ final class SettingsWindowController {
 
     tabs.tabStyle = .toolbar
     add("General", "gearshape", height: 200, GeneralSettingsTab(model: model))
-    add("Appearance", "paintpalette", height: 660, AppearanceSettingsTab(model: model))
+    add("Appearance", "macwindow", height: 560, AppearanceSettingsTab(model: model))
+    add("Colours", "paintpalette", height: 640, ColoursSettingsTab(model: model))
     add("Typography", "textformat", height: 480, TypographySettingsTab(model: model))
     window.contentViewController = tabs
     window.title = "General"

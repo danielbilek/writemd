@@ -165,4 +165,135 @@ extension NSColor {
     return abs(a.redComponent - b.redComponent) < 0.003 && abs(a.greenComponent - b.greenComponent) < 0.003
       && abs(a.blueComponent - b.blueComponent) < 0.003 && abs(a.alphaComponent - b.alphaComponent) < 0.003
   }
+
+  @Test func whatIsReadOnTheBackgroundFollowsWhatIsSeenOfIt() {
+    // a light colour at 15% over the dark behind it: what is seen is dark, and the lesser text stays light on it
+    var theme = CustomTheme.dark
+    theme.backgroundColor = "#f5f0e6"; theme.backgroundOpacity = 0.15; theme.textColor = "#f2f2f7"
+    let faint = Palette(theme: theme, resolvedTheme: .dark)
+    #expect(faint.darkBackground)
+    let seen = RGB(hex: "#1e1e26")!.mixed(with: RGB(hex: "#f5f0e6")!, 0.15)
+    func rgb(_ color: NSColor) -> RGB {
+      let c = color.usingColorSpace(.sRGB)!
+      return RGB(Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    }
+    #expect(rgb(faint.textSecondary).contrast(with: seen) >= 3)
+    #expect(rgb(faint.footerTextSecondary).contrast(with: seen) >= 3)
+    #expect(rgb(faint.headerTextSecondary).contrast(with: seen) >= 3)
+    // the same colour at full opacity is a light background, as it was
+    theme.backgroundOpacity = 1; theme.textColor = "#1c1c1e"
+    let solid = Palette(theme: theme, resolvedTheme: .dark)
+    #expect(!solid.darkBackground)
+    #expect(rgb(solid.textSecondary).contrast(with: RGB(hex: "#f5f0e6")!) >= 3)
+    // regions: the strip at the top is read on its own colour only as far as that colour is seen
+    theme.backgroundMode = .regions; theme.headerBackgroundColor = "#000000"; theme.headerBackgroundOpacity = 1
+    #expect(rgb(Palette(theme: theme, resolvedTheme: .dark).headerTextSecondary).contrast(with: RGB(0, 0, 0)) >= 3)
+  }
+
+  @Test func thePopupStaysInsideTheWindow() {
+    let bounds = CGRect(x: 0, y: 0, width: 900, height: 420), size = CGSize(width: 240, height: 230)
+    // room under the click: its top left corner at the click
+    #expect(CorrectionPopupController.frame(size: size, click: CGPoint(x: 300, y: 380), in: bounds) == CGRect(x: 300, y: 150, width: 240, height: 230))
+    // too far right: moved left to fit
+    #expect(CorrectionPopupController.frame(size: size, click: CGPoint(x: 820, y: 380), in: bounds).maxX == 892)
+    // no room under it: above the click
+    let above = CorrectionPopupController.frame(size: size, click: CGPoint(x: 820, y: 60), in: bounds)
+    #expect(above.minY == 74)
+    #expect(bounds.contains(above))
+    // a window too small for it: as much inside as can be, from the bottom left
+    let small = CorrectionPopupController.frame(size: size, click: CGPoint(x: 100, y: 100), in: CGRect(x: 0, y: 0, width: 200, height: 200))
+    #expect(small.origin == CGPoint(x: 8, y: 8))
+  }
+
+  @Test func thePicturesBlurIsKeptAndAFileWithoutItHasNone() {
+    #expect(CustomTheme(json: [:]).backgroundMediaBlur == 0)                       // a file of before there was one
+    #expect(CustomTheme(json: ["backgroundMediaBlur": 12]).backgroundMediaBlur == 12)
+    #expect(CustomTheme(json: ["backgroundMediaBlur": 500]).backgroundMediaBlur == 40)
+    #expect(CustomTheme(json: ["backgroundMediaBlur": -3]).backgroundMediaBlur == 0)
+    #expect(CustomTheme(json: ["backgroundMediaBlur": "much"]).backgroundMediaBlur == 0)
+    var theme = CustomTheme.dark
+    theme.backgroundMediaBlur = 18
+    #expect(CustomTheme(json: theme.json).backgroundMediaBlur == 18)
+  }
+
+  @Test func whatIsReadOverAPictureFollowsThePicture() throws {
+    // white above, black below
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 400, pixelsHigh: 400, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                               isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.black.setFill(); NSRect(x: 0, y: 0, width: 400, height: 200).fill()
+    NSColor.white.setFill(); NSRect(x: 0, y: 200, width: 400, height: 200).fill()
+    NSGraphicsContext.restoreGraphicsState()
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let url = folder.appendingPathComponent("half.png")
+    try rep.representation(using: .png, properties: [:])!.write(to: url)
+
+    let colors = try #require(PictureColors.of(path: url.path))
+    #expect(colors.top.luminance > 0.9)
+    #expect(colors.bottom.luminance < 0.05)
+    #expect(colors.whole.luminance > 0.1 && colors.whole.luminance < 0.5)
+    #expect(PictureColors.of(path: folder.appendingPathComponent("none.png").path) == nil)
+
+    func rgb(_ color: NSColor) -> RGB {
+      let c = color.usingColorSpace(.sRGB)!
+      return RGB(Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    }
+    // the default dark profile with this picture behind it and nothing over it
+    var theme = CustomTheme.dark
+    theme.backgroundMedia = BackgroundMedia(id: "half", name: "half.png", path: url.path, kind: .image)
+    theme.accentColor = "#e8e8ff"   // an accent as light as the top of the picture
+    let palette = Palette(theme: theme, resolvedTheme: .dark)
+    // the name at the top is read on white, the status bar on black
+    #expect(rgb(palette.headerTextSecondary).contrast(with: colors.top) >= 3)
+    #expect(rgb(palette.footerTextSecondary).contrast(with: colors.bottom) >= 3)
+    #expect(rgb(palette.headerTextSecondary).luminance < rgb(palette.footerTextSecondary).luminance)
+    #expect(rgb(palette.onFooter(palette.warning)).contrast(with: colors.bottom) >= 3)
+    // the accent is the person's own choice and is used as it is, readable or not
+    #expect(rgb(palette.accent) == RGB(hex: "#e8e8ff")!)
+  }
+
+  @Test func aColourOfItsOwnIsKeptAndNoneIsTheAppsToWorkOut() {
+    // a file of before there were any: none chosen, and everything as it was
+    let plain = CustomTheme(json: CustomTheme.dark.json)
+    #expect(!plain.hasOwnColors)
+    #expect(plain == .dark)
+    #expect(Palette.hasDefaultColors(plain))
+    func rgb(_ color: NSColor) -> RGB {
+      let c = color.usingColorSpace(.sRGB)!
+      return RGB(Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    }
+    let automatic = Palette(theme: .dark, resolvedTheme: .dark)
+    #expect(rgb(automatic.heading) == RGB(hex: "#ebebf5")!)    // the text's
+    #expect(rgb(automatic.link) == RGB(hex: "#7c83ff")!)       // the accent's
+    #expect(rgb(automatic.cursor) == RGB(hex: "#7c83ff")!)
+    #expect(automatic.mark.alphaComponent < 0.4)                 // the text's, faded
+    #expect(automatic.chosenMark == nil && automatic.chosenCursor == nil)
+    #expect(automatic.selection.isSame(as: automatic.accentSoft))
+
+    var theme = CustomTheme.dark
+    theme.headingColor = "#ff0000"; theme.linkColor = "#00ff00"; theme.markColor = "#0000ff"; theme.codeBackgroundColor = "#111111"
+    theme.selectionColor = "#222222"; theme.cursorColor = "#ffff00"; theme.titleColor = "#abcdef"; theme.statusTextColor = "#fedcba"
+    let read = CustomTheme(json: theme.json)
+    #expect(read == theme)
+    #expect(read.hasOwnColors)
+    #expect(!Palette.hasDefaultColors(read))                     // it is not followed into light and dark any more
+    let chosen = Palette(theme: read, resolvedTheme: .dark)
+    #expect(rgb(chosen.heading) == RGB(hex: "#ff0000")!)
+    #expect(rgb(chosen.link) == RGB(hex: "#00ff00")!)
+    #expect(rgb(chosen.mark) == RGB(hex: "#0000ff")! && chosen.mark.alphaComponent == 1)
+    #expect(rgb(chosen.codeBg) == RGB(hex: "#111111")! && chosen.codeBg.alphaComponent == 1)
+    #expect(rgb(chosen.selection) == RGB(hex: "#222222")!)
+    #expect(rgb(chosen.cursor) == RGB(hex: "#ffff00")!)
+    #expect(rgb(chosen.cursorForeground) == RGB(0x1C, 0x1C, 0x1E))   // a dark letter on a light cursor
+    #expect(rgb(chosen.headerTextSecondary) == RGB(hex: "#abcdef")!)
+    #expect(rgb(chosen.footerTextSecondary) == RGB(hex: "#fedcba")!)
+    #expect(rgb(chosen.accent) == RGB(hex: "#7c83ff")!)          // the accent is still itself
+
+    // what is not a colour is none chosen
+    #expect(CustomTheme(json: ["linkColor": "blue"]).linkColor == nil)
+    #expect(CustomTheme(json: ["linkColor": NSNull()]).linkColor == nil)
+    #expect(CustomTheme(json: ["linkColor": "#AABBCC"]).linkColor == "#aabbcc")
+  }
 }

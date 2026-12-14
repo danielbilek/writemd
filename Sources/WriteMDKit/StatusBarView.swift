@@ -113,9 +113,9 @@ public final class StatusBarView: NSView {
     set(words, p.footerTextSecondary)
     set(reading, p.footerTextSecondary)
     switch correctionsStatus {
-    case .checking: set(corrections, p.accent)
-    case .issues: set(corrections, p.warning)
-    case .clean: set(corrections, p.success)
+    case .checking: set(corrections, p.onFooter(p.accent))
+    case .issues: set(corrections, p.onFooter(p.warning))
+    case .clean: set(corrections, p.onFooter(p.success))
     case nil: break
     }
     switch vim {
@@ -124,11 +124,11 @@ public final class StatusBarView: NSView {
       badge.layer?.backgroundColor = p.vimNormalBg.cgColor
       badge.layer?.borderColor = p.borderStrong.cgColor
     case .insert:
-      set(badge.label, p.info, weight: .semibold, kern: 0.8)
+      set(badge.label, p.onFooter(p.info), weight: .semibold, kern: 0.8)
       badge.layer?.backgroundColor = p.vimInsertBg.cgColor
       badge.layer?.borderColor = p.vimInsertBorder.cgColor
     case .visual:
-      set(badge.label, p.warning, weight: .semibold, kern: 0.8)
+      set(badge.label, p.onFooter(p.warning), weight: .semibold, kern: 0.8)
       badge.layer?.backgroundColor = p.vimVisualBg.cgColor
       badge.layer?.borderColor = p.vimVisualBorder.cgColor
     case nil: break
@@ -215,15 +215,7 @@ public final class HeaderTitleView: NSView {
 
   private func restyle() {
     guard let p = palette else { return }
-    // over the header's own colour when the window is in regions; over the window's otherwise
-    let regions = p.theme.backgroundMode == .regions
-    let header = RGB(hex: p.theme.headerBackgroundColor), text = RGB(hex: p.theme.textColor)
-    var nameColor = p.textSecondary, mutedColor = p.textMuted
-    if regions, let header, let text {
-      let dark = header.luminance < 0.4
-      nameColor = text.mixed(with: header, 0.3).readable(on: header, dark: dark, minimum: 3).color()
-      mutedColor = text.mixed(with: header, 0.58).readable(on: header, dark: dark, minimum: 2).color()
-    }
+    let nameColor = p.headerTextSecondary, mutedColor = p.headerTextMuted
     // one line whatever its length: a name too long for the strip loses its middle
     let oneLine = NSMutableParagraphStyle()
     oneLine.lineBreakMode = .byTruncatingMiddle

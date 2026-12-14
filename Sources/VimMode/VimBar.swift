@@ -35,6 +35,19 @@ public final class VimBar: NSView, VimChrome, NSTextFieldDelegate {
   /// Write.md: public, for an app that shows the bar only while it has something to show.
   public var onChange: (() -> Void)?
 
+  // Write.md: the bar in the colours of the profile, not the system's, which are for the system's own backgrounds.
+  private var textColor = NSColor.labelColor, secondaryColor = NSColor.secondaryLabelColor, separatorColor = NSColor.separatorColor
+  public func useColors(text: NSColor, secondary: NSColor, separator: NSColor) {
+    let hadDefaultNote = noteColor == secondaryColor
+    textColor = text; secondaryColor = secondary; separatorColor = separator
+    for label in [messageLabel, prefixLabel] { label.textColor = text }
+    field.textColor = text
+    keysLabel.textColor = secondary
+    if hadDefaultNote { noteColor = secondary; noteLabel.textColor = secondary }
+    colorMode()
+    needsDisplay = true
+  }
+
   public override init(frame: NSRect) {
     super.init(frame: frame)
     let cell = PromptCell(textCell: "")
@@ -110,13 +123,13 @@ public final class VimBar: NSView, VimChrome, NSTextFieldDelegate {
 
   private func colorMode() {
     let typing = mode == "insert" || mode == "replace"
-    modeLabel.textColor = typing ? (insertColor ?? .labelColor) : .labelColor
+    modeLabel.textColor = typing ? (insertColor ?? textColor) : textColor
   }
   private(set) var mode = ""
 
   public override func draw(_ dirtyRect: NSRect) {
     guard drawsSeparator else { return }
-    NSColor.separatorColor.setFill()
+    separatorColor.setFill()
     NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
   }
   public override var isFlipped: Bool { true }

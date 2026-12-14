@@ -265,6 +265,29 @@ import VimMode
     #expect(!view.isSpellChecked(text.range(of: "blockcode")))
   }
 
+  @Test func headingsLinksAndMarksTakeTheColoursChosenForThem() {
+    func color(_ needle: String) -> NSColor {
+      view.textStorage!.attribute(.foregroundColor, at: (view.string as NSString).range(of: needle).location, effectiveRange: nil) as! NSColor
+    }
+    view.load("# Title\n\nplain **bold** and [site](https://a.example)\n")
+    // none chosen: a heading is the text's colour, a link the accent's, a mark the text's faded
+    #expect(color("Title") == view.theme.text)
+    #expect(color("site") == view.theme.accent)
+    #expect(color("# ").alphaComponent < 0.4)
+    var theme = view.theme
+    theme.heading = .systemRed; theme.link = .systemGreen; theme.mark = .systemBlue; theme.cursor = .systemYellow
+    view.theme = theme
+    #expect(color("Title") == .systemRed)
+    #expect(color("site") == .systemGreen)
+    #expect(color("# ") == .systemBlue)             // a heading's mark is a mark first
+    #expect(color("**") == .systemBlue)
+    #expect(color("plain") == view.theme.text)
+    #expect(color("bold") == view.theme.text)
+    #expect(color("https")  != NSColor.systemBlue)  // an address is a link, fainter, not a mark
+    #expect(view.blockCursorColor == .systemYellow)
+    #expect(view.barCursorColor == .systemYellow)
+  }
+
   @Test func aNarrowPaneGivesItsSidesToTheText() {
     // 42 on each side from 400 up, 20 under it
     #expect(MarkdownTextView.column(contentWidth: 720, available: 900) == (636, 132))

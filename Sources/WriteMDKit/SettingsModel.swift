@@ -25,6 +25,12 @@ final class SettingsModel: ObservableObject {
   var profile: AppearanceProfile { settings.activeProfile }
   /// What the controls show: the profile's theme, or the defaults of light or dark while it is still a default.
   var theme: CustomTheme { Palette.resolvedCustomTheme(settings, resolvedTheme) }
+  /// The colours the app works out when none of the single ones is chosen: what "Automatic" shows.
+  var automatic: Palette {
+    var plain = theme
+    for (_, path) in CustomTheme.ownColors { plain[keyPath: path] = nil }
+    return Palette(theme: plain, resolvedTheme: resolvedTheme)
+  }
 
   func refresh(palette: Palette) {
     let before = settings.activeAppearanceProfileId
@@ -67,6 +73,8 @@ final class SettingsModel: ObservableObject {
     theme.footerBackgroundColor = base.footerBackgroundColor; theme.accentColor = base.accentColor
     theme.backgroundOpacity = base.backgroundOpacity; theme.headerBackgroundOpacity = base.headerBackgroundOpacity
     theme.footerBackgroundOpacity = base.footerBackgroundOpacity; theme.backgroundMedia = base.backgroundMedia
+    theme.backgroundMediaBlur = base.backgroundMediaBlur
+    for (_, path) in CustomTheme.ownColors { theme[keyPath: path] = base[keyPath: path] }
   }
 
   /// System, Light or Dark. A profile still on a default palette takes the palette of what it now is.

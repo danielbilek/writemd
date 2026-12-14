@@ -467,8 +467,8 @@ open class MarkdownTextView: VimTextView {
 
   private func applyLook() {
     codeLayout.codeBackground = theme.codeBackground
-    blockCursorColor = theme.accent
-    barCursorColor = theme.text
+    blockCursorColor = theme.cursor ?? theme.accent
+    barCursorColor = theme.cursor ?? theme.text
     selectedTextAttributes = [.backgroundColor: theme.selection]
     typingAttributes = attributes(for: [], lineHeight: bodyLineHeight, lineFont: bodyFont)
     font = bodyFont
@@ -515,8 +515,12 @@ open class MarkdownTextView: VimTextView {
     let font = theme.font(size: theme.fontSize * scale * (monospace ? 0.9 : 1), weight: weight,
                           italic: style.contains(.emphasis), monospace: monospace)
     // as the app's CSS, where the rule written last decides: a URL's 0.7, then strikethrough's 0.6, then a mark's 0.35
-    let alpha: CGFloat = style.contains(.url) ? 0.7 : style.contains(.strikethrough) ? 0.6 : style.contains(.mark) ? 0.35 : 1
-    let color = style.contains(.link) || style.contains(.url) ? theme.accent : theme.text
+    // a mark with a colour chosen for it is that colour whole, whatever it is a mark of
+    let chosenMark = style.contains(.mark) && !style.contains(.url) ? theme.mark : nil
+    let isHeading = style.contains(.heading1) || style.contains(.heading2) || style.contains(.heading3)
+    let alpha: CGFloat = chosenMark != nil ? 1 : style.contains(.url) ? 0.7 : style.contains(.strikethrough) ? 0.6 : style.contains(.mark) ? 0.35 : 1
+    let color = chosenMark ?? (style.contains(.link) || style.contains(.url) ? theme.link ?? theme.accent
+      : isHeading ? theme.heading ?? theme.text : theme.text)
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = lineHeight
     paragraph.maximumLineHeight = lineHeight

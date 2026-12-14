@@ -147,9 +147,8 @@ final class CorrectionPopupController {
     container.layer?.shadowOpacity = palette.resolvedTheme == .dark ? 0.35 : 0.15
     container.layer?.shadowRadius = 24
     container.layer?.shadowOffset = CGSize(width: 0, height: -16)
-    // its top left corner at the click, wherever that is: it is not kept inside the window
     let point = root.convert(windowPoint, from: nil)
-    container.frame = NSRect(x: point.x, y: point.y - size.height, width: size.width, height: size.height)
+    container.frame = Self.frame(size: size, click: point, in: root.bounds)
     host.frame = container.bounds
     container.addSubview(host)
     root.addSubview(container)
@@ -164,6 +163,18 @@ final class CorrectionPopupController {
       if !self.container.bounds.contains(inside) { onClose() }
       return event
     } as Any)
+  }
+
+  /// Where the popup goes: its top left corner at the click, moved left as far as it must to stay in the window, and
+  /// put above the click when there is no room under it. `bounds` counts from the bottom, as the window's content does.
+  static func frame(size: CGSize, click: CGPoint, in bounds: CGRect, margin: CGFloat = 8) -> CGRect {
+    let x = max(bounds.minX + margin, min(click.x, bounds.maxX - size.width - margin))
+    var y = click.y - size.height
+    if y < bounds.minY + margin {
+      // above the word that was clicked, clear of its line
+      y = min(click.y + 14, bounds.maxY - size.height - margin)
+    }
+    return CGRect(x: x, y: max(bounds.minY + margin, y), width: size.width, height: size.height)
   }
 
   func close() {

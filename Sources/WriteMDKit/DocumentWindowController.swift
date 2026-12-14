@@ -1,5 +1,5 @@
 /* One window: a text, its file, and the look of the active profile. The layers, from the back: the glass, the picture
-   or film, the background colour, then the editor between a header strip of 38 points and the status bar of 36, and a
+   or film, the background colour, then the editor between a header strip as tall as the title area and the status bar of 36, and a
    border over everything. As the Electron app's index.ts, App.tsx, useFile.ts and global.css. */
 import AppKit
 import VimMode
@@ -17,7 +17,22 @@ final class ColorView: NSView {
 }
 
 public final class DocumentWindowController: NSObject, NSWindowDelegate {
-  public static let headerHeight: CGFloat = 38
+  /// The strip at the top: as tall as the system makes this window's title area, so that the three buttons, which the
+  /// system places, are in the middle of it. 40 points where it cannot be measured.
+  public private(set) var headerHeight: CGFloat = 40
+
+  /// How round the system cuts this window's corners. It has no public name for it; where its own is not there, what
+  /// it was when this was written. The border and the picture follow it: a border less round is cut off at the corners.
+  static func cornerRadius(of window: NSWindow) -> CGFloat {
+    let selector = Selector(("_cornerRadius"))
+    if window.responds(to: selector), let method = class_getInstanceMethod(type(of: window), selector) {
+      typealias Getter = @convention(c) (AnyObject, Selector) -> CGFloat
+      let radius = unsafeBitCast(method_getImplementation(method), to: Getter.self)(window, selector)
+      if radius.isFinite, radius >= 4, radius <= 40 { return radius }
+    }
+    if #available(macOS 26, *) { return 16 }
+    return 10
+  }
 
   public let window: NSWindow
   public let store: SettingsStore
@@ -92,7 +107,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let toolbar = NSToolbar(identifier: "WriteMD")
     toolbar.showsBaselineSeparator = false
     window.toolbar = toolbar
-    window.toolbarStyle = .unified
+    window.toolbarStyle = .unifiedCompact   // the low title area: the buttons sit in a strip of about 40 points
     window.delegate = self
     buildViews()
     wireEditor()
@@ -127,7 +142,14 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     glass.material = .underWindowBackground
     glass.blendingMode = .behindWindow
     glass.state = .active
-    borderView.layer?.cornerRadius = 10
+    // the title area as the system made it, and its corners
+    window.layoutIfNeeded()
+    let titleArea = root.frame.height - window.contentLayoutRect.maxY
+    if titleArea >= 24, titleArea <= 80 { headerHeight = titleArea }
+    let corner = Self.cornerRadius(of: window)
+    borderView.layer?.cornerRadius = corner
+    borderView.layer?.cornerCurve = .continuous
+    media.cornerRadius = corner
     previewPane.isHidden = true
 
     scrollView.automaticallyAdjustsContentInsets = false
@@ -158,7 +180,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
         view.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -inset),
       ])
     }
-    pin(glass); pin(media, inset: 2); pin(tint); pin(borderView)
+    pin(glass); pin(media); pin(tint); pin(borderView)
     // the text goes out softly under the strip at the top, not cut in a line
     panes.wantsLayer = true
     topFade.addSublayer(topFadeBody)
@@ -175,11 +197,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       headerTint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       headerTint.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       headerTint.topAnchor.constraint(equalTo: root.topAnchor),
-      headerTint.heightAnchor.constraint(equalToConstant: Self.headerHeight),
+      headerTint.heightAnchor.constraint(equalToConstant: headerHeight),
 
       // the file's name in the middle of the strip, clear of the three buttons on its left
       headerTitle.centerXAnchor.constraint(equalTo: root.centerXAnchor),
-      headerTitle.centerYAnchor.constraint(equalTo: root.topAnchor, constant: Self.headerHeight / 2),
+      headerTitle.centerYAnchor.constraint(equalTo: root.topAnchor, constant: headerHeight / 2),
       headerTitle.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -2 * HeaderTitleView.sideClearance),
 
       statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -188,7 +210,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
       panes.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       panes.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-      panes.topAnchor.constraint(equalTo: root.topAnchor, constant: Self.headerHeight),
+      panes.topAnchor.constraint(equalTo: root.topAnchor, constant: headerHeight),
       panes.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -StatusBarView.height),
 
       contentTint.leadingAnchor.constraint(equalTo: panes.leadingAnchor),
@@ -279,6 +301,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
     CATransaction.commit()
   }
+  var borderCornerRadiusForTests: CGFloat { borderView.layer?.cornerRadius ?? 0 }
   /// For the tests: the part of the panes that is shown whole, and the edge above it that fades.
   var topFadeFramesForTests: (body: CGRect, edge: CGRect) { (topFadeBody.frame, topFadeEdge.frame) }
 
@@ -294,7 +317,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let regions = theme.backgroundMode == .regions
 
     glass.isHidden = theme.backdropMode != .glass
-    media.show(theme.backgroundMedia)
+    media.show(theme.backgroundMedia, blur: theme.backgroundMediaBlur)
     // one colour over the whole window, or one for each of its three parts
     tint.isHidden = regions
     tint.color = palette.bg
@@ -308,19 +331,24 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     previewBorder.color = palette.border
     statusBar.apply(palette)
     headerTitle.apply(palette)
+    vimBar.useColors(text: palette.text, secondary: palette.textSecondary, separator: palette.border)
 
     var editor = EditorTheme()
     editor.text = palette.text
     editor.accent = palette.accent
     editor.codeBackground = palette.codeBg
-    editor.selection = palette.accentSoft
+    editor.selection = palette.selection
+    editor.heading = palette.theme.headingColor == nil ? nil : palette.heading
+    editor.link = palette.theme.linkColor == nil ? nil : palette.link
+    editor.mark = palette.chosenMark
+    editor.cursor = palette.chosenCursor
     editor.fontFamily = Self.editorFont(theme.fontFamily)
     editor.fontSize = theme.fontSize
     editor.lineHeight = theme.lineHeight
     editor.contentWidth = theme.contentWidth
     textView.theme = editor
     textView.correctionColors = [.spelling: palette.error, .grammar: palette.info, .style: palette.warning]
-    textView.blockCursorLetterColor = palette.accentForeground
+    textView.blockCursorLetterColor = palette.cursorForeground
     scheduleCorrections()
     updatePreview()
   }
@@ -580,7 +608,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     appearanceObservation = nil
     correctionsTimer?.invalidate()
     closeCorrectionPopup()
-    media.show(nil)
+    media.show(nil, blur: 0)
     onClose?(self)
   }
 }

@@ -173,8 +173,8 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     layout.palette = palette
     layout.fontSize = palette.theme.fontSize
     textView.contentWidth = palette.theme.contentWidth
-    textView.linkTextAttributes = [.foregroundColor: palette.accent, .cursor: NSCursor.pointingHand]
-    textView.selectedTextAttributes = [.backgroundColor: palette.accentSoft]
+    textView.linkTextAttributes = [.foregroundColor: palette.link, .cursor: NSCursor.pointingHand]
+    textView.selectedTextAttributes = [.backgroundColor: palette.selection]
     let offset = scrollView.contentView.bounds.origin
     storage.setAttributedString(PreviewRenderer(palette: palette, images: images).render(markdown))
     scrollView.contentView.scroll(to: offset)

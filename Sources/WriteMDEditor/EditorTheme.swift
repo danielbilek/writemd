@@ -16,6 +16,12 @@ public struct EditorTheme: Equatable {
   public var codeBackground = NSColor(white: 1, alpha: 0.07)
   /// `--accent-soft`: the selection.
   public var selection = NSColor(srgbRed: 0x7C / 255, green: 0x83 / 255, blue: 0xFF / 255, alpha: 0.18)
+  /// Colours of single things, each nil until one is chosen: headings are then the text's colour, links the accent's,
+  /// the marks the text's faded, the bar cursor the text's and the block cursor the accent's.
+  public var heading: NSColor?
+  public var link: NSColor?
+  public var mark: NSColor?
+  public var cursor: NSColor?
   public var fontFamily = EditorFontFamily.system
   public var fontSize: CGFloat = 16
   /// A multiple of the font size, as CSS `line-height`.

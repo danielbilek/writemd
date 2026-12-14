@@ -52,6 +52,48 @@ struct RGB: Equatable {
   }
 }
 
+/// What a background picture looks like, roughly: its colour on the whole, and at its top and its foot, where the
+/// file's name and the status bar are read on it. Worked out once for a picture and kept.
+struct PictureColors: Equatable {
+  var whole: RGB, top: RGB, bottom: RGB
+
+  nonisolated(unsafe) private static var known: [String: PictureColors] = [:]
+
+  /// nil for a file that is not a picture that can be read.
+  static func of(path: String) -> PictureColors? {
+    let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+    let key = path + "|" + String(modified?.timeIntervalSince1970 ?? 0)
+    if let colors = known[key] { return colors }
+    guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil) else { return nil }
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceThumbnailMaxPixelSize: 64,
+    ]
+    guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    // drawn into 16 rows of 16, the first row in memory the picture's top
+    let side = 16
+    var pixels = [UInt8](repeating: 0, count: side * side * 4)
+    guard let context = CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+    context.setFillColor(CGColor(red: 0, green: 0, blue: 0, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: side, height: side))
+    context.interpolationQuality = .medium
+    context.draw(small, in: CGRect(x: 0, y: 0, width: side, height: side))
+    func average(rows: Range<Int>) -> RGB {
+      var red = 0, green = 0, blue = 0
+      for row in rows { for column in 0..<side {
+        let i = (row * side + column) * 4
+        red += Int(pixels[i]); green += Int(pixels[i + 1]); blue += Int(pixels[i + 2])
+      } }
+      let count = max(1, rows.count * side)
+      return RGB(red / count, green / count, blue / count)
+    }
+    let colors = PictureColors(whole: average(rows: 0..<side), top: average(rows: 0..<2), bottom: average(rows: (side - 2)..<side))
+    known[key] = colors
+    return colors
+  }
+}
+
 /// Each of the Electron app's CSS variables, by its name there.
 public struct Palette: Equatable {
   public var resolvedTheme: ResolvedTheme
@@ -59,18 +101,34 @@ public struct Palette: Equatable {
   /// Whether the background colour is a dark one, which decides most of the rest; not whether the mode is dark.
   public var darkBackground: Bool
 
-  public var text, textSecondary, textMuted, footerTextSecondary, footerTextMuted: NSColor
+  public var text, textSecondary, textMuted, footerTextSecondary, footerTextMuted, headerTextSecondary, headerTextMuted: NSColor
   public var windowBorder: NSColor
   public var bg, headerBg, footerBg, bgElevated, bgGlass, bgGlassStrong: NSColor
   public var codeBg, border, borderStrong, surfaceHover: NSColor
   public var accent, accentHover, accentSoft, borderAccent, accentForeground: NSColor
+  /// Single things that can each have a colour of their own choosing; without one: headings the text's, links and the
+  /// cursor the accent's, the marks the text's faded, the selection the accent's faded.
+  public var heading, link, mark, selection, cursor, cursorForeground: NSColor
+  /// nil when the marks are the text faded, as they are unless a colour is chosen for them.
+  public var chosenMark: NSColor?
+  /// nil when the bar cursor is the text's colour and the block cursor the accent's, as they are unless one is chosen.
+  public var chosenCursor: NSColor?
+  /// The status bar's surface as it is seen, which its coloured words are made readable on.
+  var seenFooter: RGB
+
+  /// `color` as it is, or moved towards black or white until it can be read in the status bar.
+  func onFooter(_ color: NSColor) -> NSColor {
+    guard let c = color.usingColorSpace(.sRGB) else { return color }
+    let rgb = RGB(Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    return rgb.readable(on: seenFooter, dark: seenFooter.luminance < 0.5, minimum: 3).color()
+  }
   public var syntaxComment, syntaxKeyword, syntaxString, syntaxNumber, syntaxTitle, syntaxMeta, syntaxDeletion: NSColor
   public var vimNormalBg, vimInsertBg, vimInsertBorder, vimVisualBg, vimVisualBorder: NSColor
   public var success, warning, error, info: NSColor
 
   /// A profile whose colours are still one of the two defaults follows light and dark; one that was changed stays.
   public static func hasDefaultColors(_ theme: CustomTheme) -> Bool {
-    [CustomTheme.dark, CustomTheme.light].contains { d in
+    !theme.hasOwnColors && [CustomTheme.dark, CustomTheme.light].contains { d in
       theme.backgroundMode == d.backgroundMode && theme.backdropMode == d.backdropMode
         && theme.windowBorderVisible == d.windowBorderVisible && theme.windowBorderColor == d.windowBorderColor
         && theme.windowBorderWidth == d.windowBorderWidth && theme.textColor == d.textColor
@@ -105,23 +163,37 @@ public struct Palette: Equatable {
     self.resolvedTheme = resolvedTheme
     self.theme = t
     let black = RGB(0, 0, 0), white = RGB(255, 255, 255)
-    let text = RGB(hex: t.textColor) ?? black, bg = RGB(hex: t.backgroundColor) ?? black
-    let footer = RGB(hex: t.footerBackgroundColor) ?? bg, header = RGB(hex: t.headerBackgroundColor) ?? bg
+    let text = RGB(hex: t.textColor) ?? black, chosenBg = RGB(hex: t.backgroundColor) ?? black
+    let footer = RGB(hex: t.footerBackgroundColor) ?? chosenBg, header = RGB(hex: t.headerBackgroundColor) ?? chosenBg
     let accent = RGB(hex: t.accentColor) ?? black
-    let dark = bg.luminance < 0.5, footerDark = footer.luminance < 0.5
+    // What is seen is not the colour chosen but that colour as far as its opacity lets it cover what is behind it.
+    // Behind it is the profile's picture, whose colours are looked at; with no picture it is the glass or the
+    // desktop, which cannot be known and is taken to be the default background of the profile's light or dark, the
+    // nearest thing to the glass. Everything that has to be read on the background is worked out from what is seen:
+    // at full opacity that is the colour itself, and the untouched defaults come out as they always did.
+    let plain = RGB(hex: CustomTheme.defaults(resolvedTheme).backgroundColor) ?? black
+    let picture = t.backgroundMedia.flatMap { $0.kind == .image ? PictureColors.of(path: $0.path) : nil }
+    let behind = picture?.whole ?? plain
+    let bg = behind.mixed(with: chosenBg, t.backgroundOpacity)
+    let regions = t.backgroundMode == .regions
+    let seenFooter = (picture?.bottom ?? plain).mixed(with: regions ? footer : chosenBg, regions ? t.footerBackgroundOpacity : t.backgroundOpacity)
+    let seenHeader = (picture?.top ?? plain).mixed(with: regions ? header : chosenBg, regions ? t.headerBackgroundOpacity : t.backgroundOpacity)
+    self.seenFooter = seenFooter
+    let dark = bg.luminance < 0.5
     darkBackground = dark
     let tone = dark ? white : black
-    let secondary = text.mixed(with: bg, 0.3).readable(on: bg, dark: dark, minimum: 3)
-    let muted = text.mixed(with: bg, 0.58).readable(on: bg, dark: dark, minimum: 2)
-    let plainFooter = t.backgroundMode == .unified || t.footerBackgroundOpacity == 0
+    func secondary(on surface: RGB) -> RGB { text.mixed(with: surface, 0.3).readable(on: surface, dark: surface.luminance < 0.5, minimum: 3) }
+    func muted(on surface: RGB) -> RGB { text.mixed(with: surface, 0.58).readable(on: surface, dark: surface.luminance < 0.5, minimum: 2) }
 
     self.text = text.color()
-    textSecondary = secondary.color()
-    textMuted = muted.color()
-    footerTextSecondary = (plainFooter ? secondary : text.mixed(with: footer, 0.3).readable(on: footer, dark: footerDark, minimum: 3)).color()
-    footerTextMuted = (plainFooter ? muted : text.mixed(with: footer, 0.58).readable(on: footer, dark: footerDark, minimum: 2)).color()
+    textSecondary = secondary(on: bg).color()
+    textMuted = muted(on: bg).color()
+    footerTextSecondary = secondary(on: seenFooter).color()
+    footerTextMuted = muted(on: seenFooter).color()
+    headerTextSecondary = secondary(on: seenHeader).color()
+    headerTextMuted = muted(on: seenHeader).color()
     windowBorder = (RGB(hex: t.windowBorderColor) ?? black).color()
-    self.bg = bg.color(t.backgroundOpacity)
+    self.bg = chosenBg.color(t.backgroundOpacity)
     headerBg = header.color(t.headerBackgroundOpacity)
     footerBg = footer.color(t.footerBackgroundOpacity)
     bgElevated = bg.color(dark ? 0.48 : 0.6)
@@ -136,6 +208,20 @@ public struct Palette: Equatable {
     accentSoft = accent.color(dark ? 0.18 : 0.12)
     borderAccent = accent.color(dark ? 0.38 : 0.28)
     accentForeground = (accent.luminance > 0.45 ? RGB(0x1C, 0x1C, 0x1E) : white).color()
+    // the single things: the chosen colour as it is, or what the app works out
+    func own(_ hex: String?) -> RGB? { hex.flatMap(RGB.init(hex:)) }
+    heading = (own(t.headingColor) ?? text).color()
+    link = (own(t.linkColor) ?? accent).color()
+    chosenMark = own(t.markColor)?.color()
+    mark = chosenMark ?? text.color(0.35)
+    selection = own(t.selectionColor)?.color() ?? accentSoft
+    let cursorRGB = own(t.cursorColor) ?? accent
+    chosenCursor = own(t.cursorColor)?.color()
+    cursor = cursorRGB.color()
+    cursorForeground = (cursorRGB.luminance > 0.45 ? RGB(0x1C, 0x1C, 0x1E) : white).color()
+    if let chosen = own(t.codeBackgroundColor) { codeBg = chosen.color() }
+    if let chosen = own(t.titleColor) { headerTextSecondary = chosen.color(); headerTextMuted = chosen.color(0.6) }
+    if let chosen = own(t.statusTextColor) { footerTextSecondary = chosen.color(); footerTextMuted = chosen.color(0.6) }
     syntaxComment = text.mixed(with: bg, 0.5).readable(on: bg, dark: dark, minimum: 2.2).color()
     func syntax(_ weight: Double) -> NSColor { accent.mixed(with: text, weight).readable(on: bg, dark: dark).color() }
     syntaxKeyword = syntax(0.15); syntaxString = syntax(0.48); syntaxNumber = syntax(0.72)

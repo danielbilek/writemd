@@ -59,6 +59,28 @@ public struct CustomTheme: Equatable, Sendable {
   public var headerBackgroundOpacity: Double
   public var footerBackgroundOpacity: Double
   public var backgroundMedia: BackgroundMedia?
+  /// How far the picture behind the text is blurred, in points; 0 is not at all. New in the native app: a file
+  /// without it reads as 0.
+  public var backgroundMediaBlur: Double = 0
+  public static let backgroundMediaBlurRange = 0.0...40.0
+  /// Colours of single things, each nil until it is chosen: until then the app works it out, as it always did.
+  /// New in the native app: a file without them reads as none chosen.
+  public var headingColor: String?
+  public var linkColor: String?
+  public var markColor: String?
+  public var codeBackgroundColor: String?
+  public var selectionColor: String?
+  public var cursorColor: String?
+  public var titleColor: String?
+  public var statusTextColor: String?
+
+  /// The chosen colours of single things, by the name each has in the file.
+  static let ownColors: [(key: String, path: WritableKeyPath<CustomTheme, String?>)] = [
+    ("headingColor", \.headingColor), ("linkColor", \.linkColor), ("markColor", \.markColor),
+    ("codeBackgroundColor", \.codeBackgroundColor), ("selectionColor", \.selectionColor), ("cursorColor", \.cursorColor),
+    ("titleColor", \.titleColor), ("statusTextColor", \.statusTextColor),
+  ]
+  public var hasOwnColors: Bool { Self.ownColors.contains { self[keyPath: $0.path] != nil } }
   /// A preset's id, or `local:` and an installed family's name.
   public var fontFamily: String
   public var fontSize: Double
@@ -136,10 +158,12 @@ public struct CustomTheme: Equatable, Sendable {
     self.headerBackgroundOpacity = Self.number(source["headerBackgroundOpacity"]).map { min(1, max(0, $0)) } ?? backgroundOpacity
     self.footerBackgroundOpacity = Self.number(source["footerBackgroundOpacity"]).map { min(1, max(0, $0)) } ?? backgroundOpacity
     self.backgroundMedia = BackgroundMedia(json: source["backgroundMedia"])
+    self.backgroundMediaBlur = Self.clamped(source["backgroundMediaBlur"], 0, Self.backgroundMediaBlurRange.lowerBound, Self.backgroundMediaBlurRange.upperBound)
     self.fontFamily = Self.fontFamily(source["fontFamily"], fallback: fallback.fontFamily)
     self.fontSize = Self.clamped(source["fontSize"], fallback.fontSize, 12, 24)
     self.lineHeight = Self.clamped(source["lineHeight"], fallback.lineHeight, 1.2, 2.4)
     self.contentWidth = Self.clamped(source["contentWidth"], fallback.contentWidth, 480, 1200)
+    for (key, path) in Self.ownColors { self[keyPath: path] = Self.color(source[key]) }
   }
 
   init(textColor: String, backgroundMode: BackgroundMode, backdropMode: BackdropMode, windowBorderVisible: Bool,
@@ -158,6 +182,12 @@ public struct CustomTheme: Equatable, Sendable {
   }
 
   public var json: [String: Any] {
+    var json = baseJSON
+    for (key, path) in Self.ownColors { json[key] = self[keyPath: path] ?? NSNull() }
+    return json
+  }
+
+  private var baseJSON: [String: Any] {
     [
       "textColor": textColor, "backgroundMode": backgroundMode.rawValue, "backdropMode": backdropMode.rawValue,
       "windowBorderVisible": windowBorderVisible, "windowBorderColor": windowBorderColor,
@@ -165,7 +195,7 @@ public struct CustomTheme: Equatable, Sendable {
       "headerBackgroundColor": headerBackgroundColor, "footerBackgroundColor": footerBackgroundColor,
       "accentColor": accentColor, "backgroundOpacity": backgroundOpacity,
       "headerBackgroundOpacity": headerBackgroundOpacity, "footerBackgroundOpacity": footerBackgroundOpacity,
-      "backgroundMedia": backgroundMedia?.json ?? NSNull(), "fontFamily": fontFamily, "fontSize": fontSize,
+      "backgroundMedia": backgroundMedia?.json ?? NSNull(), "backgroundMediaBlur": backgroundMediaBlur, "fontFamily": fontFamily, "fontSize": fontSize,
       "lineHeight": lineHeight, "contentWidth": contentWidth,
     ]
   }

@@ -1,7 +1,8 @@
-/* The picture or the film behind the window's content: filling it, cropped not stretched, 2 points in from the
-   window's edge with corners of 10, as the Electron app's CSS had it. A film plays silently, over and over. */
+/* The picture or the film behind the window's content: filling it to its edges, cropped not stretched, with the
+   window's own corners. A film plays silently, over and over. */
 import AVFoundation
 import AppKit
+import CoreImage
 
 final class BackgroundMediaView: NSView {
   private var shown: BackgroundMedia?
@@ -9,11 +10,14 @@ final class BackgroundMediaView: NSView {
   private var looper: AVPlayerLooper?
   private var playerLayer: AVPlayerLayer?
   private let imageLayer = CALayer()
+  /// The window's own corner, which the picture reaches into.
+  var cornerRadius: CGFloat = 10 { didSet { layer?.cornerRadius = cornerRadius } }
 
   init() {
     super.init(frame: .zero)
     wantsLayer = true
     layer?.cornerRadius = 10
+    layer?.cornerCurve = .continuous
     layer?.masksToBounds = true
     imageLayer.contentsGravity = .resizeAspectFill
     imageLayer.masksToBounds = true
@@ -80,8 +84,28 @@ final class BackgroundMediaView: NSView {
     return orientation >= 5 ? CGSize(width: height, height: width) : CGSize(width: width, height: height)
   }
 
-  func show(_ media: BackgroundMedia?) {
-    guard media != shown else { return }
+  /// How far a picture is blurred, in points on the screen; a film is not blurred.
+  private(set) var blur: CGFloat = 0
+  /// The longest side, in pixels, of the picture that is held: less than `decodedSide` when it is blurred.
+  private(set) var heldSide = 0
+  private static let blurContext = CIContext(options: [.cacheIntermediates: false])
+
+  /// A blurred picture has no detail to keep, so it is decoded this many times smaller and blurred that much less:
+  /// it looks the same stretched over the window, is made sooner and takes less memory. `sigma` is in screen pixels.
+  static func reduction(forSigma sigma: CGFloat) -> CGFloat { min(8, max(1, sigma / 4)) }
+
+  /// `image` blurred by `sigma` of its own pixels, its edges going on as they are and not into darkness.
+  static func blurred(_ image: CGImage, sigma: CGFloat) -> CGImage {
+    guard sigma > 0 else { return image }
+    let input = CIImage(cgImage: image)
+    let output = input.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: input.extent)
+    return blurContext.createCGImage(output, from: input.extent) ?? image
+  }
+
+  func show(_ media: BackgroundMedia?, blur: Double = 0) {
+    let blur = CGFloat(max(0, blur))
+    guard media != shown || blur != self.blur else { return }
+    self.blur = blur
     shown = media
     awaitingSize = false
     decodedSide = 0
@@ -122,12 +146,18 @@ final class BackgroundMediaView: NSView {
     let largest = side > 0 ? side : Int(NSScreen.screens.map { max($0.frame.width, $0.frame.height) * $0.backingScaleFactor }.max() ?? 3840)
     decodedSide = largest
     imageLayer.removeAllAnimations()
+    // blurred: decoded smaller, then blurred by what is left of the blur at that size
+    let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2
+    let sigma = blur * scale, reduction = Self.reduction(forSigma: sigma)
+    let held = max(16, Int((CGFloat(largest) / reduction).rounded(.up)))
+    heldSide = held
     let options: [CFString: Any] = [
       kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-      kCGImageSourceThumbnailMaxPixelSize: largest, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceShouldCache: false,
+      kCGImageSourceThumbnailMaxPixelSize: held, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceShouldCache: false,
     ]
     func frame(_ index: Int) -> CGImage? {
-      CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) ?? CGImageSourceCreateImageAtIndex(source, index, nil)
+      let sharp = CGImageSourceCreateThumbnailAtIndex(source, index, options as CFDictionary) ?? CGImageSourceCreateImageAtIndex(source, index, nil)
+      return sharp.map { Self.blurred($0, sigma: sigma / reduction) }
     }
     guard count > 0, let first = frame(0) else { return }
     imageLayer.contents = first

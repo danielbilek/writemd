@@ -177,6 +177,48 @@ import VimMode
     view.show(nil)
   }
 
+  @Test func aBlurredPictureIsHeldSmallerAndItsEdgesStayLight() throws {
+    // black and white stripes, 40 pixels each: sharp edges all over, white at the picture's own edge
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 2400, pixelsHigh: 1600, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                               isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 2400, height: 1600).fill()
+    NSColor.black.setFill()
+    for stripe in stride(from: 40, to: 2400, by: 80) { NSRect(x: stripe, y: 0, width: 40, height: 1600).fill() }
+    NSGraphicsContext.restoreGraphicsState()
+    let url = folder.appendingPathComponent("stripes.png")
+    try rep.representation(using: .png, properties: [:])!.write(to: url)
+    let media = BackgroundMedia(id: "s1", name: "stripes.png", path: url.path, kind: .image)
+
+    let view = BackgroundMediaView()
+    view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+    view.show(media)
+    let sharpSide = view.heldSide
+    #expect(sharpSide == view.decodedSide)                 // not blurred: held as it is decoded
+    view.show(media, blur: 20)
+    #expect(view.blur == 20)
+    #expect(view.heldSide * 4 <= sharpSide)                // blurred: held much smaller
+    #expect(view.decodedSide == sharpSide)                 // and still counted as fitting the window
+    view.show(media, blur: 0)
+    #expect(view.heldSide == sharpSide)                    // and sharp again
+
+    // the blur itself: stripes become grey, and the white edge stays white, not darkened from outside the picture
+    func grey(_ image: CGImage, x: Int, y: Int) -> CGFloat {
+      NSBitmapImageRep(cgImage: image).colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!.redComponent
+    }
+    let sharp = rep.cgImage!
+    #expect(grey(sharp, x: 60, y: 800) < 0.05 && grey(sharp, x: 100, y: 800) > 0.95)
+    let blurred = BackgroundMediaView.blurred(sharp, sigma: 60)
+    #expect(blurred.width == 2400 && blurred.height == 1600)
+    #expect(abs(grey(blurred, x: 1220, y: 800) - grey(blurred, x: 1260, y: 800)) < 0.1)   // a black stripe and a white one, now alike
+    #expect(grey(blurred, x: 1, y: 800) > 0.6)                                             // the edge: white going on, not black coming in
+    #expect(BackgroundMediaView.reduction(forSigma: 0) == 1)
+    #expect(BackgroundMediaView.reduction(forSigma: 16) == 4)
+    #expect(BackgroundMediaView.reduction(forSigma: 400) == 8)
+    view.show(nil)
+  }
+
   @Test func theSettingsWindowsSwitchesReachAnOpenWindow() {
     let app = WriteMDApp(store: store)
     let window = app.newWindow(visibly: false)
@@ -252,11 +294,31 @@ import VimMode
     controller.window.layoutIfNeeded()
     await settle()
     let (body, edge) = controller.topFadeFramesForTests
-    // the panes are the window less the strip of 38 and the status bar of 36: all of them shown but the top 16
+    // the panes are the window less the strip at the top and the status bar of 36: all of them shown but the top 16
     #expect(edge.height == 16)
-    #expect(body.height == controller.window.contentView!.bounds.height - 38 - 36 - 16)
+    #expect(body.height == controller.window.contentView!.bounds.height - controller.headerHeight - 36 - 16)
     #expect(body.width == 900 && edge.width == 900)
     #expect(body.intersection(edge).isEmpty)
+  }
+
+  @Test func theThreeButtonsAreInTheMiddleOfTheStrip() {
+    controller.window.layoutIfNeeded()
+    let root = controller.window.contentView!
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      let button = controller.window.standardWindowButton(kind)!
+      let centre = root.frame.height - button.convert(button.bounds, to: nil).midY
+      #expect(abs(centre - controller.headerHeight / 2) <= 1)
+    }
+    // the name is in the same middle
+    let title = controller.headerTitle.convert(controller.headerTitle.bounds, to: nil)
+    #expect(abs(root.frame.height - title.midY - controller.headerHeight / 2) <= 1)
+    #expect(controller.headerHeight >= 28 && controller.headerHeight <= 52)
+  }
+
+  @Test func theBorderIsAsRoundAsTheWindow() {
+    let radius = DocumentWindowController.cornerRadius(of: controller.window)
+    #expect(radius >= 4 && radius <= 40)
+    #expect(controller.borderCornerRadiusForTests == radius)
   }
 
   @Test func theMenuIsTheElectronAppsMenu() {
@@ -384,7 +446,7 @@ import VimMode
       view.cacheDisplay(in: view.bounds, to: rep)
       try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
     }
-    for (index, name) in ["general", "appearance", "typography"].enumerated() {
+    for (index, name) in ["general", "appearance", "colours", "typography"].enumerated() {
       settings.selectTab(index)
       await settle(0.5)
       #expect(settings.window.title == name.capitalized)

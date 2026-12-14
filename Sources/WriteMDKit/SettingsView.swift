@@ -79,6 +79,42 @@ private struct ProfileRow: View {
   }
 }
 
+/// A colour that is the app's to work out until one is chosen: the well shows what it is now, and Reset gives it back.
+private struct OwnColorRow: View {
+  let label: String
+  var detail: String?
+  let chosen: String?
+  /// What the app makes it when none is chosen, and in a few words where that comes from.
+  let automatic: NSColor
+  let source: String
+  /// The background's colour: what a faded automatic colour is seen over, so that the well shows it as it looks.
+  let over: String
+  let onChange: (String?) -> Void
+
+  private var automaticHex: String {
+    let c = automatic.usingColorSpace(.sRGB) ?? .gray
+    let solid = RGB(Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    return (RGB(hex: over) ?? RGB(0, 0, 0)).mixed(with: solid, Double(c.alphaComponent)).hex
+  }
+
+  var body: some View {
+    LabeledContent {
+      HStack(spacing: 8) {
+        if chosen == nil {
+          Text(source.isEmpty ? "Automatic" : "Automatic · \(source)").font(.callout).foregroundStyle(.secondary).lineLimit(1)
+        } else {
+          Button("Reset") { onChange(nil) }.controlSize(.small)
+            .accessibilityLabel("Reset \(label) to automatic")
+        }
+        ColorRow(label: label, value: chosen ?? automaticHex) { onChange($0) }.labelsHidden()
+      }
+    } label: {
+      Text(label)
+      if let detail { Text(detail) }
+    }
+  }
+}
+
 private func percent(_ value: Double) -> String { "\(Int((value * 100).rounded()))%" }
 
 // MARK: general
@@ -136,7 +172,7 @@ struct AppearanceSettingsTab: View {
         .pickerStyle(.segmented)
       }
 
-      Section("Colours") {
+      Section("Surface") {
         Picker(selection: Binding(get: { theme.backgroundMode }, set: { mode in model.patch { $0.backgroundMode = mode } })) {
           Text("Unified").tag(BackgroundMode.unified)
           Text("Regions").tag(BackgroundMode.regions)
@@ -145,23 +181,6 @@ struct AppearanceSettingsTab: View {
           Text("One surface or separate window regions")
         }
         .pickerStyle(.segmented)
-        ColorRow(label: "Text", value: theme.textColor) { v in model.patch { $0.textColor = v } }
-        // a colour chosen for a surface that is still see-through makes it show
-        ColorRow(label: regions ? "Editor" : "Background", value: theme.backgroundColor) { v in
-          let hidden = theme.backgroundOpacity == 0
-          model.patch { $0.backgroundColor = v; if hidden { $0.backgroundOpacity = 1 } }
-        }
-        if regions {
-          ColorRow(label: "Header", value: theme.headerBackgroundColor) { v in
-            let hidden = theme.headerBackgroundOpacity == 0
-            model.patch { $0.headerBackgroundColor = v; if hidden { $0.headerBackgroundOpacity = 1 } }
-          }
-          ColorRow(label: "Footer", value: theme.footerBackgroundColor) { v in
-            let hidden = theme.footerBackgroundOpacity == 0
-            model.patch { $0.footerBackgroundColor = v; if hidden { $0.footerBackgroundOpacity = 1 } }
-          }
-        }
-        ColorRow(label: "Accent", value: theme.accentColor) { v in model.patch { $0.accentColor = v } }
         SliderRow(label: regions ? "Editor opacity" : "Background opacity", value: theme.backgroundOpacity, range: 0...1, step: 0.01,
                   display: percent(theme.backgroundOpacity)) { v in model.patch { $0.backgroundOpacity = v } }
         if regions {
@@ -185,6 +204,12 @@ struct AppearanceSettingsTab: View {
         } label: {
           Text("Background picture")
           Text(theme.backgroundMedia?.name ?? "None selected").lineLimit(1).truncationMode(.middle)
+        }
+        if theme.backgroundMedia?.kind == .image {
+          SliderRow(label: "Picture blur", value: theme.backgroundMediaBlur, range: CustomTheme.backgroundMediaBlurRange, step: 1,
+                    display: theme.backgroundMediaBlur == 0 ? "Off" : SettingsModel.number(theme.backgroundMediaBlur)) { v in
+            model.patch { $0.backgroundMediaBlur = v }
+          }
         }
         Picker(selection: Binding(get: { theme.backdropMode }, set: { mode in model.patch { $0.backdropMode = mode } })) {
           Text("Clear").tag(BackdropMode.clear)
@@ -218,6 +243,66 @@ struct AppearanceSettingsTab: View {
         .disabled(Settings.trim(model.nameDraft).isEmpty)
       Button("Cancel", role: .cancel) { model.nameMode = nil }
     }
+  }
+}
+
+// MARK: colours
+
+struct ColoursSettingsTab: View {
+  @ObservedObject var model: SettingsModel
+
+  var body: some View {
+    let theme = model.theme
+    let regions = theme.backgroundMode == .regions
+    let auto = model.automatic
+    Form {
+      Section {
+        ProfileRow(model: model, editable: false)
+      }
+      Section("Base") {
+        ColorRow(label: "Text", value: theme.textColor) { v in model.patch { $0.textColor = v } }
+        // a colour chosen for a surface that is still see-through makes it show
+        ColorRow(label: regions ? "Editor" : "Background", value: theme.backgroundColor) { v in
+          let hidden = theme.backgroundOpacity == 0
+          model.patch { $0.backgroundColor = v; if hidden { $0.backgroundOpacity = 1 } }
+        }
+        if regions {
+          ColorRow(label: "Header", value: theme.headerBackgroundColor) { v in
+            let hidden = theme.headerBackgroundOpacity == 0
+            model.patch { $0.headerBackgroundColor = v; if hidden { $0.headerBackgroundOpacity = 1 } }
+          }
+          ColorRow(label: "Footer", value: theme.footerBackgroundColor) { v in
+            let hidden = theme.footerBackgroundOpacity == 0
+            model.patch { $0.footerBackgroundColor = v; if hidden { $0.footerBackgroundOpacity = 1 } }
+          }
+        }
+        LabeledContent {
+          ColorRow(label: "Accent", value: theme.accentColor) { v in model.patch { $0.accentColor = v } }.labelsHidden()
+        } label: {
+          Text("Accent")
+          Text("What links, the cursor and the selection use when left on Automatic")
+        }
+      }
+      Section("Writing") {
+        OwnColorRow(label: "Headings", chosen: theme.headingColor, automatic: auto.heading, source: "text", over: theme.backgroundColor) { v in model.patch { $0.headingColor = v } }
+        OwnColorRow(label: "Links", chosen: theme.linkColor, automatic: auto.link, source: "accent", over: theme.backgroundColor) { v in model.patch { $0.linkColor = v } }
+        OwnColorRow(label: "Markdown marks", detail: "# ** ` [ ] and the like", chosen: theme.markColor, automatic: auto.mark, source: "faded text", over: theme.backgroundColor) { v in
+          model.patch { $0.markColor = v }
+        }
+        OwnColorRow(label: "Code background", chosen: theme.codeBackgroundColor, automatic: auto.codeBg, source: "", over: theme.backgroundColor) { v in model.patch { $0.codeBackgroundColor = v } }
+        OwnColorRow(label: "Selection", chosen: theme.selectionColor, automatic: auto.selection, source: "accent", over: theme.backgroundColor) { v in model.patch { $0.selectionColor = v } }
+        OwnColorRow(label: "Cursor", chosen: theme.cursorColor, automatic: auto.cursor, source: "accent", over: theme.backgroundColor) { v in model.patch { $0.cursorColor = v } }
+      }
+      Section("Window") {
+        OwnColorRow(label: "File name", chosen: theme.titleColor, automatic: auto.headerTextSecondary,
+                    source: theme.backgroundMedia == nil ? "readable" : "readable on the picture", over: theme.backgroundColor) { v in model.patch { $0.titleColor = v } }
+        OwnColorRow(label: "Status bar text", detail: "Word count, reading time, Vim badge", chosen: theme.statusTextColor,
+                    automatic: auto.footerTextSecondary, source: theme.backgroundMedia == nil ? "readable" : "readable on the picture", over: theme.backgroundColor) { v in
+          model.patch { $0.statusTextColor = v }
+        }
+      }
+    }
+    .formStyle(.grouped)
   }
 }
 

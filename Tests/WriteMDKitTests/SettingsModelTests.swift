@@ -118,6 +118,25 @@ import Testing
     #expect(FileManager.default.fileExists(atPath: store.fileURL.path))
   }
 
+  @Test func aColourOfItsOwnIsChosenAndGivenBack() {
+    model.patch { $0.linkColor = "#00aa00" }
+    sync()
+    #expect(store.settings.activeProfile.customTheme.linkColor == "#00aa00")
+    #expect(model.theme.linkColor == "#00aa00")
+    // "Automatic" still shows what the app would make it: the accent
+    #expect(model.automatic.link.isSame(as: model.automatic.accent))
+    #expect(model.automatic.theme.linkColor == nil)
+    model.patch { $0.linkColor = nil }
+    sync()
+    #expect(store.settings.activeProfile.customTheme.linkColor == nil)
+    // Reset Profile takes them all away
+    model.patch { $0.headingColor = "#123456"; $0.cursorColor = "#654321" }
+    sync()
+    model.reset()
+    sync()
+    #expect(!store.settings.activeProfile.customTheme.hasOwnColors)
+  }
+
   @Test func numbersAreShownAsJavaScriptWroteThem() {
     #expect(SettingsModel.number(1) == "1")
     #expect(SettingsModel.number(1.5) == "1.5")
