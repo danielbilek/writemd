@@ -556,6 +556,7 @@ import Testing
       Line(at: 11.5, kind: .tool, text: "edit_document"), Line(at: 11.7, kind: .detail, text: "\"choosed\" to \"chose\""),
       Line(at: 12.8, kind: .note, text: "Done. One ⌘Z takes the edit back.", typed: 0.7),
     ]
+    let backdrop = ProcessInfo.processInfo.environment["WRITEMD_MARKETING_CLIP_BACKDROP"] ?? "#ebe6dd"
     let fps = 30.0, seconds = 15.0, pixels = NSSize(width: 1600, height: 1000)
     let scale: CGFloat = 1.27
     let windowSize = NSSize(width: (states[0].size.width * scale).rounded(), height: (states[0].size.height * scale).rounded())
@@ -572,7 +573,10 @@ import Testing
       rep.size = pixels
       NSGraphicsContext.saveGraphicsState()
       NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-      colour("#f3d9c9").setFill()
+      // the tint the website has behind every picture, so that the film is one of them; given as the frame's own
+      // numbers, since a browser reads a film's numbers as they are
+      let tint = RGB(hex: backdrop) ?? RGB(235, 230, 221)
+      NSColor(deviceRed: CGFloat(tint.red) / 255, green: CGFloat(tint.green) / 255, blue: CGFloat(tint.blue) / 255, alpha: 1).setFill()
       NSRect(origin: .zero, size: pixels).fill()
 
       // the window: the state of now, the one before it going out under it for a third of a second
