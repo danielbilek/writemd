@@ -70,8 +70,18 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     exit(failures.isEmpty ? 0 : 1)
   }
 
+  /// The editor's text is drawn by the processor, not the graphics chip. Drawn by the graphics chip (AppKit's default
+  /// for a text view of TextKit 1, as the editor's is), the first text the window shows takes about 120 MB more, for
+  /// several seconds after each file is opened, whatever its length: measured 144 MB against 27 MB on opening a 70 KB
+  /// file. `NSViewCanUseGPUAcceleration` is AppKit's own setting for this; it is not documented, and if a later macOS
+  /// stops reading it, the text is drawn as before. Set before the first view is made.
+  static func useLessMemoryToDraw() {
+    UserDefaults.standard.register(defaults: ["NSViewCanUseGPUAcceleration": false])
+  }
+
   /// Starts the app; does not return.
   public static func run() -> Never {
+    useLessMemoryToDraw()
     if CommandLine.arguments.contains("--self-test") { selfTest() }
     if CommandLine.arguments.contains("--mcp") {
       MCPServer.run(socketPath: AgentSocket.path(in: SettingsStore.standardFileURL().deletingLastPathComponent()),
