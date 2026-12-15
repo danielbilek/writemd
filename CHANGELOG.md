@@ -3,6 +3,21 @@
 What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
 release page, and refuses to build a version that has no section here.
 
+## 2.1.1
+
+### Better
+
+- In the preview, a task in a bullet list shows its checkbox where the bullet was, not a bullet and a checkbox side by side. A numbered task keeps its number.
+- The General tab of Settings is as tall as what is in it, and grows and shrinks with it. The empty space under "Connect an agent" is gone.
+
+### Fixed
+
+- The status bar said "1 issues" for a single misspelled word. It says "1 issue".
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
 ## 2.1.0
 
 ### New
