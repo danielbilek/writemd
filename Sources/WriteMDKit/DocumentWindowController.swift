@@ -736,6 +736,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     dontSave.keyEquivalent = "d"
     dontSave.keyEquivalentModifierMask = [.command]
     alert.addButton(withTitle: "Cancel")   // a button called Cancel is pressed by Escape too
+    // a quit from the Dock can come while the app is hidden or behind another
+    if NSApp.isHidden { NSApp.unhide(nil) }
+    NSApp.activate()
     let window = controller.window
     if window.isMiniaturized { window.deminiaturize(nil) }
     window.makeKeyAndOrderFront(nil)
