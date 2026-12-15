@@ -280,8 +280,8 @@ struct PreviewRenderer {
         }
         style.firstLineHeadIndent = max(0, x - 1.6 * size)
         style.tabStops = [NSTextTab(textAlignment: .right, location: x - 0.4 * size), NSTextTab(textAlignment: .left, location: x)]
-        out.append(NSAttributedString(string: "\t\(marker)\t", attributes: [.font: font(size), .foregroundColor: textColor]))
-        // a task: its box after the mark, the brackets taken off the text
+        // a task: the brackets taken off the text, and a box in their place
+        var box: NSAttributedString?
         if let first = pieces.first, first.inline.isEmpty, first.link == nil, first.image == nil {
           for (prefix, checked) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] where first.text.hasPrefix(prefix) {
             pieces[0].text = String(first.text.dropFirst(4))
@@ -289,9 +289,22 @@ struct PreviewRenderer {
             attachment.image = Self.checkbox(checked: checked, palette: palette, size: (size * 0.8).rounded())
             let side = (size * 0.8).rounded()
             attachment.bounds = NSRect(x: 0, y: -1, width: side, height: side)
-            out.append(NSAttributedString(attachment: attachment))
-            out.append(NSAttributedString(string: " ", attributes: [.font: font(size), .kern: 0.5 * size - font(size).advancement(forGlyph: font(size).glyph(withName: "space")).width]))
+            box = NSAttributedString(attachment: attachment)
             break
+          }
+        }
+        let ordered = marker != "•" && marker != "◦" && marker != "▪"
+        if let box, !ordered {
+          // in a list of bullets the box is the item's mark: it stands where the bullet would, not beside one
+          out.append(NSAttributedString(string: "\t", attributes: [.font: font(size), .foregroundColor: textColor]))
+          out.append(box)
+          out.append(NSAttributedString(string: "\t", attributes: [.font: font(size), .foregroundColor: textColor]))
+        } else {
+          out.append(NSAttributedString(string: "\t\(marker)\t", attributes: [.font: font(size), .foregroundColor: textColor]))
+          if let box {
+            // a numbered task keeps its number, which says something, and has its box after it
+            out.append(box)
+            out.append(NSAttributedString(string: " ", attributes: [.font: font(size), .kern: 0.5 * size - font(size).advancement(forGlyph: font(size).glyph(withName: "space")).width]))
           }
         }
       }

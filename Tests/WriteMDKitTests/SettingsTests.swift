@@ -296,4 +296,27 @@ extension NSColor {
     #expect(CustomTheme(json: ["linkColor": NSNull()]).linkColor == nil)
     #expect(CustomTheme(json: ["linkColor": "#AABBCC"]).linkColor == "#aabbcc")
   }
+
+  @Test func aTaskInTheBulletListHasItsBoxAndNoBullet() {
+    let renderer = PreviewRenderer(palette: Palette(theme: .dark, resolvedTheme: .dark), images: PreviewImages())
+    let shown = renderer.render("- [ ] to do\n- [x] done\n- plain\n\n1. [ ] numbered task\n")
+    let text = shown.string
+    func attachments(in line: String) -> Int {
+      let range = (text as NSString).lineRange(for: (text as NSString).range(of: line))
+      var count = 0
+      shown.enumerateAttribute(.attachment, in: range) { value, _, _ in if value != nil { count += 1 } }
+      return count
+    }
+    func line(_ containing: String) -> String {
+      (text as NSString).substring(with: (text as NSString).lineRange(for: (text as NSString).range(of: containing)))
+    }
+    // a task: a box, and no bullet beside it; the brackets are gone from the text
+    #expect(attachments(in: "to do") == 1 && attachments(in: "done") == 1)
+    #expect(!line("to do").contains("•") && !line("done").contains("•"))
+    #expect(!text.contains("[ ]") && !text.contains("[x]"))
+    // an item that is no task keeps its bullet and has no box
+    #expect(line("plain").contains("•") && attachments(in: "plain") == 0)
+    // a numbered task keeps its number, with the box after it
+    #expect(line("numbered task").contains("1.") && attachments(in: "numbered task") == 1)
+  }
 }
