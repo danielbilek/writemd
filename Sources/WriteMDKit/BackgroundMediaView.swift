@@ -2,7 +2,6 @@
    window's own corners. A film plays silently, over and over. */
 import AVFoundation
 import AppKit
-import CoreImage
 
 final class BackgroundMediaView: NSView {
   private var shown: BackgroundMedia?
@@ -88,18 +87,18 @@ final class BackgroundMediaView: NSView {
   private(set) var blur: CGFloat = 0
   /// The longest side, in pixels, of the picture that is held: less than `decodedSide` when it is blurred.
   private(set) var heldSide = 0
-  private static let blurContext = CIContext(options: [.cacheIntermediates: false])
-
   /// A blurred picture has no detail to keep, so it is decoded this many times smaller and blurred that much less:
   /// it looks the same stretched over the window, is made sooner and takes less memory. `sigma` is in screen pixels.
   static func reduction(forSigma sigma: CGFloat) -> CGFloat { min(8, max(1, sigma / 4)) }
 
-  /// `image` blurred by `sigma` of its own pixels, its edges going on as they are and not into darkness.
+  /// `image` blurred by `sigma` of its own pixels, its edges going on as they are and not into darkness, in sRGB.
+  ///
+  /// The blur Core Image made, made with Accelerate: a Gaussian, in linear light, as Core Image blurs, and within one
+  /// step in 255 of its result in each colour. Core Image took about 100 MB more for as long as it worked, even for a
+  /// small picture, as it set itself up; this takes a few bytes a pixel, one colour at a time.
   static func blurred(_ image: CGImage, sigma: CGFloat) -> CGImage {
     guard sigma > 0 else { return image }
-    let input = CIImage(cgImage: image)
-    let output = input.clampedToExtent().applyingGaussianBlur(sigma: Double(sigma)).cropped(to: input.extent)
-    return blurContext.createCGImage(output, from: input.extent) ?? image
+    return LinearBlur.apply(image, sigma: Float(sigma)) ?? image
   }
 
   func show(_ media: BackgroundMedia?, blur: Double = 0) {
