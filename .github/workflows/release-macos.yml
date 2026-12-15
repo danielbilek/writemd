@@ -45,6 +45,18 @@ jobs:
 
           gh repo view "$GITHUB_REPOSITORY" >/dev/null
 
+          # The release page says what changed: the version's section of CHANGELOG.md, and under it a link to every
+          # commit since the version before. A version with no section is not built.
+          NOTES=$(mktemp)
+          if ! scripts/release-notes.sh "$VERSION" > "$NOTES"; then
+            echo "::error::CHANGELOG.md has no section for $VERSION. Write what changed there before releasing."
+            exit 1
+          fi
+          PREVIOUS=$(git tag --list 'v*' --sort=-v:refname | grep -vx "$TAG" | head -n 1 || true)
+          if [ -n "$PREVIOUS" ]; then
+            printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$PREVIOUS" "$TAG" >> "$NOTES"
+          fi
+
           # A draft is looked for with "gh release view": GitHub's own "release by tag" does not find drafts, and a
           # second run would make a second draft beside the first.
           RELEASE_JSON=$(mktemp)
@@ -65,6 +77,7 @@ jobs:
                 git push -f origin "refs/tags/$TAG"
                 echo "Draft release $TAG had no files: its tag is moved to $COMMIT."
               fi
+              gh release edit "$TAG" --notes-file "$NOTES" >/dev/null   # and its notes are the changelog's as it is now
             else
               COMMIT=$(git rev-list -n 1 "$TAG")
             fi
@@ -77,7 +90,7 @@ jobs:
               git push origin "$TAG"
             fi
 
-            gh release create "$TAG" --title "Write.md $VERSION" --draft --generate-notes
+            gh release create "$TAG" --title "Write.md $VERSION" --draft --notes-file "$NOTES"
             echo "Created draft release $TAG at tagged commit $COMMIT."
           fi
 

@@ -1,0 +1,57 @@
+# Changelog
+
+What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
+release page, and refuses to build a version that has no section here.
+
+## 2.1.0
+
+### New
+
+- **Agents (MCP).** An AI agent on your Mac can read and edit the document you have open and build appearance profiles. It is off by default: turn it on in Settings, General, "Allow agents (MCP)", then copy the setup for your agent from "Connect an agent". Every agent edit is one Cmd+Z, agents only work with documents that are already open, and no network port is opened. A connected agent can read your open documents, and what it reads goes to that agent's AI provider. Write.md itself still sends nothing.
+- **Settings window.** Cmd+, opens a macOS Settings window with four tabs: General, Appearance, Colours and Typography. It replaces the floating appearance panel.
+- **Colours tab.** Eight more colours you can set yourself: headings, links, Markdown marks, code background, selection, cursor, file name and status bar text. Each stays automatic until you pick one, and can be reset.
+- **Picture blur.** A slider to blur a background picture or GIF, so text stays readable over a busy one.
+
+### Better
+
+- The small text the app colours itself (file name, word count, status) stays readable over any background picture.
+- A long list item or quote wraps under its own text.
+- A fenced code block is one even block.
+- The spelling check ignores web addresses, link targets and code.
+- The file name sits at the top of the window, with a dot while there are unsaved changes.
+- Editor and preview use the same text column, so text does not jump when you switch.
+- The window border follows the window's rounded corners, and the three window buttons sit centred in the top strip.
+- The spelling popup stays inside the window.
+- Narrow windows give more of their width to the text.
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
+New here? The download is `Write.md-2.1.0-arm64.dmg`, for macOS 14 or later on Apple silicon.
+
+## 2.0.1
+
+### Write.md is now a native macOS app
+
+Write.md has been rewritten in Swift. It no longer bundles a browser engine. Your files, profiles and shortcuts work as before, and existing installs update in place.
+
+| | 1.0.1 (Electron) | 2.0.1 (native) |
+|---|---|---|
+| Installed app | 317 MB | 5.5 MB |
+| Download (DMG) | 126 MB | 2.2 MB |
+| Update download | 125 MB | 1.7 MB |
+
+### Changed
+
+- Corrections are spelling only (US English, checked on your Mac).
+- Requires macOS 14 or later on Apple silicon.
+
+### Fixed
+
+- 2.0.0 could close itself when a text was checked for spelling. 2.0.0 was withdrawn, and 2.0.1 replaces it.
+
+## Earlier versions
+
+1.0.1 and before were built on Electron. Their release pages are on
+[GitHub](https://github.com/danielbilek/writemd/releases).

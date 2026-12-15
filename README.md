@@ -155,7 +155,7 @@ make test   # Run all tests; their windows are never shown
 
 The dev version is built as "Write.md Native.app" in `build/`, with settings of its own, so you can try it beside an installed Write.md.
 
-The app's version is the one line of `VERSION`.
+The app's version is the one line of `VERSION`. What changed in each version is in [`CHANGELOG.md`](CHANGELOG.md): its section for a version becomes that version's release page, and a version without a section is not built.
 
 Signed and notarized releases are produced by the manual `Release macOS` GitHub Actions workflow, which runs `scripts/build-release.sh`.
 
