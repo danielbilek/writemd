@@ -361,11 +361,12 @@ import VimMode
     func titles(_ index: Int) -> [String] { menu.items[index].submenu!.items.map { $0.isSeparatorItem ? "-" : $0.title } }
     #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
-    #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "-", "Save", "Save As..."])
+    #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "-", "Close", "Save", "Save As..."])
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"])
     #expect(titles(3) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "-", "Toggle Full Screen"])
     #expect(titles(4) == ["Minimize", "Zoom", "-", "Bring All to Front"])
     let recent = menu.items[1].submenu!.items[3].submenu!.items
+    #expect(menu.items[1].submenu!.items[5].keyEquivalent == "w")
     #expect(recent.map { $0.isSeparatorItem ? "-" : $0.title } == ["1  a.md", "-", "Clear Recent Files"])
     let profiles = menu.items[0].submenu!.items[4].submenu!.items
     #expect(profiles.map(\.title) == ["Default"])

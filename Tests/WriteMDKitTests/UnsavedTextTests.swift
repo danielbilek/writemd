@@ -288,4 +288,19 @@ import Testing
     #expect(!isOpen(window))
     #expect(keptCopies(of: "typed, then taken back").isEmpty)
   }
+
+  // MARK: ⌘W
+
+  @Test func fileCloseIsCommandWAndClosesTheWindow() async throws {
+    let person = Person()
+    let window = window(for: person)
+    let menu = app.makeMenu()
+    let close = try #require(menu.items[1].submenu?.items.first { $0.title == "Close" })
+    #expect(close.keyEquivalent == "w")
+    #expect(close.keyEquivalentModifierMask == [.command])
+    #expect(close.target == nil)   // to the window in front, whichever it is
+    #expect(NSApp.sendAction(try #require(close.action), to: window.window, from: close))
+    await settle()
+    #expect(!isOpen(window))
+  }
 }

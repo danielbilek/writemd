@@ -339,6 +339,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Open...", #selector(openAction(_:)), "o", target: self),
       submenu("Open Recent", recent),
       .separator(),
+      item("Close", #selector(NSWindow.performClose(_:)), "w"),   // the window in front, whichever it is
       item("Save", #selector(saveAction(_:)), "s", target: self),
       item("Save As...", #selector(saveAsAction(_:)), "s", [.command, .shift], target: self),
     ])

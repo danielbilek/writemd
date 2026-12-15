@@ -122,6 +122,7 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | --- | --- |
 | New window | `⌘N` |
 | Open file | `⌘O` |
+| Close window | `⌘W` |
 | Save | `⌘S` |
 | Save as | `⌘⇧S` |
 | Settings | `⌘,` |

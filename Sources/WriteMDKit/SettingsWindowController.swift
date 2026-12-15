@@ -3,15 +3,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
-/// ⌘W and Escape close it; the app's menu has no Close of its own.
+/// Escape closes it, as ⌘W does, from the File menu, for every window.
 private final class SettingsWindow: NSWindow {
-  override func performKeyEquivalent(with event: NSEvent) -> Bool {
-    if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, event.charactersIgnoringModifiers == "w" {
-      performClose(nil)
-      return true
-    }
-    return super.performKeyEquivalent(with: event)
-  }
   override func cancelOperation(_ sender: Any?) { performClose(nil) }
 }
 
