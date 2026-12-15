@@ -238,6 +238,33 @@ import VimMode
     settings.close()
   }
 
+  /// Closed, the Settings window is let go with all its tabs hold, and made again, on the tab and in the place it was
+  /// left, by the next ⌘,.
+  @Test func theSettingsWindowIsLetGoWhenClosedAndComesBackAsItWasLeft() async {
+    let app = WriteMDApp(store: store)
+    weak var first: SettingsWindowController?
+    var topLeft = NSPoint.zero
+    do {
+      let settings = app.showSettings(visibly: false)
+      first = settings
+      settings.selectTab(2)
+      settings.window.setFrameTopLeftPoint(NSPoint(x: 120, y: 700))
+      topLeft = NSPoint(x: settings.window.frame.minX, y: settings.window.frame.maxY)
+      settings.window.performClose(nil)
+    }
+    await settle()
+    #expect(first == nil)
+    let again = app.showSettings(visibly: false)
+    #expect(again.selectedTab == 2)
+    #expect(again.window.frame.minX == topLeft.x && again.window.frame.maxY == topLeft.y)
+    // and it still works: a switch reaches the settings
+    again.model.setVimMode(true)
+    #expect(store.settings.vimMode)
+    again.model.setVimMode(false)
+    again.close()
+    await settle()
+  }
+
   @Test func theFilesNameIsInTheStripAtTheTop() async {
     #expect(controller.headerTitle.shownName == "Untitled.md")
     #expect(!controller.headerTitle.isEdited)

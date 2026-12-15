@@ -47,7 +47,11 @@ final class SettingsWindowController {
   let window: NSWindow
   private let tabs = SettingsTabs()
   private var observer: NSObjectProtocol?
+  private var closing: NSObjectProtocol?
   private var appearanceObservation: NSKeyValueObservation?
+  /// Called once, when the window has closed. The app lets the controller go then: what the window's tabs hold (about
+  /// 40 MB once each has been shown) is not kept while nobody looks at it, and the window is made again for ⌘,.
+  var onClose: ((SettingsWindowController) -> Void)?
 
   init(store: SettingsStore) {
     model = SettingsModel(store: store, palette: Palette(settings: store.settings, systemIsDark: DocumentWindowController.systemIsDark))
@@ -88,6 +92,9 @@ final class SettingsWindowController {
 
     observer = NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.refresh() }
+    }
+    closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.closed() }
     }
     // after the windows have taken the profile's light or dark for the app, and when the system changes its own
     appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -133,13 +140,27 @@ final class SettingsWindowController {
     NSApp.activate()
   }
 
-  /// A tab by its place, for the pictures the tests take.
-  func selectTab(_ index: Int) { tabs.selectedTabViewItemIndex = index }
+  /// A tab by its place: the one the window was last left on, and for the pictures the tests take.
+  func selectTab(_ index: Int) {
+    guard tabs.tabViewItems.indices.contains(index) else { return }
+    tabs.selectedTabViewItemIndex = index
+  }
+  var selectedTab: Int { tabs.selectedTabViewItemIndex }
 
   func close() {
-    if let observer { NotificationCenter.default.removeObserver(observer) }
-    observer = nil
-    appearanceObservation = nil
     window.close()
+  }
+
+  private func closed() {
+    for token in [observer, closing].compactMap({ $0 }) { NotificationCenter.default.removeObserver(token) }
+    observer = nil
+    closing = nil
+    appearanceObservation = nil
+    fittedSizes = []
+    model.pickMedia = { done in done(nil) }
+    let done = onClose
+    onClose = nil
+    // after the window has finished closing, not while it is: it goes with the controller
+    DispatchQueue.main.async { done?(self) }
   }
 }

@@ -9,6 +9,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private var launched = false
   private var observer: NSObjectProtocol?
   private var settingsWindow: SettingsWindowController?
+  /// Where the Settings window was when it closed, and on which tab, for when it is made again.
+  private var settingsPlace: (tab: Int, topLeft: NSPoint)?
   // agents: let in only while the setting is on
   private var agentListener: AgentListener?
   private lazy var agentTools = AgentTools(app: self)
@@ -188,6 +190,15 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       let made = SettingsWindowController(store: store)
       made.model.applyVimMode = { [weak self] on in self?.controllers.forEach { $0.setVim(on) } }
       made.model.applyViewMode = { [weak self] mode in self?.controllers.forEach { $0.show(viewMode: mode) } }
+      // made again after it was closed: on the tab, and in the place, it was left
+      if let place = settingsPlace {
+        made.selectTab(place.tab)
+        made.window.setFrameTopLeftPoint(place.topLeft)
+      }
+      made.onClose = { [weak self] closed in
+        self?.settingsPlace = (closed.selectedTab, NSPoint(x: closed.window.frame.minX, y: closed.window.frame.maxY))
+        if self?.settingsWindow === closed { self?.settingsWindow = nil }
+      }
       settingsWindow = made
       return made
     }()
