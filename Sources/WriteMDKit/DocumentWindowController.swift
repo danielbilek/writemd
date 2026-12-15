@@ -615,7 +615,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
     guard isDirty else { return }
     autosave = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
-      MainActor.assumeIsolated { self?.writeToPath() }
+      MainActor.assumeIsolated { _ = self?.writeToPath() }
     }
   }
 
