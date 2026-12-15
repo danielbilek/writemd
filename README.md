@@ -130,6 +130,12 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Toggle preview | `⌘P` |
 | Toggle Vim mode | `⌘⇧V` |
 | Toggle corrections | `⌘⇧C` |
+| Find | `⌘F` |
+| Find and replace | `⌘⌥F` |
+| Find next | `⌘G` |
+| Find previous | `⌘⇧G` |
+| Use selection for find | `⌘E` |
+| Jump to selection | `⌘J` |
 
 ## Privacy and ownership
 

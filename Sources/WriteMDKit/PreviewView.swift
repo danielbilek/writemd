@@ -104,7 +104,7 @@ public final class PreviewTextView: NSTextView {
 }
 
 public final class PreviewView: NSView, NSTextViewDelegate {
-  public let scrollView = NSScrollView()
+  public let scrollView = FindBarScrollView()
   public let textView: PreviewTextView
   private let storage = NSTextStorage()
   private let layout = PreviewLayoutManager()
@@ -134,6 +134,9 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     textView.delegate = self
     textView.isAutomaticLinkDetectionEnabled = false
     textView.displaysLinkToolTips = false
+    // Find works here too, as in the editor; Replace does not, the text not being editable
+    textView.usesFindBar = true
+    textView.isIncrementalSearchingEnabled = true
 
     scrollView.hasVerticalScroller = true
     scrollView.hasHorizontalScroller = false

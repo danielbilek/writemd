@@ -384,10 +384,30 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
        now - last.at > Self.undoPause || range.location > last.to || NSMaxRange(range) < last.from {
       vimUndo.cut()
     }
+    if cutBeforeNextChange, !vimUndo.isUndoing, !vimUndo.isRedoing {
+      cutBeforeNextChange = false
+      vimUndo.cut()
+    }
+    inSingleChange += 1
+    defer { inSingleChange -= 1 }
     guard super.shouldChangeText(in: range, replacementString: replacementString) else { return false }
     let length = (replacementString as NSString?)?.length ?? 0
     lastTyped = isTyping ? (range.location, range.location + length, now) : nil
     return true
+  }
+
+  /* Write.md: a change asked for by the ranges' list alone, not by way of the one range above, is the find bar's
+     Replace or Replace All (and AppKit's other changes of several places at once). It is an undo step of its own, apart
+     from what was typed before it and what is typed after it; Replace All is one step, whatever it changed. */
+  private var inSingleChange = 0
+  private var cutBeforeNextChange = false
+  open override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+    if inSingleChange == 0, engineCall == 0, !hasMarkedText(), !vimUndo.isUndoing, !vimUndo.isRedoing {
+      vimUndo.cut()
+      lastTyped = nil
+      cutBeforeNextChange = true
+    }
+    return super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
   }
 
   // MARK: what the view did by itself, reported

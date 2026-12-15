@@ -362,7 +362,7 @@ import VimMode
     #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
     #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "-", "Close", "Save", "Save As..."])
-    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All"])
+    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
     #expect(titles(3) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "-", "Toggle Full Screen"])
     #expect(titles(4) == ["Minimize", "Zoom", "-", "Bring All to Front"])
     let recent = menu.items[1].submenu!.items[3].submenu!.items

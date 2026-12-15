@@ -133,6 +133,22 @@ nonisolated extension CodeBackgroundLayoutManager {
   }
 }
 
+/// A scroll view that says when the find bar it holds is shown, hidden, or changes its height. The system puts the bar at
+/// the top of the scroll view, over the text, and moves the text down by the bar's height.
+open class FindBarScrollView: NSScrollView {
+  /// Called after the bar was shown or hidden, or changed its height.
+  public var onFindBarChange: (() -> Void)?
+
+  open override var isFindBarVisible: Bool {
+    didSet { if isFindBarVisible != oldValue { onFindBarChange?() } }
+  }
+
+  open override func findBarViewDidChangeHeight() {
+    super.findBarViewDidChangeHeight()
+    onFindBarChange?()
+  }
+}
+
 open class MarkdownTextView: VimTextView {
   open override class var setsUpPlainTextLook: Bool { false }
 
@@ -428,7 +444,9 @@ open class MarkdownTextView: VimTextView {
     super.init(frame: frame, textContainer: container)
     isRichText = false
     importsGraphics = false
-    usesFindBar = false
+    // the system's find bar, as in every Mac app: Find, Replace, and the matches marked as the search is typed
+    usesFindBar = true
+    isIncrementalSearchingEnabled = true
     allowsUndo = true
     isAutomaticQuoteSubstitutionEnabled = false
     isAutomaticDashSubstitutionEnabled = false
@@ -452,8 +470,8 @@ open class MarkdownTextView: VimTextView {
   public required init?(coder: NSCoder) { fatalError("MarkdownTextView is made in code") }
 
   /// The editor in a scroll view that shows through to what is behind it.
-  public static func scrollable(frame: NSRect = NSRect(x: 0, y: 0, width: 720, height: 480)) -> (scrollView: NSScrollView, textView: MarkdownTextView) {
-    let scroll = NSScrollView(frame: frame)
+  public static func scrollable(frame: NSRect = NSRect(x: 0, y: 0, width: 720, height: 480)) -> (scrollView: FindBarScrollView, textView: MarkdownTextView) {
+    let scroll = FindBarScrollView(frame: frame)
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = false
     scroll.drawsBackground = false

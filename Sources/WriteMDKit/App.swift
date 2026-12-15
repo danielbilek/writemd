@@ -359,6 +359,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Save As...", #selector(saveAsAction(_:)), "s", [.command, .shift], target: self),
     ])
 
+    // the Mac's own Find items: each is sent to the text that has the keys, which opens the system's find bar over it
+    func find(_ title: String, _ action: NSTextFinder.Action, _ key: String, _ modifiers: NSEvent.ModifierFlags = [.command]) -> NSMenuItem {
+      let entry = item(title, #selector(NSResponder.performTextFinderAction(_:)), key, modifiers)
+      entry.tag = action.rawValue
+      return entry
+    }
     _ = add("Edit", [
       item("Undo", Selector(("undo:")), "z"),
       item("Redo", Selector(("redo:")), "z", [.command, .shift]),
@@ -367,6 +373,16 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Copy", #selector(NSText.copy(_:)), "c"),
       item("Paste", #selector(NSText.paste(_:)), "v"),
       item("Select All", #selector(NSText.selectAll(_:)), "a"),
+      .separator(),
+      submenu("Find", [
+        find("Find...", .showFindInterface, "f"),
+        find("Find and Replace...", .showReplaceInterface, "f", [.command, .option]),
+        find("Find Next", .nextMatch, "g"),
+        find("Find Previous", .previousMatch, "g", [.command, .shift]),
+        .separator(),
+        find("Use Selection for Find", .setSearchString, "e"),
+        item("Jump to Selection", #selector(NSTextView.centerSelectionInVisibleArea(_:)), "j"),
+      ]),
     ])
 
     _ = add("View", [
