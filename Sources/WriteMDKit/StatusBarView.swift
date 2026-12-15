@@ -65,13 +65,29 @@ public final class StatusBarView: NSView {
   public var vim: VimBadge? { didSet { showBadge() } }
 
   /// As the Electron app counted: pieces between white space, and none in a text that is only white space.
+  /// Read in pieces of 64K characters at a time, not one by one: a 5 MB text is counted in a few milliseconds, not 30,
+  /// after each key.
   public static func wordCount(of text: String) -> Int {
+    let string = text as NSString
+    let length = string.length
     var count = 0, inWord = false
-    for unit in text.utf16 {
-      let space = unit == 0x20 || (unit >= 0x09 && unit <= 0x0D) || unit == 0xA0 || unit == 0x1680
-        || (unit >= 0x2000 && unit <= 0x200A) || unit == 0x2028 || unit == 0x2029 || unit == 0x202F || unit == 0x205F
-        || unit == 0x3000 || unit == 0xFEFF
-      if space { inWord = false } else if !inWord { inWord = true; count += 1 }
+    var buffer = [unichar](repeating: 0, count: 65536)
+    var at = 0
+    while at < length {
+      let piece = min(buffer.count, length - at)
+      buffer.withUnsafeMutableBufferPointer { units in
+        string.getCharacters(units.baseAddress!, range: NSRange(location: at, length: piece))
+        for index in 0..<piece {
+          let unit = units[index]
+          // most of a text is letters below 0xA0: two comparisons tell them, and only the rest are looked at closely
+          let space = unit <= 0x20 ? unit == 0x20 || (unit >= 0x09 && unit <= 0x0D)
+            : unit < 0xA0 ? false
+            : unit == 0xA0 || unit == 0x1680 || (unit >= 0x2000 && unit <= 0x200A) || unit == 0x2028 || unit == 0x2029
+              || unit == 0x202F || unit == 0x205F || unit == 0x3000 || unit == 0xFEFF
+          if space { inWord = false } else if !inWord { inWord = true; count += 1 }
+        }
+      }
+      at += piece
     }
     return count
   }

@@ -51,6 +51,11 @@ import VimMode
     #expect(StatusBarView.wordCount(of: "one") == 1)
     #expect(StatusBarView.wordCount(of: "  one two\n\nthree ") == 3)
     #expect(StatusBarView.wordCount(of: "# Title **bold**") == 3)
+    // the spaces of other scripts, and a word that the pieces the text is read in cut in two
+    #expect(StatusBarView.wordCount(of: "a\u{00A0}b\u{2003}c\u{3000}d\u{FEFF}e é\u{1680}ž") == 7)
+    let long = String(repeating: "x", count: 65_530) + " " + String(repeating: "y", count: 20) + " z"
+    #expect(StatusBarView.wordCount(of: long) == 3)
+    #expect(StatusBarView.wordCount(of: String(repeating: "word ", count: 50_000)) == 50_000)
   }
 
   @Test func openingAFileShowsItAndRemembersIt() async {

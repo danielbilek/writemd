@@ -67,9 +67,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   // the document
   public private(set) var path: String?
   public private(set) var name = "Untitled.md"
-  private var savedContent = ""
+  /// The text as it was last opened or saved. An NSString, as the text view's own is: two of them are told apart by
+  /// their lengths at once, and only texts of the same length are read through, after each key.
+  private var savedContent: NSString = ""
   private var autosave: Timer?
-  public var isDirty: Bool { textView.string != savedContent }
+  public var isDirty: Bool { !Self.same(textView.textStorage?.string ?? textView.string, savedContent) }
+
+  static func same(_ text: String, _ other: NSString?) -> Bool {
+    guard let other else { return false }
+    let string = text as NSString
+    return string.length == other.length && string.isEqual(to: other as String)
+  }
 
   // what this window was toggled to: taken from the settings when it opens, as the Electron app's windows took them
   public private(set) var viewMode: ViewMode
@@ -445,7 +453,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   // MARK: corrections
 
-  private var lastCheckedText: String?
+  private var lastCheckedText: NSString?
   private var lastCheckedEnabled: Bool?
   private var lastCheckedLanguage: String??
 
@@ -453,8 +461,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private func scheduleCorrections() {
     let enabled = store.settings.correctionsEnabled
     let text = textView.string
-    guard text != lastCheckedText || enabled != lastCheckedEnabled || lastCheckedLanguage != .some(spellingLanguage) else { showCorrections(); return }
-    lastCheckedText = text
+    guard !Self.same(text, lastCheckedText) || enabled != lastCheckedEnabled || lastCheckedLanguage != .some(spellingLanguage) else { showCorrections(); return }
+    lastCheckedText = NSString(string: text)
     lastCheckedEnabled = enabled
     lastCheckedLanguage = .some(spellingLanguage)
     correctionsTimer?.invalidate()
@@ -473,13 +481,14 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private func checkNow() {
     correctionsSequence += 1
     let sequence = correctionsSequence
-    let text = textView.string
+    let text = NSString(string: textView.textStorage?.string ?? textView.string)
     checking = true
     showCorrections()
-    SpellingEngine.shared.check(text, language: spellingLanguage, tag: spellTag) { [weak self] found in
+    SpellingEngine.shared.check(text as String, language: spellingLanguage, tag: spellTag) { [weak self] found in
       guard let self, sequence == self.correctionsSequence else { return }
       // what was typed while the check ran has moved the places; the next check, already waiting, puts them right
-      self.allCorrections = self.textView.string == text ? found.filter { self.textView.isSpellChecked($0.range) } : []
+      let unchanged = Self.same(self.textView.textStorage?.string ?? self.textView.string, text)
+      self.allCorrections = unchanged ? found.filter { self.textView.isSpellChecked($0.range) } : []
       self.checking = false
       self.showCorrections()
     }
@@ -492,7 +501,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let enabled = store.settings.correctionsEnabled
     let text = textView.string
     guard enabled, !text.allSatisfy(\.isWhitespace) else { scheduleCorrections(); return }
-    lastCheckedText = text
+    lastCheckedText = NSString(string: text)
     lastCheckedEnabled = enabled
     lastCheckedLanguage = .some(spellingLanguage)
     checkNow()
@@ -589,7 +598,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   private func updateCounts() {
-    statusBar.wordCount = StatusBarView.wordCount(of: textView.string)
+    statusBar.wordCount = StatusBarView.wordCount(of: textView.textStorage?.string ?? textView.string)
   }
 
   private func updateTitle() {
@@ -604,7 +613,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     autosave?.invalidate()
     self.path = path
     name = (path as NSString).lastPathComponent
-    savedContent = content
+    savedContent = NSString(string: content)
     spellingLanguage = store.spellingLanguage(for: path)
     statusBar.languageName = spellingLanguage.map(SpellingEngine.name(of:)) ?? "Auto"
     textView.load(content)   // no undo back past a file's opening
@@ -646,7 +655,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard let path else { return }
     let content = textView.string
     guard (try? content.write(toFile: path, atomically: false, encoding: .utf8)) != nil else { return }
-    savedContent = content
+    savedContent = NSString(string: content)
     updateTitle()
   }
 
@@ -663,7 +672,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     autosave?.invalidate()
     path = url.path
     name = url.lastPathComponent
-    savedContent = content
+    savedContent = NSString(string: content)
     updateTitle()
   }
 
