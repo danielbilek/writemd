@@ -217,4 +217,75 @@ import Testing
     #expect(try String(contentsOf: chosen, encoding: .utf8) == "kept")
     #expect(!isOpen(first) && !isOpen(second))   // each closed once it was answered
   }
+
+  // MARK: a crash
+
+  @Test func anUntitledTextIsKeptOnDiskAMomentAfterTheTypingStops() async {
+    let person = Person()
+    let window = window(for: person)
+    await type("an idea before a crash", in: window)
+    await settle(1.3)
+    #expect(keptCopies(of: "an idea before a crash").count == 1)
+  }
+
+  @Test func afterACrashTheUntitledTextsOpenAgain() async throws {
+    let person = Person()
+    let window = window(for: person)
+    window.setSpellingLanguage("en")
+    await type("# Plans\n\nwritten before the crash", in: window)
+    _ = self.window(for: person)   // empty: it has nothing to come back with
+    await settle(1.3)
+
+    // the app as it starts again, with the same settings
+    let again = WriteMDApp(store: SettingsStore(fileURL: store.fileURL))
+    let reopened = again.reopenDrafts(visibly: false)
+    #expect(reopened.count == 1)
+    let back = try #require(reopened.first)
+    #expect(back.textView.string == "# Plans\n\nwritten before the crash")
+    #expect(back.path == nil)
+    #expect(back.isDirty)
+    #expect(back.window.title == "● Untitled.md — Write.md")
+    #expect(back.statusBar.wordCount == 6)
+    #expect(again.controllers.count == 1)
+
+    // an agent sees it as an unsaved document
+    let documents = try #require(try AgentTools(app: again).run("list_documents", [:]) as? [[String: Any]])
+    #expect(documents.count == 1)
+    #expect(documents.first?["unsaved"] as? Bool == true)
+    #expect(documents.first?["path"] is NSNull)
+    #expect(documents.first?["id"] as? String == back.agentID)
+
+    // typed in again, it is still one draft, not a second
+    await type("\nand after it", in: back)
+    await settle(1.3)
+    #expect(keptCopies(of: "and after it").count == 1)
+    #expect(keptCopies(of: "written before the crash").count == 1)
+
+    // saved to a file, it is a draft no more, and the file is remembered as any saved file is
+    let chosen = folder.appendingPathComponent("plans.md")
+    listen(back, as: person)
+    person.saveTo = chosen
+    back.setSpellingLanguage("en")
+    #expect(back.saveAs())
+    #expect(keptCopies(of: "written before the crash").isEmpty)
+    #expect(store.fileURL == again.store.fileURL)
+    #expect(again.store.recentFiles.first?.path == chosen.path)
+    #expect(again.store.spellingLanguage(for: chosen.path) == "en")
+    #expect(WriteMDApp(store: SettingsStore(fileURL: store.fileURL)).reopenDrafts(visibly: false).isEmpty)
+  }
+
+  @Test func anEmptiedUntitledWindowLeavesNoDraftAndClosesWithoutAsking() async {
+    let person = Person()
+    let window = window(for: person)
+    await type("typed, then taken back", in: window)
+    await settle(1.3)
+    #expect(keptCopies(of: "typed, then taken back").count == 1)
+    window.textView.insertText("", replacementRange: NSRange(location: 0, length: (window.textView.string as NSString).length))
+    await settle()
+    window.window.performClose(nil)
+    await settle(1.3)
+    #expect(person.questions.isEmpty)
+    #expect(!isOpen(window))
+    #expect(keptCopies(of: "typed, then taken back").isEmpty)
+  }
 }

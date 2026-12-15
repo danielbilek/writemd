@@ -71,6 +71,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// their lengths at once, and only texts of the same length are read through, after each key.
   private var savedContent: NSString = ""
   private var autosave: Timer?
+  /// The name of this window's draft, kept while its text is untitled (Drafts.swift).
+  public private(set) var draftID = UUID().uuidString.lowercased()
+  private var drafts: Drafts { Drafts(store: store) }
   public var isDirty: Bool { !Self.same(textView.textStorage?.string ?? textView.string, savedContent) }
 
   static func same(_ text: String, _ other: NSString?) -> Bool {
@@ -602,12 +605,41 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateCounts()
     scheduleCorrections()
     updatePreview()
-    // a text with a file is saved a second after the typing stops; one without is never saved by itself
+    // a text with a file is saved a second after the typing stops; one without is kept as a draft then
     autosave?.invalidate()
-    guard path != nil, isDirty else { return }
+    if path == nil {
+      autosave = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
+        MainActor.assumeIsolated { self?.keepDraft() }
+      }
+      return
+    }
+    guard isDirty else { return }
     autosave = Timer.scheduledTimer(withTimeInterval: 1, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated { self?.writeToPath() }
     }
+  }
+
+  /// An untitled text is written to its draft; an empty one has none.
+  func keepDraft() {
+    autosave?.invalidate()
+    guard path == nil else { return }
+    if isDirty { drafts.write(textView.string, id: draftID) } else { forgetDraft() }
+  }
+
+  private func forgetDraft() {
+    if path == nil { autosave?.invalidate() }
+    drafts.remove(id: draftID)
+  }
+
+  /// An untitled text the app had when it last ran, shown again as it was then: untitled, and not saved.
+  func showDraft(id: String, text: String) {
+    draftID = id
+    textView.load(text)
+    if vimMode { showVimMode() }
+    updateTitle()
+    updateCounts()
+    scheduleCorrections()
+    updatePreview()
   }
 
   private func updateCounts() {
@@ -683,6 +715,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return false }
     store.addRecentFile(path: url.path)
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
+    forgetDraft()
     autosave?.invalidate()
     path = url.path
     name = url.lastPathComponent
@@ -718,7 +751,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// changes, as its autosave would have. False when the text would be lost without asking: an untitled text, or one
   /// whose file could not be written.
   func saveWithoutAsking() -> Bool {
-    guard isDirty else { return true }
+    guard isDirty else {
+      if path == nil { forgetDraft() }
+      return true
+    }
     guard path != nil else { return false }
     return writeToPath()
   }
@@ -732,7 +768,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       self.isAsking = false
       switch answer {
       case .save: done(self.saveAs())
-      case .dontSave: done(true)
+      case .dontSave:
+        self.forgetDraft()
+        done(true)
       case .cancel: done(false)
       }
     }
@@ -755,6 +793,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   public func windowWillClose(_ notification: Notification) {
+    if path == nil, !isDirty { forgetDraft() }
     autosave?.invalidate()
     observers.forEach(NotificationCenter.default.removeObserver(_:))
     observers = []

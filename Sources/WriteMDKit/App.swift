@@ -106,7 +106,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       MainActor.assumeIsolated { self?.rebuildMenu(); self?.applyAgentAccess() }
     }
     applyAgentAccess()
-    let first = newWindow()
+    // the untitled texts the app had when it last ran, kept as drafts because it crashed or was forced to quit
+    let drafts = reopenDrafts()
     // a file named on the command line: the first argument that is one, if Finder has not handed one over already
     if pendingPaths.isEmpty {
       for argument in CommandLine.arguments.dropFirst() where !argument.hasPrefix("-") {
@@ -119,7 +120,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         }
       }
     }
-    flushPending(into: first)
+    // a new window, for a file opened at launch or for none, unless the drafts have windows and no file is opened
+    if drafts.isEmpty || !pendingPaths.isEmpty { flushPending(into: newWindow()) }
     NSApp.activate()
     updater.start()
   }
@@ -137,6 +139,17 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controller.statusBar.agentConnected = agentClients > 0
     if visibly { controller.showWindow() }
     return controller
+  }
+
+  /// Each draft in an untitled window of its own, the one last written in front.
+  @discardableResult
+  func reopenDrafts(visibly: Bool = true) -> [DocumentWindowController] {
+    Drafts(store: store).all().map { draft in
+      let controller = newWindow(visibly: false)
+      controller.showDraft(id: draft.id, text: draft.text)
+      if visibly { controller.showWindow() }
+      return controller
+    }
   }
 
   /// The window the menu acts on: the one that has the keys, and none when none has.
