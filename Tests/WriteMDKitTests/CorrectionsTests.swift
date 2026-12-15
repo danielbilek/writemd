@@ -23,16 +23,17 @@ import WriteMDEditor
     while Date() < end { pump(); try? await Task.sleep(nanoseconds: 5_000_000) }
   }
 
-  /// The words, places and suggestions the Electron app's own check gives for this text (run in Node on 2026-12-11).
-  @Test func theCheckFindsWhatTheElectronAppsFound() {
+  /// The words macOS's checker marks, where they are, and its first suggestion for each. In English, chosen: with each
+  /// paragraph in its own language, a word right in any of the Mac's spelling languages is not marked ("Titel" is
+  /// German).
+  @Test func theCheckFindsTheMisspelledWords() {
     let text = "# Titel\n\nThis is realy a very good sentance that was written by me. I recieve alot of `codez` there.\n\nSo it is clear that there are many things.\n"
-    let found = SpellingEngine.shared.checkNow(text)
-    #expect(found.map { (text as NSString).substring(with: $0.range) } == ["Titel", "realy", "sentance", "recieve", "alot", "codez"])
+    let found = SpellingEngine.shared.checkNow(text, language: "en")
+    let words = found.map { (text as NSString).substring(with: $0.range) }
+    #expect(words == ["Titel", "realy", "sentance", "recieve", "alot", "codez"])
     #expect(found.map(\.range.location) == [2, 17, 35, 70, 78, 87])
-    #expect(found.map(\.suggestions) == [
-      ["Title"], ["really", "realm", "reals", "mealy", "ready"], ["sentence"], ["receive", "relieve"],
-      ["allot", "aloe", "slot", "lot", "aloft"], ["coder", "code", "coded", "codes", "codex"],
-    ])
+    #expect(found.prefix(4).map(\.suggestions.first) == ["Title", "really", "sentence", "receive"])
+    #expect(found.allSatisfy { $0.suggestions.count <= 5 })
     #expect(found[0].id == "spell:2")
     #expect(found[0].message == "\"Titel\" may be misspelled")
     #expect(found[0].ruleID == "spelling")

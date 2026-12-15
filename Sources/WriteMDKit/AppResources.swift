@@ -1,11 +1,11 @@
-/* The files the app carries with it: the spelling check, its dictionary, highlight.js.
+/* The files the app carries with it: highlight.js, for the colours of code.
 
    They are looked for here, not through Swift's own `Bundle.module`. That looks in places that depend on the version
    of the tools the app was built with, and stops the app when it finds nothing: 2.0.0 as GitHub's machine built it
    looked beside the app's folders, not in its Resources, and closed itself the first time a text was checked. Built
    on the Mac it was tried on, the same code found them in the build's own folder, so nothing showed.
 
-   A file that is not found is nil, and what needed it does without: no corrections, no colours in code. */
+   A file that is not found is nil, and what needed it does without: no colours in code. */
 import Foundation
 
 nonisolated enum AppResources {
@@ -18,7 +18,7 @@ nonisolated enum AppResources {
   /// resource bundle is laid out differently by different versions of the build tools (flat by one, with a Contents
   /// folder by another), which is not something for a released app to depend on.
   static let folder: URL? = {
-    func holds(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.appendingPathComponent("spell.js").path) }
+    func holds(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.appendingPathComponent("highlight.min.js").path) }
     let code = Bundle(for: Marker.self)
     let places: [URL?] = [
       Bundle.main.resourceURL,                                     // the app: Contents/Resources
@@ -49,6 +49,6 @@ nonisolated enum AppResources {
 
   /// The files the app cannot do its work without. Empty when all are there.
   static var missing: [String] {
-    ["spell.js", "en.aff", "en.dic", "highlight.min.js"].filter { url($0) == nil }
+    ["highlight.min.js"].filter { url($0) == nil }
   }
 }

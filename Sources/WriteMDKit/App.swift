@@ -45,7 +45,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   static func selfTest() -> Never {
     var failures: [String] = []
     for name in AppResources.missing { failures.append("missing file: \(name)") }
-    let found = SpellingEngine.shared.checkNow("A sentance.")
+    let found = SpellingEngine.shared.checkNow("This is a sentance with one misspelled word.")
     if found.map(\.suggestions.first) != ["sentence"] { failures.append("the spelling check did not correct a misspelled word") }
     let tokens = CodeHighlighter.shared.tokens(code: "let a = 1", language: "swift")
     if tokens?.contains(where: { $0.scopes == ["hljs-keyword"] && $0.text == "let" }) != true { failures.append("the code colours did not mark a keyword") }

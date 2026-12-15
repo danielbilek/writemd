@@ -16,6 +16,10 @@ public final class SettingsStore {
   public private(set) var recentFiles: [RecentFile]
   /// The media a profile may show, by id; kept as the Electron app kept it, so that it still opens its own file.
   private var mediaAuthorization: [String: BackgroundMedia]
+  /// The spelling language chosen for a file, by its path, the last chosen first. A file not here is checked in the
+  /// language each paragraph is in.
+  private var spellingLanguages: [(path: String, language: String)]
+  static let keptSpellingLanguages = 200
 
   /// The Electron app's file when this is the packaged app that replaces it. Run from a build folder it is a file of
   /// its own, copied from the Electron app's the first time, so that trying a build cannot spoil the real settings.
@@ -39,6 +43,10 @@ public final class SettingsStore {
       guard let item = $0 as? [String: Any], let path = item["path"] as? String, let name = item["name"] as? String else { return nil }
       return RecentFile(path: path, name: name)
     }
+    spellingLanguages = (root["spellingLanguages"] as? [Any] ?? []).compactMap {
+      guard let item = $0 as? [String: Any], let path = item["path"] as? String, let language = item["language"] as? String else { return nil }
+      return (path, language)
+    }
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
       if let single = BackgroundMedia(json: stored) {   // the first form: one media, not a table of them
@@ -54,6 +62,7 @@ public final class SettingsStore {
       "settings": settings.json,
       "recentFiles": recentFiles.map { ["path": $0.path, "name": $0.name] },
       "backgroundMediaAuthorization": mediaAuthorization.mapValues(\.json),
+      "spellingLanguages": spellingLanguages.map { ["path": $0.path, "language": $0.language] },
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return }
     try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -81,6 +90,19 @@ public final class SettingsStore {
     if recentFiles.count > 10 { recentFiles.removeLast(recentFiles.count - 10) }
     save()
     NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// The spelling language chosen for the file at `path`; nil when none was, and each paragraph's own is used.
+  public func spellingLanguage(for path: String) -> String? {
+    spellingLanguages.first { $0.path == path }?.language
+  }
+
+  /// Remembers the language chosen for a file, or forgets it with nil. Nothing else changes, so no window is told.
+  public func setSpellingLanguage(_ language: String?, for path: String) {
+    spellingLanguages.removeAll { $0.path == path }
+    if let language { spellingLanguages.insert((path, language), at: 0) }
+    if spellingLanguages.count > Self.keptSpellingLanguages { spellingLanguages.removeLast(spellingLanguages.count - Self.keptSpellingLanguages) }
+    save()
   }
 
   public func clearRecentFiles() {

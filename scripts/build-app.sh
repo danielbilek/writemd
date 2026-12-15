@@ -15,8 +15,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/WriteMD" "$APP/Contents/MacOS/Write.md"
 # what the app carries, straight from the source and straight into its Resources: not by way of the bundle the build
 # makes of them, whose layout depends on the version of the build tools
-cp Sources/WriteMDKit/Resources/spell.js Sources/WriteMDKit/Resources/en.aff Sources/WriteMDKit/Resources/en.dic \
-   Sources/WriteMDKit/Resources/highlight.min.js Sources/WriteMDKit/Resources/*LICENSE.txt "$APP/Contents/Resources/"
+cp Sources/WriteMDKit/Resources/highlight.min.js Sources/WriteMDKit/Resources/*LICENSE.txt "$APP/Contents/Resources/"
 cp assets/brand/write-md-icon.icns "$APP/Contents/Resources/icon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST

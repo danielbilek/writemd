@@ -1,80 +1,86 @@
-/* The corrections: the Electron app's own spelling check (nspell with its US English dictionary), run as it was, in
-   the system's JavaScript engine and off the main thread. Its check of style never gave a result (it stopped at an
-   error each time and returned nothing), so there is none here either. */
+/* The corrections: spelling, checked by macOS's own spelling checker, in the languages the Mac has for spelling (System
+   Settings, Keyboard, Text Input, Spelling). A document is checked in the language each paragraph is in, or in the one
+   chosen for it in the status bar. The checker is the system's and runs outside the app. */
 import AppKit
-import JavaScriptCore
+import NaturalLanguage
 import SwiftUI
 import WriteMDEditor
 
-/// Memory: the engine with its dictionary is about 19 MB, and a check of a whole long text leaves much more behind for a
-/// while. So each line's answer is kept, and only lines not seen before go to the engine (a word never runs past the end
-/// of a line, so the answers are the same as for the whole text at once). The engine is let go after five minutes
-/// without a line to check, and loaded again, in about a tenth of a second, when one comes.
 nonisolated final class SpellingEngine: @unchecked Sendable {
   static let shared = SpellingEngine()
+  /// Posted on the main thread when a word was learned: what was marked may not be any more.
+  static let wordsChanged = Notification.Name("WriteMDSpellingWordsChanged")
   private let queue = DispatchQueue(label: "app.writemd.spelling", qos: .userInitiated)
-  private var context: JSContext?
-  /// The files were not there or did not load: not tried again.
-  private var failed = false
-  /// How long the engine is kept with nothing to check. A setting for tests.
-  var idleSeconds: TimeInterval = 300
-  private var unload: DispatchWorkItem?
+  private var checker: NSSpellChecker { .shared }
 
-  /// A word that is not one, in its line: from and to in UTF-16 units from the line's start.
+  /// A word that is not one, in its paragraph: from and to in UTF-16 units from the paragraph's start.
   private struct Mark { var from: Int; var to: Int; var word: String; var suggestions: [String] }
-  /// Each line's marks, by the line's text. Emptied when it grows past `keptLines`.
-  private var lines: [String: [Mark]] = [:]
-  private static let keptLines = 5000
+  /// Each paragraph's marks, by the language it was checked in and its text. Only paragraphs not seen before are
+  /// checked. Emptied when it grows past `keptParagraphs`, and when a word is learned.
+  private var paragraphs: [String: [Mark]] = [:]
+  private static let keptParagraphs = 5000
+  /// A paragraph with fewer letters than this says too little of its language: the document's is taken for it.
+  static let lettersToKnowLanguage = 40
 
-  private func load() -> JSContext? {
-    if let context { return context }
-    guard !failed else { return nil }
-    guard let script = AppResources.text("spell.js"), let aff = AppResources.text("en.aff"), let dic = AppResources.text("en.dic"),
-          let context = JSContext() else { failed = true; return nil }
-    context.evaluateScript(script)
-    context.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("init", withArguments: [aff, dic])
-    // building the dictionary leaves several times its size in strings no longer needed
-    JSGarbageCollect(context.jsGlobalContextRef)
-    self.context = context
-    return context
+  /// The languages offered for a document: the ones the Mac has for spelling, in its order.
+  static var languages: [String] { NSSpellChecker.shared.userPreferredLanguages }
+  /// A language's name, in English as the rest of the app is: "Czech".
+  static func name(of language: String) -> String {
+    Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
   }
 
-  /// True while the engine is in memory. For tests.
-  var isLoaded: Bool { queue.sync { context != nil } }
-
-  /// Every run of letters that is not a word, in the order of the text. Called back on the main thread.
-  func check(_ text: String, completion: @escaping @MainActor @Sendable ([EditorCorrection]) -> Void) {
+  /// Every word that is not one, in the order of the text, checked in `language`, or in each paragraph's own when nil.
+  /// Called back on the main thread.
+  func check(_ text: String, language: String?, tag: Int,
+             completion: @escaping @MainActor @Sendable ([EditorCorrection]) -> Void) {
     queue.async {
-      let result = self.run(text)
+      let result = self.run(text, language: language, tag: tag)
       DispatchQueue.main.async { completion(result) }
     }
   }
 
-  /// For tests: the check, waited for.
-  func checkNow(_ text: String) -> [EditorCorrection] {
-    queue.sync { run(text) }
+  /// The check, waited for: for the self-test and the tests.
+  func checkNow(_ text: String, language: String? = nil, tag: Int = 0) -> [EditorCorrection] {
+    queue.sync { run(text, language: language, tag: tag) }
+  }
+
+  /// What learns a word: the Mac's own dictionary, which other apps use too. A setting for tests.
+  var learner: (String) -> Void = { NSSpellChecker.shared.learnWord($0) }
+
+  /// On the main thread: `word` is a word from now on, here and in every app that uses the Mac's spelling.
+  func learn(_ word: String) {
+    learner(word)
+    queue.sync { paragraphs.removeAll() }
+    NotificationCenter.default.post(name: Self.wordsChanged, object: self)
   }
 
   /// On `queue`.
-  private func run(_ text: String) -> [EditorCorrection] {
-    let all = text as NSString
-    var pieces: [(start: Int, text: String)] = []
-    var start = 0
-    while start < all.length {
-      let found = all.range(of: "\n", options: .literal, range: NSRange(location: start, length: all.length - start))
-      let end = found.location == NSNotFound ? all.length : found.location
-      if end > start { pieces.append((start, all.substring(with: NSRange(location: start, length: end - start)))) }
-      start = end + 1
-    }
-    var missing: [String] = [], asked = Set<String>()
-    for piece in pieces where lines[piece.text] == nil && asked.insert(piece.text).inserted { missing.append(piece.text) }
-    if !missing.isEmpty {
-      if lines.count + missing.count > Self.keptLines { lines.removeAll() }
-      guard ask(missing) else { return [] }
+  private func run(_ text: String, language: String?, tag: Int) -> [EditorCorrection] {
+    let pieces = Self.paragraphs(of: text)
+    // the document's own language, for paragraphs too short to tell theirs: found once, only when one needs it
+    var documentLanguage: String??
+    func documentsLanguage() -> String? {
+      if let known = documentLanguage { return known }
+      let found = Self.recognize(text)
+      documentLanguage = .some(found)
+      return found
     }
     var found: [EditorCorrection] = []
     for piece in pieces {
-      for mark in lines[piece.text] ?? [] {
+      let short = Self.letterCount(piece.text) < Self.lettersToKnowLanguage
+      let checkIn = language ?? (short ? documentsLanguage() : Self.recognize(piece.text))
+      // a word right in the paragraph's language or the document's is not marked, wherever the checker put the line
+      let rightIn = language == nil ? Array(Set([checkIn, documentsLanguage()].compactMap { $0 })).sorted() : []
+      let key = (language ?? "auto") + "\u{0}" + (checkIn ?? "") + "\u{0}" + rightIn.joined(separator: ",") + "\u{0}" + piece.text
+      let marks: [Mark]
+      if let known = paragraphs[key] {
+        marks = known
+      } else {
+        marks = ask(piece.text, forced: language, suggestIn: checkIn, rightIn: rightIn, tag: tag)
+        if paragraphs.count >= Self.keptParagraphs { paragraphs.removeAll() }
+        paragraphs[key] = marks
+      }
+      for mark in marks {
         let from = piece.start + mark.from
         found.append(EditorCorrection(
           id: "spell:\(from)", range: NSRange(location: from, length: mark.to - mark.from), message: "\"\(mark.word)\" may be misspelled",
@@ -84,40 +90,74 @@ nonisolated final class SpellingEngine: @unchecked Sendable {
     return found
   }
 
-  /// Checks `missing`, lines not seen before, in one call to the engine, and keeps each one's marks. False when the
-  /// engine could not answer: nothing is kept then.
-  private func ask(_ missing: [String]) -> Bool {
-    // a line with no letter in it has nothing to check, and needs no engine
-    let letters = missing.filter { $0.utf16.contains { ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) } }
-    for line in missing where !letters.contains(line) { lines[line] = [] }
-    guard !letters.isEmpty else { return true }
-    guard let context = load() else { return false }
-    defer { scheduleUnload() }
-    let joined = letters.joined(separator: "\n")
-    guard let json = context.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("check", withArguments: [joined])?.toString(),
-          let items = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else { return false }
-    // where each line starts in the joined text
-    var starts: [Int] = [], at = 0
-    for line in letters { starts.append(at); at += (line as NSString).length + 1 }
-    var marks = [[Mark]](repeating: [], count: letters.count)
-    for item in items {
-      guard let from = item["from"] as? Int, let to = item["to"] as? Int, let word = item["word"] as? String else { continue }
-      var low = 0, high = starts.count - 1
-      while low < high { let mid = (low + high + 1) / 2; if starts[mid] <= from { low = mid } else { high = mid - 1 } }
-      marks[low].append(Mark(from: from - starts[low], to: to - starts[low], word: word, suggestions: item["suggestions"] as? [String] ?? []))
+  /// The paragraphs of `text`: runs of lines that are not blank, each with where it starts, in UTF-16 units.
+  static func paragraphs(of text: String) -> [(start: Int, text: String)] {
+    let all = text as NSString
+    var pieces: [(start: Int, text: String)] = []
+    var start: Int?, end = 0, at = 0
+    while at < all.length {
+      let found = all.range(of: "\n", options: .literal, range: NSRange(location: at, length: all.length - at))
+      let lineEnd = found.location == NSNotFound ? all.length : found.location
+      let line = all.substring(with: NSRange(location: at, length: lineEnd - at))
+      if line.allSatisfy(\.isWhitespace) {
+        if let from = start { pieces.append((from, all.substring(with: NSRange(location: from, length: end - from)))) }
+        start = nil
+      } else {
+        if start == nil { start = at }
+        end = lineEnd
+      }
+      at = lineEnd + 1
     }
-    for (index, line) in letters.enumerated() { lines[line] = marks[index] }
-    // a long text checked at once leaves many megabytes of strings behind; they go now, not when the engine next runs
-    if joined.utf16.count > 20_000 { JSGarbageCollect(context.jsGlobalContextRef) }
-    return true
+    if let from = start { pieces.append((from, all.substring(with: NSRange(location: from, length: end - from)))) }
+    return pieces
   }
 
-  /// On `queue`: the engine goes after `idleSeconds` with nothing new to check.
-  private func scheduleUnload() {
-    unload?.cancel()
-    let work = DispatchWorkItem { [weak self] in self?.context = nil }
-    unload = work
-    queue.asyncAfter(deadline: .now() + idleSeconds, execute: work)
+  static func letterCount(_ text: String) -> Int { text.unicodeScalars.filter { CharacterSet.letters.contains($0) }.count }
+
+  /// The language of `text`, among those the Mac has for spelling; nil when it cannot tell.
+  static func recognize(_ text: String) -> String? {
+    let offered = languages
+    let recognizer = NLLanguageRecognizer()
+    recognizer.languageConstraints = offered.map { NLLanguage(rawValue: String($0.split(separator: "_")[0])) }
+    recognizer.processString(text)
+    guard let best = recognizer.dominantLanguage?.rawValue else { return nil }
+    return offered.first { $0 == best || $0.hasPrefix(best + "_") }
+  }
+
+  /// What is marked that is not a word to correct: more than one word (the checker marks some whole headings and table
+  /// rows in a language it does not know), and a file's name, an address or a number with letters (README.md,
+  /// github.com, 28denní).
+  static func isWord(_ text: String) -> Bool {
+    !text.unicodeScalars.contains { CharacterSet.whitespacesAndNewlines.contains($0) || CharacterSet.decimalDigits.contains($0) || "./@_:\\".unicodeScalars.contains($0) }
+  }
+
+  /// The marks of one paragraph: in `forced` when a language was chosen for the document, else in the languages the
+  /// checker finds in it, less the words right in one of `rightIn` (a Czech word in a line the checker took for
+  /// English: "| 4 | Význam studie | Key study |"); suggestions in `suggestIn`.
+  private func ask(_ paragraph: String, forced: String?, suggestIn: String?, rightIn: [String], tag: Int) -> [Mark] {
+    let text = paragraph as NSString
+    var ranges: [NSRange] = []
+    if let forced {
+      var start = 0
+      while start < text.length {
+        let range = checker.checkSpelling(of: paragraph, startingAt: start, language: forced, wrap: false, inSpellDocumentWithTag: tag, wordCount: nil)
+        if range.location == NSNotFound || range.location < start || range.length == 0 { break }
+        ranges.append(range)
+        start = NSMaxRange(range)
+      }
+    } else {
+      ranges = checker.check(paragraph, range: NSRange(location: 0, length: text.length), types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+                             options: nil, inSpellDocumentWithTag: tag, orthography: nil, wordCount: nil)
+        .filter { $0.resultType == .spelling }.map(\.range)
+    }
+    return ranges.compactMap { range in
+      let word = text.substring(with: range)
+      guard Self.isWord(word) else { return nil }
+      for language in rightIn where checker.checkSpelling(of: word, startingAt: 0, language: language, wrap: false,
+                                                          inSpellDocumentWithTag: tag, wordCount: nil).location == NSNotFound { return nil }
+      let guesses = checker.guesses(forWordRange: range, in: paragraph, language: suggestIn, inSpellDocumentWithTag: tag) ?? []
+      return Mark(from: range.location, to: NSMaxRange(range), word: word, suggestions: Array(guesses.prefix(5)))
+    }
   }
 }
 
@@ -132,13 +172,17 @@ private struct PopupButton<Label: View>: View {
   }
 }
 
+/// As a Mac's own menu for a misspelled word: the suggestions, then what can be done with the word, each on a line of
+/// its own with all of its name. Escape or a click outside closes it.
 struct CorrectionPopup: View {
   let correction: EditorCorrection
+  /// The word that is marked, as it is in the text.
+  let word: String
   let palette: Palette
   let textFont: NSFont
   let onApply: (String) -> Void
   let onIgnore: () -> Void
-  let onClose: () -> Void
+  let onLearn: () -> Void
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -161,12 +205,11 @@ struct CorrectionPopup: View {
         }
         .padding(.bottom, 2)
       }
-      Rectangle().fill(Color(nsColor: palette.border)).frame(height: 1).padding(.top, 4)
-      HStack(spacing: 2) {
-        action("Ignore rule", onIgnore)
-        action("Close", onClose)
+      Rectangle().fill(Color(nsColor: palette.border)).frame(height: 1).padding(.vertical, 4)
+      VStack(spacing: 1) {
+        action("Learn \"\(word)\"", onLearn)
+        action("Hide spelling marks in this window", onIgnore)
       }
-      .padding(.top, 4)
     }
     .padding(6)
     .frame(minWidth: 220, maxWidth: 300)
@@ -180,11 +223,12 @@ struct CorrectionPopup: View {
 
   private func action(_ title: String, _ run: @escaping () -> Void) -> some View {
     PopupButton(action: run) { hovering in
-      Text(title).font(.system(size: 11))
-        .foregroundColor(Color(nsColor: hovering ? palette.textSecondary : palette.textMuted))
-        .padding(.vertical, 5).padding(.horizontal, 8)
-        .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? Color(nsColor: palette.surfaceHover) : .clear))
+      Text(title).font(.system(size: 12))
+        .lineLimit(1).truncationMode(.middle)
+        .foregroundColor(Color(nsColor: hovering ? palette.text : palette.textSecondary))
+        .padding(.vertical, 6).padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(hovering ? Color(nsColor: palette.surfaceHover) : .clear))
         .contentShape(Rectangle())
     }
   }
@@ -196,11 +240,12 @@ final class CorrectionPopupController {
   private var monitors: [Any] = []
   let correction: EditorCorrection
 
-  init(correction: EditorCorrection, at windowPoint: NSPoint, root: NSView, window: NSWindow, palette: Palette, textFont: NSFont,
-       onApply: @escaping (String) -> Void, onIgnore: @escaping () -> Void, onClose: @escaping () -> Void) {
+  init(correction: EditorCorrection, word: String, at windowPoint: NSPoint, root: NSView, window: NSWindow, palette: Palette,
+       textFont: NSFont, onApply: @escaping (String) -> Void, onIgnore: @escaping () -> Void, onLearn: @escaping () -> Void,
+       onClose: @escaping () -> Void) {
     self.correction = correction
-    let host = NSHostingView(rootView: CorrectionPopup(correction: correction, palette: palette, textFont: textFont,
-                                                       onApply: onApply, onIgnore: onIgnore, onClose: onClose))
+    let host = NSHostingView(rootView: CorrectionPopup(correction: correction, word: word, palette: palette, textFont: textFont,
+                                                       onApply: onApply, onIgnore: onIgnore, onLearn: onLearn))
     let size = host.fittingSize
     container.wantsLayer = true
     container.layer?.masksToBounds = false

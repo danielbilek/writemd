@@ -85,6 +85,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private var correctionPopup: CorrectionPopupController?
   private var checking = false
   public var visibleCorrections: [EditorCorrection] { allCorrections.filter { !ignoredRules.contains($0.ruleID) } }
+  /// The language this document is checked in; nil when each paragraph is checked in its own. Kept for the file, so
+  /// that it opens in it again.
+  public private(set) var spellingLanguage: String?
+  /// This window's spelling session with the system's checker, closed with the window.
+  private let spellTag = NSSpellChecker.uniqueSpellDocumentTag()
 
   public init(store: SettingsStore) {
     self.store = store
@@ -246,6 +251,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
     textView.onModeChange = { [weak self] _ in self?.showVimMode() }
     textView.onCorrectionClick = { [weak self] correction, point in self?.showCorrectionPopup(correction, at: point) }
+    statusBar.onLanguageClick = { [weak self] place in self?.showLanguageMenu(at: place) }
+    observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.recheck() }
+    })
     vimBar.onSave = { [weak self] in self?.save() }
     vimBar.onChange = { [weak self] in self?.showVimBar() }
     showVimBar()
@@ -438,14 +447,16 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   private var lastCheckedText: String?
   private var lastCheckedEnabled: Bool?
+  private var lastCheckedLanguage: String??
 
   /// After a change to the text, or to whether corrections are on.
   private func scheduleCorrections() {
     let enabled = store.settings.correctionsEnabled
     let text = textView.string
-    guard text != lastCheckedText || enabled != lastCheckedEnabled else { showCorrections(); return }
+    guard text != lastCheckedText || enabled != lastCheckedEnabled || lastCheckedLanguage != .some(spellingLanguage) else { showCorrections(); return }
     lastCheckedText = text
     lastCheckedEnabled = enabled
+    lastCheckedLanguage = .some(spellingLanguage)
     correctionsTimer?.invalidate()
     guard enabled, !text.allSatisfy(\.isWhitespace) else {
       correctionsSequence += 1
@@ -465,13 +476,56 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let text = textView.string
     checking = true
     showCorrections()
-    SpellingEngine.shared.check(text) { [weak self] found in
+    SpellingEngine.shared.check(text, language: spellingLanguage, tag: spellTag) { [weak self] found in
       guard let self, sequence == self.correctionsSequence else { return }
       // what was typed while the check ran has moved the places; the next check, already waiting, puts them right
       self.allCorrections = self.textView.string == text ? found.filter { self.textView.isSpellChecked($0.range) } : []
       self.checking = false
       self.showCorrections()
     }
+  }
+
+  /// The whole text checked again at once: after the language was changed, or a word learned.
+  private func recheck() {
+    lastCheckedText = nil
+    correctionsTimer?.invalidate()
+    let enabled = store.settings.correctionsEnabled
+    let text = textView.string
+    guard enabled, !text.allSatisfy(\.isWhitespace) else { scheduleCorrections(); return }
+    lastCheckedText = text
+    lastCheckedEnabled = enabled
+    lastCheckedLanguage = .some(spellingLanguage)
+    checkNow()
+  }
+
+  /// nil: each paragraph in its own language. Remembered for the file, when the text has one.
+  public func setSpellingLanguage(_ language: String?) {
+    spellingLanguage = language
+    if let path { store.setSpellingLanguage(language, for: path) }
+    statusBar.languageName = language.map(SpellingEngine.name(of:)) ?? "Auto"
+    recheck()
+  }
+
+  /// The menu of languages, over the language's name in the status bar: Automatic, then the Mac's spelling languages.
+  private func showLanguageMenu(at place: NSRect) {
+    let menu = NSMenu()
+    func item(_ title: String, _ language: String?) -> NSMenuItem {
+      let item = NSMenuItem(title: title, action: #selector(languageChosen(_:)), keyEquivalent: "")
+      item.target = self
+      item.representedObject = language
+      item.state = language == spellingLanguage ? .on : .off
+      return item
+    }
+    menu.addItem(item("Automatic", nil))
+    menu.addItem(.separator())
+    for language in SpellingEngine.languages { menu.addItem(item(SpellingEngine.name(of: language), language)) }
+    guard let root = window.contentView else { return }
+    let chosen = menu.items.first { $0.state == .on }
+    menu.popUp(positioning: chosen, at: root.convert(NSPoint(x: place.minX, y: place.minY), from: nil), in: root)
+  }
+
+  @objc private func languageChosen(_ sender: NSMenuItem) {
+    setSpellingLanguage(sender.representedObject as? String)
   }
 
   private func showCorrections() {
@@ -486,8 +540,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard let root = window.contentView else { return }
     var look = EditorTheme()
     look.fontFamily = Self.editorFont(palette.theme.fontFamily)
+    let text = textView.string as NSString
+    let word = NSMaxRange(correction.range) <= text.length ? text.substring(with: correction.range) : ""
     correctionPopup = CorrectionPopupController(
-      correction: correction, at: point, root: root, window: window, palette: palette,
+      correction: correction, word: word, at: point, root: root, window: window, palette: palette,
       textFont: look.font(size: 14, weight: .regular, italic: false, monospace: false),
       onApply: { [weak self] suggestion in
         guard let self else { return }
@@ -499,6 +555,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
         self?.ignoredRules.insert(correction.ruleID)
         self?.closeCorrectionPopup()
         self?.showCorrections()
+      },
+      onLearn: { [weak self] in
+        guard let self else { return }
+        self.closeCorrectionPopup()
+        // the word where the mark is now, after what was typed since
+        let now = self.textView.corrections.first { $0.id == correction.id }?.range ?? correction.range
+        let text = self.textView.string as NSString
+        guard NSMaxRange(now) <= text.length else { return }
+        SpellingEngine.shared.learn(text.substring(with: now))
       },
       onClose: { [weak self] in self?.closeCorrectionPopup() })
   }
@@ -540,6 +605,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     self.path = path
     name = (path as NSString).lastPathComponent
     savedContent = content
+    spellingLanguage = store.spellingLanguage(for: path)
+    statusBar.languageName = spellingLanguage.map(SpellingEngine.name(of:)) ?? "Auto"
     textView.load(content)   // no undo back past a file's opening
     if vimMode { showVimMode() }
     updateTitle()
@@ -592,6 +659,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let content = textView.string
     guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return }
     store.addRecentFile(path: url.path)
+    if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
     autosave?.invalidate()
     path = url.path
     name = url.lastPathComponent
@@ -611,6 +679,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     appearanceObservation = nil
     correctionsTimer?.invalidate()
     closeCorrectionPopup()
+    NSSpellChecker.shared.closeSpellDocument(withTag: spellTag)
     media.show(nil, blur: 0)
     onClose?(self)
   }

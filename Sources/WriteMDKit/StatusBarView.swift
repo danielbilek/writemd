@@ -1,5 +1,5 @@
-/* The line at the window's foot: whether the text is saved, its name, its length, and on the right what the
-   corrections found and vim's mode. Nothing in it can be clicked, as in the Electron app. */
+/* The line at the window's foot: whether the text is saved, its name, its length, and on the right the spelling
+   language, what the corrections found and vim's mode. The language is the one thing in it that takes a click. */
 import AppKit
 
 public enum VimBadge: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL" }
@@ -38,6 +38,8 @@ public final class StatusBarView: NSView {
   private let separator2 = NSTextField(labelWithString: "·")
   private let reading = NSTextField(labelWithString: "")
   private let corrections = NSTextField(labelWithString: "")
+  private let language = NSTextField(labelWithString: "")
+  private let separator3 = NSTextField(labelWithString: "·")
   private let agent = NSTextField(labelWithString: "agent")
   private let badge = BadgeView()
   private var palette: Palette?
@@ -51,6 +53,12 @@ public final class StatusBarView: NSView {
   }
   /// nil while corrections are off: nothing is shown.
   public var correctionsStatus: CorrectionsStatus? { didSet { showCorrections() } }
+  /// The spelling language's name, "Auto" when each paragraph's own is used. Shown while corrections are on.
+  public var languageName = "Auto" { didSet { language.stringValue = languageName; restyle() } }
+  /// A click on the language: given the place of its name in the window, to put the menu of languages there.
+  public var onLanguageClick: ((NSRect) -> Void)?
+  /// The name, for the tests.
+  var shownLanguage: String? { language.isHidden ? nil : language.stringValue }
   /// While an agent is connected to the app: a word says so.
   public var agentConnected = false { didSet { agent.isHidden = !agentConnected; restyle() } }
   /// nil while vim is off: no badge.
@@ -74,7 +82,9 @@ public final class StatusBarView: NSView {
     wordCount = 0
     let left = NSStackView(views: [words, separator2, reading])
     agent.isHidden = true
-    let right = NSStackView(views: [agent, corrections, badge])
+    language.stringValue = languageName
+    language.toolTip = "Spelling language"
+    let right = NSStackView(views: [agent, language, separator3, corrections, badge])
     for stack in [left, right] {
       stack.orientation = .horizontal
       stack.spacing = 8
@@ -95,8 +105,22 @@ public final class StatusBarView: NSView {
   }
   public required init?(coder: NSCoder) { fatalError() }
 
-  /// Nothing here takes a click: it goes to what is under it.
-  public override func hitTest(_ point: NSPoint) -> NSView? { nil }
+  /// Only the language takes a click; anywhere else it goes to what is under the bar.
+  public override func hitTest(_ point: NSPoint) -> NSView? {
+    guard !language.isHidden, let superview else { return nil }
+    let local = convert(point, from: superview)
+    return languageFrame.insetBy(dx: -4, dy: -6).contains(local) ? self : nil
+  }
+
+  private var languageFrame: NSRect { language.convert(language.bounds, to: self) }
+
+  public override func mouseDown(with event: NSEvent) {
+    onLanguageClick?(convert(languageFrame, to: nil))
+  }
+
+  public override func resetCursorRects() {
+    if !language.isHidden { addCursorRect(languageFrame.insetBy(dx: -4, dy: -6), cursor: .pointingHand) }
+  }
 
   private func font(_ weight: NSFont.Weight) -> NSFont { .monospacedSystemFont(ofSize: 11, weight: weight) }
 
@@ -117,6 +141,8 @@ public final class StatusBarView: NSView {
     set(words, p.footerTextSecondary)
     set(agent, p.onFooter(p.accent))
     set(reading, p.footerTextSecondary)
+    set(language, p.footerTextSecondary)
+    set(separator3, p.footerTextMuted, alpha: 0.5)
     switch correctionsStatus {
     case .checking: set(corrections, p.onFooter(p.accent))
     case .issues: set(corrections, p.onFooter(p.warning))
@@ -143,6 +169,9 @@ public final class StatusBarView: NSView {
 
   private func showCorrections() {
     corrections.isHidden = correctionsStatus == nil
+    language.isHidden = correctionsStatus == nil
+    separator3.isHidden = correctionsStatus == nil
+    window?.invalidateCursorRects(for: self)
     switch correctionsStatus {
     case .checking: corrections.stringValue = "checking..."
     case .issues(let n): corrections.stringValue = n == 1 ? "1 issue" : "\(n) issues"
