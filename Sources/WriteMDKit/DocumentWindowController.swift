@@ -663,13 +663,16 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     writeToPath()
   }
 
-  private func writeToPath() {
+  /// Returns false when the file could not be written; the text then stays as it is, with its changes.
+  @discardableResult
+  private func writeToPath() -> Bool {
     autosave?.invalidate()
-    guard let path else { return }
+    guard let path else { return false }
     let content = textView.string
-    guard (try? content.write(toFile: path, atomically: false, encoding: .utf8)) != nil else { return }
+    guard (try? content.write(toFile: path, atomically: false, encoding: .utf8)) != nil else { return false }
     savedContent = NSString(string: content)
     updateTitle()
+    return true
   }
 
   /// ⇧⌘S. Returns false when nothing was saved: the panel was cancelled, or the file could not be written.
@@ -706,6 +709,44 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       // once the sheet has gone, so that the save panel does not open over it
       DispatchQueue.main.async { answer(answered) }
     }
+  }
+
+  /// Whether the question is on the window now.
+  public private(set) var isAsking = false
+
+  /// Before the window closes or the app quits, what needs no question: a text with a file is written now, when it has
+  /// changes, as its autosave would have. False when the text would be lost without asking: an untitled text, or one
+  /// whose file could not be written.
+  func saveWithoutAsking() -> Bool {
+    guard isDirty else { return true }
+    guard path != nil else { return false }
+    return writeToPath()
+  }
+
+  /// Asks about what `saveWithoutAsking` could not keep, then saves it or lets it go. `done` is told whether the window
+  /// may close: false when the person cancelled, the question or the save panel.
+  func askBeforeLosingText(_ done: @escaping (Bool) -> Void) {
+    isAsking = true
+    askToSave(self, path != nil) { [weak self] answer in
+      guard let self else { return }
+      self.isAsking = false
+      switch answer {
+      case .save: done(self.saveAs())
+      case .dontSave: done(true)
+      case .cancel: done(false)
+      }
+    }
+  }
+
+  /// The close button and ⌘W: a file's changes are written first; an untitled text is asked about, and the window
+  /// closes once the answer lets it.
+  public func windowShouldClose(_ sender: NSWindow) -> Bool {
+    guard !isAsking else { return false }
+    if saveWithoutAsking() { return true }
+    askBeforeLosingText { [weak self] canClose in
+      if canClose { self?.window.close() }
+    }
+    return false
   }
 
   public func showWindow() {
