@@ -3,6 +3,29 @@
 What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
 release page, and refuses to build a version that has no section here.
 
+## 2.2.0
+
+### New
+
+- **Spelling in your languages.** Spelling is checked by macOS, in the languages your Mac has for spelling. Each paragraph is checked in its own language, so Czech and English can sit in one document. To use one language for a document, click the language next to the issue count in the status bar. Write.md remembers it for that file.
+- **Learn a word.** Click a marked word, then Learn, to add it to your Mac's dictionary. Other Mac apps use it too.
+
+### Better
+
+- Write.md uses much less memory. Opening a file used to reach about 190 MB for a moment, and switching to a blurred background picture about 290 MB. Both now stay under 90 MB. Closing Settings gives back its memory.
+- Typing in very large files is quick again. A letter typed in a 5 MB file took about half a second, and now takes under 30 ms.
+- The spelling popup is sharp, and each action is on its own line, written out in full. "Ignore rule" is now "Hide spelling marks in this window".
+
+### Changed
+
+- English suggestions come from macOS, so some differ from 2.1.
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
+New here? The download is `Write.md-2.2.0-arm64.dmg`, for macOS 14 or later on Apple silicon.
+
 ## 2.1.1
 
 ### Better
