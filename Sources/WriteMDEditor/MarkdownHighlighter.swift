@@ -68,6 +68,17 @@ nonisolated public struct MarkdownLine: Equatable, Sendable {
   /// The line starts a list item: the text before it is not the same paragraph.
   public var startsItem = false
   var quoteDepth = 0
+  /// What the scan knew after this line: where the scan can go on from, and what tells that the lines after a change
+  /// are again the ones they were.
+  var stateAfter = MarkdownScanState()
+}
+
+/// What the scan of the lines carries from one line to the next.
+nonisolated struct MarkdownScanState: Equatable, Sendable {
+  struct Fence: Equatable, Sendable { var char: unichar; var count: Int; var quoteDepth: Int }
+  var fence: Fence?
+  var inList = false, inTable = false, inHTML = false
+  var tableLines = 0
 }
 
 nonisolated public enum MarkdownHighlighter {
@@ -75,17 +86,90 @@ nonisolated public enum MarkdownHighlighter {
 
   public static func scan(_ text: NSString) -> [MarkdownLine] {
     var lines: [MarkdownLine] = []
+    _ = scanLines(text, from: 0, state: MarkdownScanState(), before: nil, into: &lines, stop: nil)
+    appendEndLine(text, to: &lines)
+    return lines
+  }
+
+  /// The empty line after the last line break, where the caret can be.
+  private static func appendEndLine(_ text: NSString, to lines: inout [MarkdownLine]) {
     let length = text.length
-    var fence: (char: unichar, count: Int, quoteDepth: Int)?
-    var inList = false, inTable = false, inHTML = false, tableLines = 0
-    var location = 0
+    if length == 0 || endsWithLineBreak(text) {
+      lines.append(MarkdownLine(range: NSRange(location: length, length: 0), kind: .blank, contentStart: length, contentEnd: length))
+    }
+  }
+
+  /// `lines`, the lines of the text before a change, made the lines of `text` as it is after it. `edited` is what the
+  /// change put in, in `text`, and `delta` how much longer it made the text. Only the lines from the blank line before
+  /// the change, to where the lines are again what they were, are scanned; the ones after are moved by `delta`. A
+  /// typed letter in a long text is a few lines scanned, not the whole text. Returns the lines that were scanned.
+  @discardableResult
+  public static func rescan(_ text: NSString, lines: inout [MarkdownLine], edited: NSRange, delta: Int) -> Range<Int> {
+    guard !lines.isEmpty else { lines = scan(text); return 0..<lines.count }
+    let (start, segment, resume) = segment(text, old: lines, edited: edited, delta: delta)
+    lines.replaceSubrange(start..<resume, with: segment)
+    let moved = start + segment.count
+    if delta != 0 {
+      for index in moved..<lines.count {
+        lines[index].range.location += delta
+        lines[index].contentStart += delta
+        lines[index].contentEnd += delta
+        for mark in lines[index].marks.indices { lines[index].marks[mark].location += delta }
+      }
+    }
+    return start..<moved
+  }
+
+  /// The lines scanned anew for a change, the index of the old line they start at, and the index of the first old line
+  /// that is the same again after them. `old` is a parameter of its own, let go when this returns, so that `rescan`
+  /// changes its lines in place and does not copy them.
+  private static func segment(_ text: NSString, old: [MarkdownLine], edited: NSRange, delta: Int)
+    -> (start: Int, lines: [MarkdownLine], resume: Int) {
+    // the old line the change starts in; the positions before the change are the same in the old text and the new
+    var low = 0, high = old.count - 1
+    while low < high { let mid = (low + high + 1) / 2; if old[mid].range.location <= edited.location { low = mid } else { high = mid - 1 } }
+    // back to after the blank line before it: a `===` under a paragraph changes the paragraph's lines above it, and a
+    // line looks at the line under it for a table
+    var blank = low - 1
+    while blank >= 0, old[blank].kind != .blank { blank -= 1 }
+    let start = blank + 1
+    let before = blank >= 0 ? old[blank] : nil
+    let from = start < old.count ? old[start].range.location : 0
+    let editEnd = NSMaxRange(edited)
+    var segment: [MarkdownLine] = []
+    var next = start
+    let stopped = scanLines(text, from: from, state: before?.stateAfter ?? MarkdownScanState(), before: before, into: &segment) { location, state, last in
+      guard location >= editEnd else { return false }
+      let oldLocation = location - delta
+      while next < old.count, old[next].range.location < oldLocation { next += 1 }
+      guard next >= 1, next < old.count, old[next].range.location == oldLocation, let last else { return false }
+      let previous = old[next - 1]
+      // the scan comes to this line as it came to it before: what it carries, and the line before it, alike; not after
+      // a paragraph, which a `===` further on could still make a heading
+      return state == previous.stateAfter && last.kind == previous.kind && last.kind != .paragraph && last.quoteDepth == previous.quoteDepth
+    }
+    if stopped { return (start, segment, next) }
+    appendEndLine(text, to: &segment)
+    return (start, segment, old.count)
+  }
+
+  /// Scans the lines from `start` on, with `state` as the scan had it there and `before` the line before, into
+  /// `lines`. Stops before a line where `stop` says so, and then returns true.
+  private static func scanLines(_ text: NSString, from start: Int, state initial: MarkdownScanState, before: MarkdownLine?,
+                                into lines: inout [MarkdownLine],
+                                stop: ((_ location: Int, _ state: MarkdownScanState, _ last: MarkdownLine?) -> Bool)?) -> Bool {
+    let length = text.length
+    var state = initial
+    var location = start
     while location < length {
+      if let stop, stop(location, state, lines.last ?? before) { return true }
       let whole = text.lineRange(for: NSRange(location: location, length: 0))
       var end = NSMaxRange(whole)
       while end > whole.location, isLineBreak(text.character(at: end - 1)) { end -= 1 }
       var line = MarkdownLine(range: whole, kind: .paragraph, contentStart: whole.location, contentEnd: end)
-      let previous = lines.last
+      let previous = lines.last ?? before
       defer {
+        line.stateAfter = state
         lines.append(line)
         location = NSMaxRange(whole)
       }
@@ -93,7 +177,7 @@ nonisolated public enum MarkdownHighlighter {
       var p = whole.location
       func char(_ i: Int) -> unichar { i < end ? text.character(at: i) : 0 }
 
-      if let open = fence {
+      if let open = state.fence {
         // the quote marks the block was opened under
         var depth = 0
         while depth < open.quoteDepth {
@@ -115,7 +199,7 @@ nonisolated public enum MarkdownHighlighter {
         if run >= open.count, rest >= end, q - p <= 3 {
           line.kind = .fenceClose
           line.marks.append(NSRange(location: q, length: run))
-          fence = nil
+          state.fence = nil
         } else {
           line.kind = .fencedCode
         }
@@ -130,7 +214,7 @@ nonisolated public enum MarkdownHighlighter {
         while char(q) == 0x20 || char(q) == 0x09 { indent += char(q) == 0x09 ? 4 : 1; q += 1 }
         if firstIndent < 0 { firstIndent = indent }
         let c = char(q)
-        if c == 0x3E, indent <= 3 || sawPrefix || inList {
+        if c == 0x3E, indent <= 3 || sawPrefix || state.inList {
           line.marks.append(NSRange(location: q, length: 1))
           p = q + 1
           if char(p) == 0x20 { p += 1 }
@@ -138,7 +222,7 @@ nonisolated public enum MarkdownHighlighter {
           sawPrefix = true
           continue
         }
-        if indent <= 3 || inList || sawPrefix, let marker = listMarker(text, at: q, end: end),
+        if indent <= 3 || state.inList || sawPrefix, let marker = listMarker(text, at: q, end: end),
            !isThematicBreak(text, from: q, to: end),
            !(previous?.kind == .paragraph && previous?.quoteDepth == line.quoteDepth && !sawPrefix
              && setextLevel(text, from: q, to: end) != nil) {
@@ -153,7 +237,7 @@ nonisolated public enum MarkdownHighlighter {
             p = min(end, t + 4)
           }
           line.startsItem = true
-          inList = true
+          state.inList = true
           sawPrefix = true
           continue
         }
@@ -165,41 +249,41 @@ nonisolated public enum MarkdownHighlighter {
 
       if p >= end {
         line.kind = .blank
-        inTable = false
-        inHTML = false
+        state.inTable = false
+        state.inHTML = false
         continue
       }
-      if !sawPrefix, firstIndent == 0, previous?.kind == .blank || previous == nil { inList = false }
+      if !sawPrefix, firstIndent == 0, previous?.kind == .blank || previous == nil { state.inList = false }
 
-      if inHTML { line.kind = .html; continue }
-      if inTable {
-        if tableLines == 1, isDelimiterRow(text, from: p, to: end) {
+      if state.inHTML { line.kind = .html; continue }
+      if state.inTable {
+        if state.tableLines == 1, isDelimiterRow(text, from: p, to: end) {
           line.kind = .tableDelimiter
           line.marks.append(NSRange(location: p, length: end - p))
-          tableLines += 1
+          state.tableLines += 1
           continue
         }
-        if startsBlock(text, at: p, end: end) { inTable = false } else {
+        if startsBlock(text, at: p, end: end) { state.inTable = false } else {
           line.kind = .tableRow
           line.marks.append(contentsOf: pipes(text, from: p, to: end))
-          tableLines += 1
+          state.tableLines += 1
           continue
         }
       }
 
       // a fenced code block
-      if c == 0x60 || c == 0x7E, indent <= 3 || sawPrefix || inList {
+      if c == 0x60 || c == 0x7E, indent <= 3 || sawPrefix || state.inList {
         var run = 0
         while char(p + run) == c { run += 1 }
         if run >= 3, c == 0x7E || !contains(text, 0x60, from: p + run, to: end) {
           line.kind = .fenceOpen
           line.marks.append(NSRange(location: p, length: run))
-          fence = (c, run, line.quoteDepth)
+          state.fence = MarkdownScanState.Fence(char: c, count: run, quoteDepth: line.quoteDepth)
           continue
         }
       }
       // code by indentation, which a paragraph's own continuation line is not
-      if !sawPrefix, firstIndent >= 4, !inList, previous == nil || previous?.kind == .blank || previous?.kind == .indentedCode {
+      if !sawPrefix, firstIndent >= 4, !state.inList, previous == nil || previous?.kind == .blank || previous?.kind == .indentedCode {
         line.kind = .indentedCode
         line.contentStart = whole.location
         continue
@@ -240,13 +324,13 @@ nonisolated public enum MarkdownHighlighter {
          isTableDelimiter(text, lineAfter: whole) {
         line.kind = .tableRow
         line.marks.append(contentsOf: pipes(text, from: p, to: end))
-        inTable = true
-        tableLines = 1
+        state.inTable = true
+        state.tableLines = 1
         continue
       }
       if c == 0x3C, previous?.kind != .paragraph, startsHTMLBlock(text, at: p, end: end) {
         line.kind = .html
-        inHTML = true
+        state.inHTML = true
         continue
       }
       if c == 0x5B, previous?.kind != .paragraph, let reference = linkReference(text, at: p, end: end) {
@@ -257,11 +341,7 @@ nonisolated public enum MarkdownHighlighter {
       }
       line.kind = .paragraph
     }
-    // the empty line after the last line break, where the caret can be
-    if length == 0 || endsWithLineBreak(text) {
-      lines.append(MarkdownLine(range: NSRange(location: length, length: 0), kind: .blank, contentStart: length, contentEnd: length))
-    }
-    return lines
+    return false
   }
 
   private static func endsWithLineBreak(_ text: NSString) -> Bool {

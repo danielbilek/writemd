@@ -626,10 +626,6 @@ open class MarkdownTextView: VimTextView {
     return max(0, lo)
   }
 
-  private static func sameShape(_ a: MarkdownLine, _ b: MarkdownLine) -> Bool {
-    a.kind == b.kind && a.setextLevel == b.setextLevel && a.startsItem == b.startsItem && a.quoteDepth == b.quoteDepth
-  }
-
   /// The characters whose style is out of date, in the text as it is now.
   private var staleStyles: NSRange?
 
@@ -653,16 +649,13 @@ open class MarkdownTextView: VimTextView {
       }
       staleStyles = stale
     }
-    let old = lines
-    lines = MarkdownHighlighter.scan(textStorage.string as NSString)
+    // only the lines around the change are scanned again; after them the lines are what they were, moved
+    let scanned = MarkdownHighlighter.rescan(textStorage.string as NSString, lines: &lines, edited: editedRange, delta: delta)
     guard !lines.isEmpty else { return }
     var first = lineIndex(at: editedRange.location, in: lines)
     var last = lineIndex(at: max(editedRange.location, NSMaxRange(editedRange) - 1), in: lines)
-    // the lines after the change that are still what they were
-    var same = 0
-    while same < old.count, same < lines.count - 1 - last,
-          Self.sameShape(old[old.count - 1 - same], lines[lines.count - 1 - same]) { same += 1 }
-    last = max(last, lines.count - 1 - same)
+    // the lines the change made something else, a code block opened or closed further on, say
+    last = max(last, scanned.upperBound - 1)
     // out to the blank lines around them, and further where the change turned later lines into something else
     while first > 0, lines[first - 1].kind != .blank { first -= 1 }
     while last < lines.count - 1, lines[last + 1].kind != .blank { last += 1 }
