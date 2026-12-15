@@ -152,6 +152,18 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
   }
 
+  /// Opens a file in the window given, its own file's changes written first. When that would lose its text (an untitled
+  /// text, or a file that could not be written), the file opens in a new window instead. Returns the window it opened
+  /// in; nil, with nothing changed, when the file could not be read.
+  @discardableResult
+  func open(path: String, over controller: DocumentWindowController, visibly: Bool = true) -> DocumentWindowController? {
+    if controller.saveWithoutAsking() { return controller.open(path: path) ? controller : nil }
+    let made = newWindow(visibly: false)
+    guard made.open(path: path) else { made.window.close(); return nil }
+    if visibly { made.showWindow() }
+    return made
+  }
+
   /// The window the menu acts on: the one that has the keys, and none when none has.
   var keyController: DocumentWindowController? {
     controllers.first { $0.window.isKeyWindow }
@@ -163,8 +175,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 
   private func flushPending(into controller: DocumentWindowController? = nil) {
     guard launched, !pendingPaths.isEmpty else { return }
-    let target = controller ?? targetForFiles()
-    for path in pendingPaths { target.open(path: path) }
+    var target = controller ?? targetForFiles()
+    for path in pendingPaths { target = open(path: path, over: target, visibly: false) ?? target }
     pendingPaths = []
     target.showWindow()
   }
@@ -186,7 +198,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   // MARK: the menu's actions
 
   @objc func newWindowAction(_ sender: Any?) { newWindow() }
-  @objc func openAction(_ sender: Any?) { keyController?.open() }
+  @objc func openAction(_ sender: Any?) {
+    guard let controller = keyController, let path = DocumentWindowController.chooseFileToOpen() else { return }
+    open(path: path, over: controller)
+  }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
   @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
@@ -225,8 +240,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     try? store.mutate(.switchProfile(id))
   }
   @objc func openRecentAction(_ sender: NSMenuItem) {
-    guard let path = sender.representedObject as? String else { return }
-    keyController?.open(path: path)
+    guard let path = sender.representedObject as? String, let controller = keyController else { return }
+    open(path: path, over: controller)
   }
   @objc func clearRecentAction(_ sender: Any?) { store.clearRecentFiles() }
   @objc func checkForUpdatesAction(_ sender: Any?) { updater.check(.manual) }

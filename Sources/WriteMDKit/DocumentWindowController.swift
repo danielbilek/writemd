@@ -655,6 +655,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   private func show(path: String, content: String) {
+    if self.path != nil, isDirty { writeToPath() }
     autosave?.invalidate()
     self.path = path
     name = (path as NSString).lastPathComponent
@@ -669,18 +670,19 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updatePreview()
   }
 
-  /// ⌘O. The text in the window is replaced without a question, as in the Electron app.
-  public func open() {
+  /// ⌘O: the file chosen, nil when the panel was cancelled. The app opens it (WriteMDApp.open(path:over:)).
+  static func chooseFileToOpen() -> String? {
     let panel = NSOpenPanel()
     panel.canChooseFiles = true
     panel.canChooseDirectories = false
     panel.allowsMultipleSelection = false
     panel.allowedContentTypes = ["md", "markdown", "txt", "mdx"].compactMap { UTType(filenameExtension: $0) }
-    guard panel.runModal() == .OK, let url = panel.url else { return }
-    open(path: url.path)
+    guard panel.runModal() == .OK, let url = panel.url else { return nil }
+    return url.path
   }
 
-  /// Returns false, and changes nothing, when the file cannot be read.
+  /// The file in this window, in place of its text; a file's changes are written first. Returns false, and changes
+  /// nothing, when the file cannot be read.
   @discardableResult
   public func open(path: String) -> Bool {
     guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }

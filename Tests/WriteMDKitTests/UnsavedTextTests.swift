@@ -289,6 +289,45 @@ import Testing
     #expect(keptCopies(of: "typed, then taken back").isEmpty)
   }
 
+  // MARK: opening a file
+
+  @Test func aFileOpenedOverAnUntitledTextOpensInAWindowOfItsOwn() async throws {
+    let person = Person()
+    let window = window(for: person)
+    await type("my own words", in: window)
+    let path = file("other.md", "someone else's\n")
+    let opened = try #require(app.open(path: path, over: window, visibly: false))
+    #expect(opened !== window)
+    #expect(opened.path == path)
+    #expect(window.textView.string == "my own words")
+    #expect(window.path == nil)
+    #expect(app.controllers.count == 2)
+    #expect(person.questions.isEmpty)
+  }
+
+  @Test func aFileOpenedOverAnotherFileWritesItsLastChangesFirst() async throws {
+    let person = Person()
+    let window = window(for: person)
+    let first = file("first.md", "first\n")
+    window.open(path: first)
+    await type("typed just before", in: window)
+    let second = file("second.md", "second\n")
+    #expect(app.open(path: second, over: window, visibly: false) === window)   // the same window, as before
+    #expect(window.textView.string == "second\n")
+    #expect(try String(contentsOfFile: first, encoding: .utf8) == "first\ntyped just before")
+    await settle(1.3)
+    #expect(try String(contentsOfFile: second, encoding: .utf8) == "second\n")
+  }
+
+  @Test func aFileOpenedOverAnEmptyWindowOpensInIt() {
+    let person = Person()
+    let window = window(for: person)
+    let path = file("into.md", "text\n")
+    #expect(app.open(path: path, over: window, visibly: false) === window)
+    #expect(app.open(path: folder.appendingPathComponent("missing.md").path, over: window, visibly: false) == nil)
+    #expect(app.controllers.count == 1)
+  }
+
   // MARK: ⌘W
 
   @Test func fileCloseIsCommandWAndClosesTheWindow() async throws {
