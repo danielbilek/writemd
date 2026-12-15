@@ -145,7 +145,7 @@ public final class StatusBarView: NSView {
     corrections.isHidden = correctionsStatus == nil
     switch correctionsStatus {
     case .checking: corrections.stringValue = "checking..."
-    case .issues(let n): corrections.stringValue = "\(n) issues"
+    case .issues(let n): corrections.stringValue = n == 1 ? "1 issue" : "\(n) issues"
     case .clean: corrections.stringValue = "clean"
     case nil: corrections.stringValue = ""
     }

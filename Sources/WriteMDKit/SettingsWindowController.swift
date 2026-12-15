@@ -19,8 +19,19 @@ private final class SettingsWindow: NSWindow {
 private final class SettingsTabs: NSTabViewController {
   override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
     super.tabView(tabView, didSelect: tabViewItem)
-    guard let window = view.window, let item = tabViewItem, let size = item.viewController?.preferredContentSize else { return }
+    guard let window = view.window, let item = tabViewItem else { return }
     window.title = item.label
+    resize(to: item.viewController?.preferredContentSize)
+  }
+
+  /// The tab that is showing changed its own height: the window follows.
+  func fit(_ controller: NSViewController) {
+    guard tabViewItems.indices.contains(selectedTabViewItemIndex), tabViewItems[selectedTabViewItemIndex].viewController === controller else { return }
+    resize(to: controller.preferredContentSize)
+  }
+
+  private func resize(to size: NSSize?) {
+    guard let window = view.window, let size, size.height > 0 else { return }
     let wanted = window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size
     var frame = window.frame
     frame.origin.y += frame.height - wanted.height
@@ -47,13 +58,17 @@ final class SettingsWindowController {
     window.toolbarStyle = .preference
 
     tabs.tabStyle = .toolbar
-    add("General", "gearshape", height: 500, GeneralSettingsTab(model: model))
+    addFitted("General", "gearshape", GeneralSettingsTab(model: model))
     add("Appearance", "macwindow", height: 560, AppearanceSettingsTab(model: model))
     add("Colours", "paintpalette", height: 640, ColoursSettingsTab(model: model))
     add("Typography", "textformat", height: 480, TypographySettingsTab(model: model))
     window.contentViewController = tabs
     window.title = "General"
-    window.setContentSize(NSSize(width: Self.width, height: 500))
+    // the first tab's own height, once it has been laid out; a guess at it until then
+    let first = tabs.tabViewItems[0].viewController
+    first?.view.layoutSubtreeIfNeeded()
+    let fitting = first?.view.fittingSize ?? .zero
+    window.setContentSize(NSSize(width: Self.width, height: fitting.height > 50 ? fitting.height : 320))
     window.center()
 
     model.pickMedia = { [weak window] done in
@@ -79,6 +94,21 @@ final class SettingsWindowController {
       DispatchQueue.main.async { self?.refresh() }
     }
   }
+
+  /// A tab as tall as what is in it, and no taller: it grows and shrinks with it, and the window with the tab that is
+  /// showing. For a tab short enough never to need scrolling.
+  private func addFitted<Content: View>(_ title: String, _ symbol: String, _ content: Content) {
+    let host = NSHostingController(rootView: content.frame(width: Self.width).fixedSize(horizontal: false, vertical: true))
+    host.sizingOptions = [.preferredContentSize]
+    let item = NSTabViewItem(viewController: host)
+    item.label = title
+    item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+    tabs.addTabViewItem(item)
+    fittedSizes.append(host.observe(\.preferredContentSize) { [weak self] host, _ in
+      DispatchQueue.main.async { MainActor.assumeIsolated { self?.tabs.fit(host) } }
+    })
+  }
+  private var fittedSizes: [NSKeyValueObservation] = []
 
   private func add<Content: View>(_ title: String, _ symbol: String, height: CGFloat, _ content: Content) {
     let size = NSSize(width: Self.width, height: height)

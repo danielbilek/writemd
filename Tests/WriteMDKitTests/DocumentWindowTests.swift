@@ -173,7 +173,7 @@ import VimMode
     // the window made much larger: the picture is decoded again, larger
     view.setFrameSize(NSSize(width: 1800, height: 1400))
     await settle(0.6)
-    #expect(view.decodedSide > 4000)
+    #expect(view.decodedSide > Int(2000 * scale))   // 4620 on a screen of two pixels a point, 2310 on one of one
     view.show(nil)
   }
 
