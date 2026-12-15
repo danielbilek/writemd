@@ -173,4 +173,48 @@ import Testing
     #expect(window.textView.string == "start\n more")
   }
 
+  // MARK: quitting
+
+  @Test func quittingWritesFilesAtOnceWithoutAsking() async throws {
+    let person = Person()
+    let window = window(for: person)
+    let path = file("quit.md", "start\n")
+    window.open(path: path)
+    await type("typed just before quitting", in: window)
+    #expect(quit() == .terminateNow)
+    #expect(person.questions.isEmpty)
+    #expect(try String(contentsOfFile: path, encoding: .utf8) == "start\ntyped just before quitting")
+  }
+
+  @Test func quittingAsksAboutAnUntitledTextAndCancelStopsTheQuit() async {
+    let person = Person()
+    let first = window(for: person), second = window(for: person)
+    _ = window(for: person)   // empty: nothing to ask about
+    await type("first text", in: first)
+    await type("second text", in: second)
+    person.answers = [.cancel]
+    #expect(quit() == .terminateLater)
+    await settle()
+    #expect(person.questions == ["Untitled"])   // and the second is not asked about once the quit is cancelled
+    #expect(person.quitReplies == [false])
+    #expect(isOpen(first) && isOpen(second))
+    #expect(first.textView.string == "first text")
+    #expect(second.textView.string == "second text")
+  }
+
+  @Test func quittingAsksAboutEachUntitledTextInTurn() async throws {
+    let person = Person()
+    let first = window(for: person), second = window(for: person)
+    await type("dropped", in: first)
+    await type("kept", in: second)
+    let chosen = folder.appendingPathComponent("kept.md")
+    person.answers = [.dontSave, .save]
+    person.saveTo = chosen
+    #expect(quit() == .terminateLater)
+    await settle()
+    #expect(person.questions == ["Untitled", "Untitled"])
+    #expect(person.quitReplies == [true])
+    #expect(try String(contentsOf: chosen, encoding: .utf8) == "kept")
+    #expect(!isOpen(first) && !isOpen(second))   // each closed once it was answered
+  }
 }

@@ -218,6 +218,27 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func clearRecentAction(_ sender: Any?) { store.clearRecentFiles() }
   @objc func checkForUpdatesAction(_ sender: Any?) { updater.check(.manual) }
 
+  /// Quitting: each file's changes are written at once, without a question. Each untitled text, and each file that
+  /// could not be written, is asked about in turn, its window brought to the front, and the window closes once it is
+  /// answered, as in the system's own apps. Cancel stops the quit, with the windows not yet asked about left as they are.
+  public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    // a window asking already: that question is answered first
+    guard !controllers.contains(where: \.isAsking) else { return .terminateCancel }
+    var waiting = controllers.filter { !$0.saveWithoutAsking() }
+    guard !waiting.isEmpty else { return .terminateNow }
+    func askNext() {
+      guard !waiting.isEmpty else { replyToQuit(true); return }
+      let controller = waiting.removeFirst()
+      controller.askBeforeLosingText { [weak self] canClose in
+        guard canClose else { self?.replyToQuit(false); return }
+        controller.window.close()
+        askNext()
+      }
+    }
+    askNext()
+    return .terminateLater
+  }
+
   public func applicationWillTerminate(_ notification: Notification) {
     updater.installOnQuit()
     agentListener?.stop()
