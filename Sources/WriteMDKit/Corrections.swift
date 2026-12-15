@@ -255,7 +255,8 @@ final class CorrectionPopupController {
     container.layer?.shadowRadius = 24
     container.layer?.shadowOffset = CGSize(width: 0, height: -16)
     let point = root.convert(windowPoint, from: nil)
-    container.frame = Self.frame(size: size, click: point, in: root.bounds)
+    // on whole pixels: put between two, its text was drawn half in each, and blurred
+    container.frame = root.backingAlignedRect(Self.frame(size: size, click: point, in: root.bounds), options: .alignAllEdgesNearest)
     host.frame = container.bounds
     container.addSubview(host)
     root.addSubview(container)

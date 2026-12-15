@@ -142,4 +142,19 @@ import WriteMDEditor
     // the stand-in learned nothing for real, so the word is marked again: but it was checked afresh, not from what was kept
     #expect(controller.visibleCorrections.count == 1)
   }
+
+  /// Put where the click was, between two pixels, the popup is moved onto whole ones: its text would be blurred.
+  @Test func theCorrectionPopupSitsOnWholePixels() async throws {
+    let controller = DocumentWindowController(store: store)
+    defer { controller.window.close() }
+    controller.textView.insertText("A sentance here.", replacementRange: NSRange(location: 0, length: 0))
+    await settle(1.3)
+    let correction = try #require(controller.textView.corrections.first)
+    let before = Set(controller.window.contentView!.subviews.map(ObjectIdentifier.init))
+    controller.textView.onCorrectionClick?(correction, NSPoint(x: 300.37, y: 420.61))
+    let popup = try #require(controller.window.contentView!.subviews.first { !before.contains(ObjectIdentifier($0)) })
+    let frame = popup.frame
+    #expect(frame == controller.window.contentView!.backingAlignedRect(frame, options: .alignAllEdgesNearest))
+    #expect(frame.minX == frame.minX.rounded() && frame.minY == frame.minY.rounded())
+  }
 }
