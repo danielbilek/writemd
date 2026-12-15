@@ -726,8 +726,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return true
   }
 
-  /// The standard question, as a sheet on the window, which is brought to the front for it.
-  static func askWithSheet(_ controller: DocumentWindowController, couldNotWrite: Bool, answer: @escaping (SaveAnswer) -> Void) {
+  /// The standard question about the changes in `controller`'s text, with Save…, Don't Save and Cancel.
+  static func saveAlert(for controller: DocumentWindowController, couldNotWrite: Bool) -> NSAlert {
     let alert = NSAlert()
     alert.messageText = "Do you want to save the changes you made to \(controller.path == nil ? "Untitled" : controller.name)?"
     alert.informativeText = (couldNotWrite ? "They could not be written to the file. " : "") + "Your changes will be lost if you don't save them."
@@ -736,6 +736,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     dontSave.keyEquivalent = "d"
     dontSave.keyEquivalentModifierMask = [.command]
     alert.addButton(withTitle: "Cancel")   // a button called Cancel is pressed by Escape too
+    return alert
+  }
+
+  /// The question as a sheet on the window, which is brought to the front for it.
+  static func askWithSheet(_ controller: DocumentWindowController, couldNotWrite: Bool, answer: @escaping (SaveAnswer) -> Void) {
+    let alert = saveAlert(for: controller, couldNotWrite: couldNotWrite)
     // a quit from the Dock can come while the app is hidden or behind another
     if NSApp.isHidden { NSApp.unhide(nil) }
     NSApp.activate()
