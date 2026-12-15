@@ -1,0 +1,38 @@
+# Builds everything and runs the tests on every push to main and on every pull request, on the machine the release is
+# built on. A release is only started by hand, so without this nothing was compiled on GitHub between releases: code
+# that this Mac's newer Swift accepted and GitHub's older one did not was only found out when a release failed.
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Say which Swift this is
+        run: swift --version
+
+      # every target and every test compiled, which is what catches code this compiler cannot take
+      - name: Build everything, the tests with it
+        run: swift build --build-tests
+
+      # the same tests the release runs: those that need no window, which a build machine may not give
+      - name: Test what needs no window
+        run: swift test --no-parallel --skip-build --filter 'UpdaterTests|SettingsTests|MarkdownHighlighterTests'
+
+      # a version with no section in the changelog cannot be released: said now, not when the release is started
+      - name: Check that the changelog has this version
+        run: scripts/release-notes.sh "$(tr -d '[:space:]' < VERSION)" > /dev/null
