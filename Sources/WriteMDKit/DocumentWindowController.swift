@@ -303,6 +303,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
     CATransaction.commit()
   }
+  var vimBarForTests: VimBar { vimBar }
   var borderCornerRadiusForTests: CGFloat { borderView.layer?.cornerRadius ?? 0 }
   /// For the tests: the part of the panes that is shown whole, and the edge above it that fades.
   var topFadeFramesForTests: (body: CGRect, edge: CGRect) { (topFadeBody.frame, topFadeEdge.frame) }

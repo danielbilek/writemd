@@ -55,7 +55,9 @@ final class SettingsModel: ObservableObject {
   }
 
   /// The app's own program, which an agent starts with `--mcp`.
-  static var agentProgram: String { Bundle.main.executablePath ?? "/Applications/Write.md.app/Contents/MacOS/Write.md" }
+  static var agentProgram: String { agentProgramForPictures ?? Bundle.main.executablePath ?? "/Applications/Write.md.app/Contents/MacOS/Write.md" }
+  /// Set only by the test that takes the website's pictures, whose own program is not the app's.
+  nonisolated(unsafe) static var agentProgramForPictures: String?
 
   func setViewMode(_ mode: ViewMode) {
     try? store.mutate(.viewMode(mode))
