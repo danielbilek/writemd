@@ -1,8 +1,11 @@
-# The dev version: "build/Write.md Native.app", with settings of its own, beside the real Write.md.
+# The dev version: "build/Write.md Native.app", with settings of its own, beside the real Write.md. In a Prokop
+# worktree it is "build/Write.md Native <name>.app", with an identifier and settings of its own again, so the dev
+# versions of several worktrees run side by side (scripts/dev-name.sh).
 # Plain "make" lists the commands below; the text after each "##" is what the list shows.
 
-APP := build/Write.md Native.app
-ID  := app.writemd.desktop.native-dev
+NAME := $(shell ./scripts/dev-name.sh)
+APP  := build/Write.md Native$(if $(NAME), $(NAME)).app
+ID   := app.writemd.desktop.native-dev$(if $(NAME),.$(NAME))
 
 .DEFAULT_GOAL := help
 .PHONY: help dev build open quit test

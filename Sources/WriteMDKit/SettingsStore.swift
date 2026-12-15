@@ -23,16 +23,28 @@ public final class SettingsStore {
 
   /// The Electron app's file when this is the packaged app that replaces it. Run from a build folder it is a file of
   /// its own, copied from the Electron app's the first time, so that trying a build cannot spoil the real settings.
+  /// A worktree's dev app (`make dev` there) has an identifier of its own, the main dev one's with the worktree's name
+  /// after it, and so a folder of its own: its settings, and the socket agents come in by, are not another dev app's.
+  /// It starts from a copy of the main dev app's settings, or of the real ones when there are none.
   public static func standardFileURL() -> URL {
     let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
     let real = support.appendingPathComponent("write-md/config.json")
     if Bundle.main.bundleIdentifier == "app.writemd.desktop" { return real }
-    let dev = support.appendingPathComponent("write-md-native-dev/config.json")
-    if !FileManager.default.fileExists(atPath: dev.path), FileManager.default.fileExists(atPath: real.path) {
+    let mainDev = support.appendingPathComponent("write-md-native-dev/config.json")
+    let dev = support.appendingPathComponent(devFolder(bundleIdentifier: Bundle.main.bundleIdentifier)).appendingPathComponent("config.json")
+    let from = [mainDev, real].first { $0 != dev && FileManager.default.fileExists(atPath: $0.path) }
+    if !FileManager.default.fileExists(atPath: dev.path), let from {
       try? FileManager.default.createDirectory(at: dev.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try? FileManager.default.copyItem(at: real, to: dev)
+      try? FileManager.default.copyItem(at: from, to: dev)
     }
     return dev
+  }
+
+  /// "write-md-native-dev", or "write-md-native-dev-<name>" for a worktree's dev app.
+  static func devFolder(bundleIdentifier: String?) -> String {
+    let prefix = "app.writemd.desktop.native-dev."
+    guard let id = bundleIdentifier, id.hasPrefix(prefix), id.count > prefix.count else { return "write-md-native-dev" }
+    return "write-md-native-dev-" + id.dropFirst(prefix.count)
   }
 
   public init(fileURL: URL) {

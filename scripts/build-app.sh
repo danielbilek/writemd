@@ -6,10 +6,14 @@ set -eu
 cd "$(dirname "$0")/.."
 
 VERSION=$(tr -d '[:space:]' < VERSION)
+# in a Prokop worktree, a dev app of its own: see scripts/dev-name.sh
+NAME=$(./scripts/dev-name.sh)
+APP="build/Write.md Native${NAME:+ $NAME}.app"
+ID="app.writemd.desktop.native-dev${NAME:+.$NAME}"
+DISPLAY="Write.md Native${NAME:+ ($NAME)}"
 swift build -c release --product WriteMD
 BIN=$(swift build -c release --show-bin-path)
 
-APP="build/Write.md Native.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN/WriteMD" "$APP/Contents/MacOS/Write.md"
@@ -24,8 +28,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>Write.md</string>
-  <key>CFBundleDisplayName</key><string>Write.md Native</string>
-  <key>CFBundleIdentifier</key><string>app.writemd.desktop.native-dev</string>
+  <key>CFBundleDisplayName</key><string>${DISPLAY}</string>
+  <key>CFBundleIdentifier</key><string>${ID}</string>
   <key>CFBundleExecutable</key><string>Write.md</string>
   <key>CFBundleIconFile</key><string>icon</string>
   <key>CFBundlePackageType</key><string>APPL</string>

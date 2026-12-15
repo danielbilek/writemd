@@ -4,6 +4,14 @@ import Testing
 @testable import WriteMDKit
 
 @MainActor struct SettingsTests {
+  @Test func aWorktreesDevAppKeepsItsSettingsInAFolderOfItsOwn() {
+    #expect(SettingsStore.devFolder(bundleIdentifier: "app.writemd.desktop.native-dev") == "write-md-native-dev")
+    #expect(SettingsStore.devFolder(bundleIdentifier: "app.writemd.desktop.native-dev.find-replace") == "write-md-native-dev-find-replace")
+    #expect(SettingsStore.devFolder(bundleIdentifier: "app.writemd.desktop.native-dev.") == "write-md-native-dev")
+    #expect(SettingsStore.devFolder(bundleIdentifier: nil) == "write-md-native-dev")
+    #expect(SettingsStore.devFolder(bundleIdentifier: "com.apple.dt.xctest.tool") == "write-md-native-dev")
+  }
+
   @Test func nothingReadsAsTheDefaults() {
     let settings = Settings(json: nil)
     #expect(settings.appearanceProfiles.count == 1)

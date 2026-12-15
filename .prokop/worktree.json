@@ -1,0 +1,4 @@
+{
+  "ports": 1,
+  "env": { "WRITEMD_DEV_NAME": "{{slug}}" }
+}
