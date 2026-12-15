@@ -14,6 +14,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   // agents: let in only while the setting is on
   private var agentListener: AgentListener?
   private lazy var agentTools = AgentTools(app: self)
+  /// Tells AppKit whether to quit, after the questions a quit asked were answered. The tests hear it themselves.
+  var replyToQuit: @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
   /// How many agents are connected now.
   public private(set) var agentClients = 0 { didSet { controllers.forEach { $0.statusBar.agentConnected = agentClients > 0 } } }
 

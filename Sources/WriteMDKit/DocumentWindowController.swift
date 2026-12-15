@@ -85,6 +85,19 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   var onClose: ((DocumentWindowController) -> Void)?
 
+  /// What the person answers when asked whether to keep the changes in a text that would otherwise be lost.
+  public enum SaveAnswer { case save, dontSave, cancel }
+  /// Asks whether to save the changes, in a sheet on the window; `couldNotWrite` is true when the text's own file could
+  /// not be written. The tests answer it themselves.
+  var askToSave: @MainActor (DocumentWindowController, _ couldNotWrite: Bool, @escaping (SaveAnswer) -> Void) -> Void = DocumentWindowController.askWithSheet
+  /// Where Save As puts the text: what the save panel chose, nil when it was cancelled. The tests choose it themselves.
+  var chooseSaveLocation: @MainActor () -> URL? = {
+    let panel = NSSavePanel()
+    panel.nameFieldStringValue = "untitled.md"
+    panel.allowedContentTypes = [UTType(filenameExtension: "md")].compactMap { $0 }
+    return panel.runModal() == .OK ? panel.url : nil
+  }
+
   // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
   private var correctionsTimer: Timer?
   private var correctionsSequence = 0
@@ -659,14 +672,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateTitle()
   }
 
-  /// ⇧⌘S.
-  public func saveAs() {
-    let panel = NSSavePanel()
-    panel.nameFieldStringValue = "untitled.md"
-    panel.allowedContentTypes = [UTType(filenameExtension: "md")].compactMap { $0 }
-    guard panel.runModal() == .OK, let url = panel.url else { return }
+  /// ⇧⌘S. Returns false when nothing was saved: the panel was cancelled, or the file could not be written.
+  @discardableResult
+  public func saveAs() -> Bool {
+    guard let url = chooseSaveLocation() else { return false }
     let content = textView.string
-    guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return }
+    guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return false }
     store.addRecentFile(path: url.path)
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
     autosave?.invalidate()
@@ -674,6 +685,27 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     name = url.lastPathComponent
     savedContent = NSString(string: content)
     updateTitle()
+    return true
+  }
+
+  /// The standard question, as a sheet on the window, which is brought to the front for it.
+  static func askWithSheet(_ controller: DocumentWindowController, couldNotWrite: Bool, answer: @escaping (SaveAnswer) -> Void) {
+    let alert = NSAlert()
+    alert.messageText = "Do you want to save the changes you made to \(controller.path == nil ? "Untitled" : controller.name)?"
+    alert.informativeText = (couldNotWrite ? "They could not be written to the file. " : "") + "Your changes will be lost if you don't save them."
+    alert.addButton(withTitle: "Save…")
+    let dontSave = alert.addButton(withTitle: "Don't Save")
+    dontSave.keyEquivalent = "d"
+    dontSave.keyEquivalentModifierMask = [.command]
+    alert.addButton(withTitle: "Cancel")   // a button called Cancel is pressed by Escape too
+    let window = controller.window
+    if window.isMiniaturized { window.deminiaturize(nil) }
+    window.makeKeyAndOrderFront(nil)
+    alert.beginSheetModal(for: window) { response in
+      let answered: SaveAnswer = response == .alertFirstButtonReturn ? .save : response == .alertSecondButtonReturn ? .dontSave : .cancel
+      // once the sheet has gone, so that the save panel does not open over it
+      DispatchQueue.main.async { answer(answered) }
+    }
   }
 
   public func showWindow() {
