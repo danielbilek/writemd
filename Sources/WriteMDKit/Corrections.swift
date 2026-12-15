@@ -6,56 +6,118 @@ import JavaScriptCore
 import SwiftUI
 import WriteMDEditor
 
+/// Memory: the engine with its dictionary is about 19 MB, and a check of a whole long text leaves much more behind for a
+/// while. So each line's answer is kept, and only lines not seen before go to the engine (a word never runs past the end
+/// of a line, so the answers are the same as for the whole text at once). The engine is let go after five minutes
+/// without a line to check, and loaded again, in about a tenth of a second, when one comes.
 nonisolated final class SpellingEngine: @unchecked Sendable {
   static let shared = SpellingEngine()
   private let queue = DispatchQueue(label: "app.writemd.spelling", qos: .userInitiated)
   private var context: JSContext?
-  private var loaded = false
+  /// The files were not there or did not load: not tried again.
+  private var failed = false
+  /// How long the engine is kept with nothing to check. A setting for tests.
+  var idleSeconds: TimeInterval = 300
+  private var unload: DispatchWorkItem?
 
-  private func load() {
-    guard !loaded else { return }
-    loaded = true
+  /// A word that is not one, in its line: from and to in UTF-16 units from the line's start.
+  private struct Mark { var from: Int; var to: Int; var word: String; var suggestions: [String] }
+  /// Each line's marks, by the line's text. Emptied when it grows past `keptLines`.
+  private var lines: [String: [Mark]] = [:]
+  private static let keptLines = 5000
+
+  private func load() -> JSContext? {
+    if let context { return context }
+    guard !failed else { return nil }
     guard let script = AppResources.text("spell.js"), let aff = AppResources.text("en.aff"), let dic = AppResources.text("en.dic"),
-          let context = JSContext() else { return }
+          let context = JSContext() else { failed = true; return nil }
     context.evaluateScript(script)
     context.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("init", withArguments: [aff, dic])
     // building the dictionary leaves several times its size in strings no longer needed
     JSGarbageCollect(context.jsGlobalContextRef)
     self.context = context
+    return context
   }
+
+  /// True while the engine is in memory. For tests.
+  var isLoaded: Bool { queue.sync { context != nil } }
 
   /// Every run of letters that is not a word, in the order of the text. Called back on the main thread.
   func check(_ text: String, completion: @escaping @MainActor @Sendable ([EditorCorrection]) -> Void) {
     queue.async {
-      self.load()
-      var found: [EditorCorrection] = []
-      if let json = self.context?.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("check", withArguments: [text])?.toString(),
-         let items = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] {
-        for item in items {
-          guard let from = item["from"] as? Int, let to = item["to"] as? Int, let word = item["word"] as? String else { continue }
-          found.append(EditorCorrection(
-            id: "spell:\(from)", range: NSRange(location: from, length: to - from), message: "\"\(word)\" may be misspelled",
-            suggestions: item["suggestions"] as? [String] ?? [], kind: .spelling, ruleID: "spelling"))
-        }
-      }
-      let result = found
+      let result = self.run(text)
       DispatchQueue.main.async { completion(result) }
     }
   }
 
   /// For tests: the check, waited for.
   func checkNow(_ text: String) -> [EditorCorrection] {
-    queue.sync {
-      load()
-      guard let json = context?.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("check", withArguments: [text])?.toString(),
-            let items = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else { return [] }
-      return items.compactMap { item in
-        guard let from = item["from"] as? Int, let to = item["to"] as? Int, let word = item["word"] as? String else { return nil }
-        return EditorCorrection(id: "spell:\(from)", range: NSRange(location: from, length: to - from),
-                                message: "\"\(word)\" may be misspelled", suggestions: item["suggestions"] as? [String] ?? [],
-                                kind: .spelling, ruleID: "spelling")
+    queue.sync { run(text) }
+  }
+
+  /// On `queue`.
+  private func run(_ text: String) -> [EditorCorrection] {
+    let all = text as NSString
+    var pieces: [(start: Int, text: String)] = []
+    var start = 0
+    while start < all.length {
+      let found = all.range(of: "\n", options: .literal, range: NSRange(location: start, length: all.length - start))
+      let end = found.location == NSNotFound ? all.length : found.location
+      if end > start { pieces.append((start, all.substring(with: NSRange(location: start, length: end - start)))) }
+      start = end + 1
+    }
+    var missing: [String] = [], asked = Set<String>()
+    for piece in pieces where lines[piece.text] == nil && asked.insert(piece.text).inserted { missing.append(piece.text) }
+    if !missing.isEmpty {
+      if lines.count + missing.count > Self.keptLines { lines.removeAll() }
+      guard ask(missing) else { return [] }
+    }
+    var found: [EditorCorrection] = []
+    for piece in pieces {
+      for mark in lines[piece.text] ?? [] {
+        let from = piece.start + mark.from
+        found.append(EditorCorrection(
+          id: "spell:\(from)", range: NSRange(location: from, length: mark.to - mark.from), message: "\"\(mark.word)\" may be misspelled",
+          suggestions: mark.suggestions, kind: .spelling, ruleID: "spelling"))
       }
     }
+    return found
+  }
+
+  /// Checks `missing`, lines not seen before, in one call to the engine, and keeps each one's marks. False when the
+  /// engine could not answer: nothing is kept then.
+  private func ask(_ missing: [String]) -> Bool {
+    // a line with no letter in it has nothing to check, and needs no engine
+    let letters = missing.filter { $0.utf16.contains { ($0 >= 0x41 && $0 <= 0x5A) || ($0 >= 0x61 && $0 <= 0x7A) } }
+    for line in missing where !letters.contains(line) { lines[line] = [] }
+    guard !letters.isEmpty else { return true }
+    guard let context = load() else { return false }
+    defer { scheduleUnload() }
+    let joined = letters.joined(separator: "\n")
+    guard let json = context.objectForKeyedSubscript("__writemdSpell")?.invokeMethod("check", withArguments: [joined])?.toString(),
+          let items = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [[String: Any]] else { return false }
+    // where each line starts in the joined text
+    var starts: [Int] = [], at = 0
+    for line in letters { starts.append(at); at += (line as NSString).length + 1 }
+    var marks = [[Mark]](repeating: [], count: letters.count)
+    for item in items {
+      guard let from = item["from"] as? Int, let to = item["to"] as? Int, let word = item["word"] as? String else { continue }
+      var low = 0, high = starts.count - 1
+      while low < high { let mid = (low + high + 1) / 2; if starts[mid] <= from { low = mid } else { high = mid - 1 } }
+      marks[low].append(Mark(from: from - starts[low], to: to - starts[low], word: word, suggestions: item["suggestions"] as? [String] ?? []))
+    }
+    for (index, line) in letters.enumerated() { lines[line] = marks[index] }
+    // a long text checked at once leaves many megabytes of strings behind; they go now, not when the engine next runs
+    if joined.utf16.count > 20_000 { JSGarbageCollect(context.jsGlobalContextRef) }
+    return true
+  }
+
+  /// On `queue`: the engine goes after `idleSeconds` with nothing new to check.
+  private func scheduleUnload() {
+    unload?.cancel()
+    let work = DispatchWorkItem { [weak self] in self?.context = nil }
+    unload = work
+    queue.asyncAfter(deadline: .now() + idleSeconds, execute: work)
   }
 }
 
