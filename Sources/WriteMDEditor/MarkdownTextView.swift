@@ -859,6 +859,119 @@ open class MarkdownTextView: VimTextView {
     return balanced && depth == 0 ? text : "<\(text)>"
   }
 
+  // MARK: pictures and files, pasted and dropped
+
+  /// Writes pictures where the document keeps them and gives back the Markdown of each, `![name](path)`, in their
+  /// order, leaving out any it could not write. Without it, pictures are pasted and dropped as AppKit does it.
+  public var storePictures: (([PictureSource]) -> [String])?
+  /// Opens Markdown and text files dropped on the editor, each as ⌘O would. Without it they are AppKit's.
+  public var openDocuments: (([URL]) -> Void)?
+
+  /// ⌘V: pictures on the clipboard (a screenshot, a picture copied, picture files copied in Finder) are kept with the
+  /// document and linked at the caret; text, and anything else, is pasted as it always was. In every vim mode alike.
+  open override func paste(_ sender: Any?) {
+    let pasteboard = VimTextView.pasteboard
+    if isEditable, let storePictures {
+      let sources = PastedContent(pasteboard).pastedPictures(from: pasteboard)
+      let links = sources.isEmpty ? [] : storePictures(sources)
+      if !links.isEmpty {
+        put(links, at: selectedRange(), onLinesOfTheirOwn: false)
+        return
+      }
+    }
+    // the clipboard vim's + register is: the Mac's, or one of the tests' own
+    if pasteboard.name == .general { super.paste(sender) } else { _ = readSelection(from: pasteboard) }
+  }
+
+  /// Paste is there for a clipboard that holds a picture and no text, which the text view alone would not take. Only
+  /// the clipboard's types are asked, which does not show the paste alert.
+  private var clipboardHasPictures: Bool {
+    storePictures != nil && VimTextView.pasteboard.availableType(from: [.fileURL] + PastedContent.pictureDataTypes) != nil
+  }
+
+  open override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+    var types = super.acceptableDragTypes
+    for type in PastedContent.draggedTypes where !types.contains(type) { types.append(type) }
+    return types
+  }
+
+  /// What a drop brings that the editor takes itself.
+  private struct DropPlan {
+    var documents: [URL]
+    var pictures: [PictureSource]
+    var webAddress: URL?
+  }
+
+  private func plan(for pasteboard: NSPasteboard) -> DropPlan? {
+    guard isEditable else { return nil }
+    let content = PastedContent(pasteboard)
+    let documents = openDocuments == nil ? [] : content.documents
+    let pictures = storePictures == nil ? [] : content.droppedPictures(from: pasteboard)
+    // a web address alone, dragged from a browser: linked, and nothing downloaded
+    let webAddress = content.hasFiles || content.pictureData != nil ? nil : content.webAddress
+    guard !documents.isEmpty || !pictures.isEmpty || webAddress != nil else { return nil }
+    return DropPlan(documents: documents, pictures: pictures, webAddress: webAddress)
+  }
+
+  /// Whether a drop of what `pasteboard` holds is one the editor takes itself: pictures, Markdown files, a web address.
+  public func takesDrop(_ pasteboard: NSPasteboard) -> Bool { plan(for: pasteboard) != nil }
+
+  /// Takes a drop: its Markdown and text files are opened, and its pictures are kept with the document and linked,
+  /// each on a line of its own, at `location`, or at the caret when it is nil (a drop on the preview). One step of
+  /// undo. False, with nothing done, when the drop is not one the editor takes.
+  @discardableResult
+  public func takeDrop(_ pasteboard: NSPasteboard, at location: Int?) -> Bool {
+    guard let plan = plan(for: pasteboard) else { return false }
+    var links = plan.pictures.isEmpty ? [] : storePictures?(plan.pictures) ?? []
+    if let address = plan.webAddress {
+      let target = address.absoluteString
+      links.append("![](\(target.contains("(") || target.contains(")") ? "<\(target)>" : target))")
+    }
+    if !links.isEmpty {
+      let at = min(location ?? selectedRange().location, (string as NSString).length)
+      put(links, at: NSRange(location: at, length: 0), onLinesOfTheirOwn: true)
+    }
+    if !plan.documents.isEmpty { openDocuments?(plan.documents) }
+    return true
+  }
+
+  /// Pictures' Markdown put in at `range` as one step of undo, by the path the app's own commands take (vim's too),
+  /// with the caret after the last. A drop's go on lines of their own; a paste's go where the caret is, one to a line
+  /// when there are several.
+  private func put(_ links: [String], at range: NSRange, onLinesOfTheirOwn: Bool) {
+    let text = string as NSString
+    let body = links.joined(separator: "\n")
+    var before = "", after = ""
+    if onLinesOfTheirOwn {
+      if range.location > 0, !MarkdownHighlighter.isLineBreak(text.character(at: range.location - 1)) { before = "\n" }
+      if NSMaxRange(range) < text.length, !MarkdownHighlighter.isLineBreak(text.character(at: NSMaxRange(range))) { after = "\n" }
+    }
+    let caret = range.location + (before + body).utf16.count
+    replaceAsCommand(range, with: before + body + after, selecting: NSRange(location: caret, length: 0))
+  }
+
+  private func isOwnDrag(_ sender: NSDraggingInfo) -> Bool { (sender.draggingSource as AnyObject?) === self }
+
+  open override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    let operation = super.draggingEntered(sender)
+    return isOwnDrag(sender) || !takesDrop(sender.draggingPasteboard) ? operation : .copy
+  }
+
+  open override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    let operation = super.draggingUpdated(sender)
+    return isOwnDrag(sender) || !takesDrop(sender.draggingPasteboard) ? operation : .copy
+  }
+
+  open override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    if !isOwnDrag(sender), takesDrop(sender.draggingPasteboard) { return true }
+    return super.prepareForDragOperation(sender)
+  }
+
+  open override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    guard !isOwnDrag(sender), takesDrop(sender.draggingPasteboard) else { return super.performDragOperation(sender) }
+    return takeDrop(sender.draggingPasteboard, at: characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil)))
+  }
+
   // the pointer: the text's I-beam, but not where another view is over the text (the find panel picks its own there)
   open override func mouseMoved(with event: NSEvent) {
     if isCovered(at: event) { return }
@@ -907,6 +1020,7 @@ open class MarkdownTextView: VimTextView {
         #selector(formatLink(_:))].contains(item.action) {
       return isEditable
     }
+    if item.action == #selector(paste(_:)), isEditable, clipboardHasPictures { return true }
     if item.action == #selector(performTextFinderAction(_:)), let findHandler {
       guard let action = FindActions.action(of: item) else { return false }
       return findHandler.canPerformFind(action, for: self)
