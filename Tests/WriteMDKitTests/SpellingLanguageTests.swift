@@ -155,6 +155,8 @@ import WriteMDEditor
     let popup = try #require(controller.window.contentView!.subviews.first { !before.contains(ObjectIdentifier($0)) })
     let frame = popup.frame
     #expect(frame == controller.window.contentView!.backingAlignedRect(frame, options: .alignAllEdgesNearest))
-    #expect(frame.minX == frame.minX.rounded() && frame.minY == frame.minY.rounded())
+    // whole pixels of the window's screen: on a Retina screen half a point is a whole pixel
+    let scale = controller.window.backingScaleFactor
+    #expect((frame.minX * scale) == (frame.minX * scale).rounded() && (frame.minY * scale) == (frame.minY * scale).rounded())
   }
 }
