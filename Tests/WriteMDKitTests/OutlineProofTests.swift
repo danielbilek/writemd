@@ -87,12 +87,14 @@ import Testing
     await caret(at: "Light layers")
     _ = try shot("2-current-heading-moved.png")
 
-    // side by side with the preview
+    // side by side with the preview, in a window with room for the outline and two panes
+    controller.window.setContentSize(NSSize(width: 1100, height: 580))
     controller.toggleSplitView()
     await caret(at: "Alfama")
     await tests.settle(0.5)
     _ = try shot("3-split-view.png")
     controller.toggleSplitView()
+    controller.window.setContentSize(NSSize(width: 900, height: 580))
     await tests.settle(0.3)
 
     // light
