@@ -1,4 +1,5 @@
-/* The preview pane: the rendered text in a column of its own, read and selected but not edited. */
+/* The preview pane: the rendered text in a column of its own, read and selected but not edited; only its task boxes
+   are clicked, which ticks them in the editor's text. */
 import AppKit
 import WriteMDEditor
 
@@ -116,7 +117,54 @@ public final class PreviewTextView: NSTextView {
       guard let action = FindActions.action(of: item) else { return false }
       return findHandler.canPerformFind(action, for: self)
     }
+    if item.action == Self.undoAction || item.action == Self.redoAction { return editor?.validateUserInterfaceItem(item) ?? false }
     return super.validateUserInterfaceItem(item)
+  }
+
+  // MARK: task boxes
+
+  /// Told where the brackets of the task whose box was clicked are in the Markdown text.
+  public var onTaskClick: ((Int) -> Void)?
+
+  /// The editor whose text this shows. A ticked box is a change of its text, so ⌘Z and ⇧⌘Z here are its own, which
+  /// the keys reach after a click on a box, and in the preview alone.
+  public weak var editor: NSTextView?
+  static let undoAction = Selector(("undo:")), redoAction = Selector(("redo:"))
+  @objc func undo(_ sender: Any?) { _ = editor?.tryToPerform(Self.undoAction, with: sender) }
+  @objc func redo(_ sender: Any?) { _ = editor?.tryToPerform(Self.redoAction, with: sender) }
+
+  /// The task box at a point in the view, as the place of its brackets in the Markdown text; nil where there is none.
+  func task(at point: NSPoint) -> Int? {
+    guard let layout = layoutManager, let container = textContainer, let storage = textStorage, storage.length > 0 else { return nil }
+    let origin = textContainerOrigin
+    let inside = NSPoint(x: point.x - origin.x, y: point.y - origin.y)
+    let glyph = layout.glyphIndex(for: inside, in: container)
+    let index = layout.characterIndexForGlyph(at: glyph)
+    guard index < storage.length, let place = storage.attribute(.previewTask, at: index, effectiveRange: nil) as? NSNumber else { return nil }
+    // a little room around the box, which is small
+    let box = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container).insetBy(dx: -2, dy: -2)
+    return box.contains(inside) ? place.intValue : nil
+  }
+
+  /// The pointer is a hand over a box, as over a link: set after the text view has set its own.
+  public override func mouseMoved(with event: NSEvent) {
+    super.mouseMoved(with: event)
+    if task(at: convert(event.locationInWindow, from: nil)) != nil { NSCursor.pointingHand.set() }
+  }
+
+  public override func cursorUpdate(with event: NSEvent) {
+    super.cursorUpdate(with: event)
+    if task(at: convert(event.locationInWindow, from: nil)) != nil { NSCursor.pointingHand.set() }
+  }
+
+  /// A plain click on a box ticks it; anything else is the text's own, selecting.
+  public override func mouseDown(with event: NSEvent) {
+    let plain = event.clickCount == 1 && event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty
+    if plain, let onTaskClick, let place = task(at: convert(event.locationInWindow, from: nil)) {
+      onTaskClick(place)
+      return
+    }
+    super.mouseDown(with: event)
   }
 }
 
@@ -130,6 +178,8 @@ public final class PreviewView: NSView, NSTextViewDelegate {
   private var palette: Palette?
   private var folder: URL?
   private var pending = false
+  /// The text the preview shows now: the places of its task boxes are places in it.
+  public private(set) var renderedMarkdown = ""
 
   public override init(frame: NSRect) {
     let container = NSTextContainer(size: NSSize(width: 640, height: CGFloat.greatestFiniteMagnitude))
@@ -199,6 +249,7 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     images.beginRendering()
     storage.setAttributedString(PreviewRenderer(palette: palette, images: images, folder: folder).render(markdown))
     images.endRendering()
+    renderedMarkdown = markdown
     scrollView.contentView.scroll(to: offset)
     scrollView.reflectScrolledClipView(scrollView.contentView)
   }

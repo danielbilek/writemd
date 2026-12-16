@@ -275,6 +275,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private func wireEditor() {
     textView.findHandler = find
     preview.textView.findHandler = find
+    preview.textView.editor = textView
+    preview.textView.onTaskClick = { [weak self] place in self?.toggleTask(at: place) }
     find.pane = { [weak self] text in
       guard let self else { return nil }
       return text === self.preview.textView ? self.previewPane : self.editorPane
@@ -319,6 +321,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private func updatePreview() {
     guard viewMode != .unified else { return }
     preview.show(textView.string, palette: palette, folder: path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
+  }
+
+  /// A click on a task's box in the preview: `[ ]` and `[x]` swapped at the place of its brackets, a change of the
+  /// text as any other (one step of undo, styled, saved and counted as unsaved), the selection left where it was.
+  func toggleTask(at place: Int) {
+    let text = textView.string as NSString
+    // a place in the text the preview was made of, which a change not yet shown there may have moved
+    guard Self.same(preview.renderedMarkdown, text), place + 3 <= text.length else { return }
+    let brackets = text.substring(with: NSRange(location: place, length: 3))
+    guard ["[ ]", "[x]", "[X]"].contains(brackets) else { return }
+    textView.replaceExternally(NSRange(location: place + 1, length: 1), with: brackets == "[ ]" ? "x" : " ")
   }
 
   /// Vim's line is there only while it has a command being typed or something to say: the Electron app showed vim's

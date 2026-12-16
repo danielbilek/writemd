@@ -12,6 +12,8 @@ extension NSAttributedString.Key {
   nonisolated static let previewQuoteBars = NSAttributedString.Key("WriteMDPreviewQuoteBars")
   /// A rule across the column.
   nonisolated static let previewRule = NSAttributedString.Key("WriteMDPreviewRule")
+  /// A task's box: where its brackets are in the Markdown text, in UTF-16 units, as an `NSNumber`.
+  nonisolated static let previewTask = NSAttributedString.Key("WriteMDPreviewTask")
 }
 
 /// One box, shared by every character in it.
@@ -48,6 +50,8 @@ struct PreviewRenderer {
     var link: URL?
     var image: URL?
     var title: String?
+    /// Where the piece starts in the Markdown text: its line and its column in bytes, both counted from 1.
+    var line = 0, column = 0
   }
 
   private enum Kind: Equatable {
@@ -65,6 +69,7 @@ struct PreviewRenderer {
   private func blocks(of markdown: String) -> [Block] {
     var options = AttributedString.MarkdownParsingOptions(
       allowsExtendedAttributes: true, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
+    options.appliesSourcePositionAttributes = true
     // a picture's relative path is read from the document's folder, as a browser reads it from the page's
     guard let parsed = try? AttributedString(markdown: markdown, options: options, baseURL: folder) else {
       return [Block(kind: .paragraph, identity: -1, parents: [], pieces: [Piece(text: markdown)])]
@@ -73,7 +78,8 @@ struct PreviewRenderer {
     var html = -2
     for run in parsed.runs {
       var piece = Piece(text: String(parsed[run.range].characters), inline: run.inlinePresentationIntent ?? [],
-                        link: run.link, image: run.imageURL.map(fileURL(for:)), title: run.alternateDescription)
+                        link: run.link, image: run.imageURL.map(fileURL(for:)), title: run.alternateDescription,
+                        line: run.markdownSourcePosition?.startLine ?? 0, column: run.markdownSourcePosition?.startColumn ?? 0)
       guard let intent = run.presentationIntent, let leaf = intent.components.first else {
         // HTML written as a block is shown as its text
         if blocks.last?.kind == .html { blocks[blocks.count - 1].pieces.append(piece) } else {
@@ -205,6 +211,7 @@ struct PreviewRenderer {
     func spaceBefore(_ index: Int) -> CGFloat { index == 0 ? tops[0] : max(bottoms[index - 1], tops[index]) }
 
     var seenItems = Set<Int>()
+    let source = PreviewSource(markdown)
     var index = 0
     while index < blocks.count {
       let block = blocks[index]
@@ -216,7 +223,7 @@ struct PreviewRenderer {
         index = max(end, index + 1)
         continue
       }
-      out.append(set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems))
+      out.append(set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source))
       index += 1
     }
     // the last block's own space below it, which nothing follows to hold
@@ -242,7 +249,7 @@ struct PreviewRenderer {
     return (x, bars, lists, bullets)
   }
 
-  private func set(_ block: Block, spaceBefore: CGFloat, seenItems: inout Set<Int>) -> NSAttributedString {
+  private func set(_ block: Block, spaceBefore: CGFloat, seenItems: inout Set<Int>, source: PreviewSource) -> NSAttributedString {
     let (x, bars, listDepth, bulletDepth) = indent(block)
     let quoted = !bars.isEmpty
     let textColor = quoted ? palette.textSecondary : palette.text
@@ -338,7 +345,13 @@ struct PreviewRenderer {
             attachment.image = Self.checkbox(checked: checked, palette: palette, size: (size * 0.8).rounded())
             let side = (size * 0.8).rounded()
             attachment.bounds = NSRect(x: 0, y: -1, width: side, height: side)
-            box = NSAttributedString(attachment: attachment)
+            let made = NSMutableAttributedString(attachment: attachment)
+            // a click on it ticks the box in the text, at the place the item's brackets are
+            if let place = source.task(line: first.line, column: first.column) {
+              made.addAttributes([.previewTask: NSNumber(value: place), .cursor: NSCursor.pointingHand],
+                                 range: NSRange(location: 0, length: made.length))
+            }
+            box = made
             break
           }
         }
@@ -478,7 +491,7 @@ struct PreviewRenderer {
     return out
   }
 
-  /// A task's box: empty, or filled with the accent and ticked. It cannot be clicked, as in the Electron app.
+  /// A task's box: empty, or filled with the accent and ticked. A click on it ticks or unticks it in the text.
   static func checkbox(checked: Bool, palette: Palette, size: CGFloat) -> NSImage {
     NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
       let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3, yRadius: 3)
@@ -501,6 +514,37 @@ struct PreviewRenderer {
       }
       return true
     }
+  }
+}
+
+/// The Markdown text a preview was made of, for finding a place in it by the line and the column the reader gives.
+final class PreviewSource {
+  let text: NSString
+  init(_ markdown: String) { text = markdown as NSString }
+
+  /// Where each line starts, in UTF-16 units; a line ends at a line feed, a carriage return, or both, as Markdown's do.
+  private lazy var starts: [Int] = {
+    var starts = [0], index = 0
+    let length = text.length
+    while index < length {
+      let unit = text.character(at: index)
+      index += 1
+      if unit == 0x0D, index < length, text.character(at: index) == 0x0A { index += 1 }
+      if unit == 0x0A || unit == 0x0D { starts.append(index) }
+    }
+    return starts
+  }()
+
+  /// Where a task's brackets, `[ ]` or `[x]`, are in the text: the reader's line and column (in bytes of UTF-8), both
+  /// counted from 1, made a place in UTF-16 units. Nil when they are not there.
+  func task(line: Int, column: Int) -> Int? {
+    guard line >= 1, line <= starts.count, column >= 1 else { return nil }
+    let start = starts[line - 1], end = line < starts.count ? starts[line] : text.length
+    let bytes = Array(text.substring(with: NSRange(location: start, length: end - start)).utf8)
+    guard column - 1 <= bytes.count else { return nil }
+    let place = start + (String(decoding: bytes[..<(column - 1)], as: UTF8.self) as NSString).length
+    guard place + 3 <= text.length, ["[ ]", "[x]", "[X]"].contains(text.substring(with: NSRange(location: place, length: 3))) else { return nil }
+    return place
   }
 }
 
