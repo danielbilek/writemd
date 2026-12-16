@@ -192,6 +192,33 @@ import Testing
     closeAll([app])
   }
 
+  /// Closing a file closes its window; a new window, then ⇧⌘T, gives the file back in that window, not in a second one.
+  @Test func reopenClosedFileOpensInTheEmptyWindowInFront() async throws {
+    let path = file("notes.md", "# Notes\n")
+    await close(window(path, at: frame(1)))
+    #expect(app.controllers.isEmpty)
+    let empty = app.newWindow(visibly: false)   // ⌘N
+    bringToFront(empty)
+    #expect(app.reopenClosedFile(visibly: false) === empty)
+    #expect(app.controllers.count == 1)
+    #expect(empty.name == "notes.md" && empty.textView.string == "# Notes\n" && !empty.isDirty)
+    closeAll([app])
+  }
+
+  /// A window in front with text in it, untitled or a file, keeps it: the closed file comes back in a window of its own.
+  @Test func reopenClosedFileLeavesAWindowWithTextAlone() async throws {
+    let path = file("notes.md", "# Notes\n")
+    await close(window(path))
+    let draft = app.newWindow(visibly: false)
+    bringToFront(draft)
+    await type("an untitled text", in: draft)
+    let reopened = app.reopenClosedFile(visibly: false)
+    #expect(reopened !== draft && reopened?.name == "notes.md")
+    #expect(draft.textView.string == "an untitled text" && draft.path == nil)
+    #expect(app.controllers.count == 2)
+    closeAll([app])
+  }
+
   @Test func reopenClosedFileBringsForwardTheFileWhenAnotherWindowStillShowsIt() async throws {
     let path = file("twice.md", "# Twice\n")
     let first = window(path), second = window(path)

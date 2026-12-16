@@ -251,8 +251,14 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         if visibly { shown.showWindow() }
         return shown
       }
-      let controller = newWindow(visibly: false)
-      guard controller.open(path: path, remember: false) else { controller.window.close(); continue }
+      // an empty untitled window in front takes the file, as ⌘O and Open Recent do, rather than a second window beside it
+      let front = keyController ?? windowsBackToFront.last
+      let empty = front.flatMap { $0.path == nil && $0.textView.string.isEmpty ? $0 : nil }
+      let controller = empty ?? newWindow(visibly: false)
+      guard controller.open(path: path, remember: false) else {
+        if controller !== empty { controller.window.close() }
+        continue
+      }
       controller.restore(place)
       if visibly { controller.showWindow() }
       return controller
