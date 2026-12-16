@@ -295,6 +295,26 @@ import Testing
     #expect(!shows("No headings"))
   }
 
+  /// Only real HTML tags are taken out of a title: what is in code, escaped or an autolink stays as it reads.
+  @Test func titlesKeepTheirCodeEscapesAndAutolinksAndLoseOnlyRealTags() async {
+    controller.open(path: file("tags.md", """
+      # The `<div>` element
+
+      # Vec`<T>`
+
+      # An escaped \\<b\\> tag
+
+      # See <https://x.y>
+
+      # Real <b>bold</b> tag
+
+      ## A <span class="x">span</span> and `a < b > c`
+
+      """))
+    await showOutline()
+    #expect(titles == ["The <div> element", "Vec<T>", "An escaped <b> tag", "See https://x.y", "Real bold tag", "A span and a < b > c"])
+  }
+
   @Test func longTitlesAreCutShortWithTheWholeTitleAsATooltip() async throws {
     let title = "A very long heading that goes on and on well past the width of the outline column"
     controller.open(path: file("long-title.md", "# \(title)\n"))

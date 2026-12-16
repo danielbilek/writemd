@@ -72,13 +72,34 @@ public enum Outline {
           i += 2
           continue
         }
+        // a tag, `<b>` or `</span>`, where the editor reads one: not in code, not escaped (above), not an autolink
+        if c == 0x3C, !style.contains(.monospace), !style.contains(.url), let close = tagEnd(text, from: i, to: end) {
+          i = close
+          continue
+        }
         out.append(c)
         i += 1
       }
     }
-    var title = String(utf16CodeUnits: out, count: out.count)
-    if title.contains("<") { title = title.replacing(/<\/?[A-Za-z][^<>]*>/, with: "") }
+    let title = String(utf16CodeUnits: out, count: out.count)
     return title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+  }
+
+  /// Past the `>` of an HTML tag that starts at `from`, as the editor tells one: `<` and a letter, `/`, `!` or `?`,
+  /// then no `<` before the `>`. Nil when there is none before `to`.
+  private static func tagEnd(_ text: NSString, from: Int, to: Int) -> Int? {
+    guard from + 1 < to else { return nil }
+    let first = text.character(at: from + 1)
+    let letter = (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A)
+    guard letter || first == 0x2F || first == 0x21 || first == 0x3F else { return nil }
+    var j = from + 1
+    while j < to {
+      let c = text.character(at: j)
+      if c == 0x3E { return j + 1 }
+      if c == 0x3C { return nil }
+      j += 1
+    }
+    return nil
   }
 
   private static func isASCIIPunctuation(_ c: unichar) -> Bool {
