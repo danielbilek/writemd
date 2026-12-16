@@ -182,6 +182,8 @@ public final class PreviewView: NSView, NSTextViewDelegate {
   private var pending = false
   /// The text the preview shows now: the places of its task boxes are places in it.
   public private(set) var renderedMarkdown = ""
+  /// After each rendering, once its place is put back.
+  public var onRender: (() -> Void)?
 
   public override init(frame: NSRect) {
     let container = NSTextContainer(size: NSSize(width: 640, height: CGFloat.greatestFiniteMagnitude))
@@ -254,6 +256,7 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     renderedMarkdown = markdown
     scrollView.contentView.scroll(to: offset)
     scrollView.reflectScrolledClipView(scrollView.contentView)
+    onRender?()
   }
 
   /// A link opens in the browser when it is a web or mail address; anything else does nothing.

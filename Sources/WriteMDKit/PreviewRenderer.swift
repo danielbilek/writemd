@@ -14,6 +14,8 @@ extension NSAttributedString.Key {
   nonisolated static let previewRule = NSAttributedString.Key("WriteMDPreviewRule")
   /// A task's box: where its brackets are in the Markdown text, in UTF-16 units, as an `NSNumber`.
   nonisolated static let previewTask = NSAttributedString.Key("WriteMDPreviewTask")
+  /// A heading: the line it starts on in the Markdown text, counted from 1, as an `NSNumber`. The outline finds it by it.
+  nonisolated static let previewHeading = NSAttributedString.Key("WriteMDPreviewHeading")
 }
 
 /// One box, shared by every character in it.
@@ -335,6 +337,9 @@ struct PreviewRenderer {
                    kern: level == 1 ? -0.02 * fontSize : level == 2 ? -0.01 * fontSize : 0)
       out.append(NSAttributedString(string: "\n", attributes: [.font: font(fontSize)]))
       finish(style, baseline: baseline)
+      if let line = block.pieces.first?.line, line > 0 {
+        out.addAttribute(.previewHeading, value: NSNumber(value: line), range: NSRange(location: 0, length: out.length))
+      }
       return out
 
     case .paragraph, .html, .cell:
