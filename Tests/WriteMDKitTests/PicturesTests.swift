@@ -15,6 +15,11 @@ import UniformTypeIdentifiers
   let app: WriteMDApp
   let controller: DocumentWindowController
   let clipboard = NSPasteboard(name: NSPasteboard.Name("WriteMDPicturesTests-\(UUID().uuidString)"))
+  /// What the person was told, in sheets on the windows.
+  final class Notices { var messages: [String] = [] }
+  let notices = Notices()
+  /// The test's own Trash, never the Mac's.
+  var trash: URL { folder.appendingPathComponent("Trash") }
 
   init() {
     _ = NSApplication.shared
@@ -26,6 +31,23 @@ import UniformTypeIdentifiers
     controller.window.makeFirstResponder(controller.textView)
     VimTextView.pasteboard = clipboard
     clipboard.clearContents()
+    let trash = folder.appendingPathComponent("Trash")
+    Drafts.moveToTrash = { url in
+      try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
+      try? FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
+    }
+    listen(controller)
+  }
+
+  /// A window's sheets told to the test.
+  func listen(_ window: DocumentWindowController) {
+    window.tellPerson = { [notices] _, message, _ in notices.messages.append(message) }
+  }
+
+  /// Until the pictures pasted or dropped are written and their links put in; at most `timeout` seconds.
+  func picturesWritten(_ timeout: Double = 10) async {
+    _ = await wait(timeout) { !controller.textView.isWritingPictures }
+    await settle(0.05)
   }
 
   // MARK: helpers
@@ -129,7 +151,10 @@ import UniformTypeIdentifiers
     var responder = controller.window.firstResponder
     while let current = responder, !current.responds(to: item.action!) { responder = current.nextResponder }
     _ = responder?.tryToPerform(item.action!, with: item)
-    if settling { await settle() }
+    if settling {
+      await settle()
+      await picturesWritten()
+    }
   }
 
   /// Edit > Undo, as the menu sends it.
@@ -235,6 +260,7 @@ import UniformTypeIdentifiers
     let done = destination.performDragOperation?(info) ?? false
     destination.concludeDragOperation?(info)
     await settle()
+    await picturesWritten()
     return done
   }
 
@@ -371,7 +397,7 @@ import UniformTypeIdentifiers
     #expect(await wait { controller.preview.rendered.containsAttachments(in: NSRange(location: 0, length: controller.preview.rendered.length)) })
   }
 
-  @Test func savingAnUntitledTextMovesItsPicturesBesideTheFile() async throws {
+  @Test func savingAnUntitledTextCopiesItsPicturesBesideTheFile() async throws {
     await settle()
     controller.textView.insertText("Notes\n", replacementRange: NSRange(location: 0, length: 0))
     copyScreenshot()
@@ -390,7 +416,8 @@ import UniformTypeIdentifiers
     let assets = chosen.deletingLastPathComponent().appendingPathComponent("My notes.assets")
     #expect(names(in: assets).count == 2)
     #expect(names(in: assets).contains("cat.png"))
-    #expect(!FileManager.default.fileExists(atPath: drafted.path))
+    // copied, not moved: the draft's own stay until the window closes, for an undo
+    #expect(names(in: drafted).count == 2)
     // the links are relative to the file now, in the editor and in the file, and nothing is left unsaved
     #expect(links.allSatisfy { $0.target.hasPrefix("My%20notes.assets/") })
     #expect(links.allSatisfy { FileManager.default.fileExists(atPath: fileOf($0.target, from: chosen.deletingLastPathComponent()).path) })
@@ -398,7 +425,7 @@ import UniformTypeIdentifiers
     #expect(!controller.isDirty)
   }
 
-  @Test func dontSaveDeletesTheUntitledTextsPictures() async throws {
+  @Test func dontSaveMovesTheUntitledTextsPicturesToTheTrash() async throws {
     copyScreenshot()
     await paste()
     await settle(1.3)
@@ -409,6 +436,7 @@ import UniformTypeIdentifiers
     await settle(0.3)
     #expect(!app.controllers.contains { $0 === controller })
     #expect(!FileManager.default.fileExists(atPath: drafted.path))
+    #expect(names(in: trash.appendingPathComponent(drafted.lastPathComponent)).count == 1)
   }
 
   // MARK: drops
