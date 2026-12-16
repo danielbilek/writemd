@@ -624,8 +624,9 @@ final class PreviewImageCell: NSTextAttachmentCell {
 
 /// The pictures of a preview. Each is read once, away from the main thread; a file's is read again when the file
 /// changes, or when it was missing and is there now. What the text no longer shows is let go after the rendering that
-/// left it out. A picture is decoded by the system when it is first drawn, into memory the system can take back, as
-/// the app did before; one the camera turned is turned upright now, and made no wider than the column needs.
+/// left it out. A picture is decoded by the system at its own size when it is first drawn, into memory the system can
+/// take back, as the app did before. Only one the camera turned is decoded here: turned upright, and no wider than the
+/// column needs.
 final class PreviewImages {
   enum State { case loading, loaded(NSImage), failed }
 
@@ -664,8 +665,9 @@ final class PreviewImages {
     }
   }
 
-  /// The width, in pixels, a picture is decoded to at most: the column's, two pixels to a point, or more on a sharper
-  /// screen. A Retina screen plugged in later then needs no new decoding.
+  /// The width, in pixels, a picture the camera turned is decoded to at most: the column's, two pixels to a point, or
+  /// more on a sharper screen. A Retina screen plugged in later then needs no new decoding. Any other picture is
+  /// decoded at its own size, by the system, when it is first drawn.
   static var neededWidth: CGFloat {
     (PreviewImageCell.maxWidth * max(2, NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)).rounded(.up)
   }
@@ -683,7 +685,8 @@ final class PreviewImages {
     used.insert(url)
     if let entry = entries[url] {
       if !reading.contains(url), url.isFileURL {
-        // read again when the file is another now, or when the column has grown well past what it was decoded for
+        // read again when the file is another now, or when the column has grown well past what a turned picture was
+        // decoded for
         let signature = Self.signature(of: url)
         let narrow = entry.decodedWidth < entry.sourceWidth && entry.decodedWidth < 0.9 * Self.neededWidth
         if signature != entry.signature || narrow { read(url, signature: signature) }
