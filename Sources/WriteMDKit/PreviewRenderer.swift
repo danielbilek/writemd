@@ -236,6 +236,8 @@ struct PreviewRenderer {
       set([Block(kind: .rule, identity: extras.identity(), parents: [], pieces: [])] + notes.blocks, into: out, source: notes.source,
           anchors: notes.anchors, notes: true)
     }
+    // the emoji table is let go a while after the last rendering that asked it for one
+    if extras.askedForEmoji { EmojiTable.shared.keep() }
     // the last block's own space below it, which nothing follows to hold
     if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
     return out
@@ -246,9 +248,12 @@ struct PreviewRenderer {
   private func noteBlocks() -> (blocks: [Block], source: PreviewSource, anchors: [Int: String]) {
     var made: [Block] = [], source = PreviewSource("")
     var count = 0, rounds = 0
+    // the references in the text keep their places; one first made in a note is made again with the notes each round
+    let anchoredInText = extras.anchoredReferences
     while count < extras.used.count, rounds < 5 {
       count = extras.used.count
       rounds += 1
+      extras.anchoredReferences = anchoredInText
       var markdown = ""
       for (index, label) in extras.used.enumerated() {
         let marker = "\(index + 1). ", pad = String(repeating: " ", count: marker.count)
@@ -263,12 +268,12 @@ struct PreviewRenderer {
       made = blocks(of: markdown, source: source)
       decorate(&made, source: source, notes: true)
     }
-    // each note's first paragraph is where its references scroll to
+    // each note's first paragraph is where its references scroll to: an item of the notes' own list, the outermost,
+    // not of a list in a note
     var items = Set<Int>(), anchors: [Int: String] = [:]
     for block in made {
-      for parent in block.parents {
-        if case .listItem(let ordinal) = parent.kind, items.insert(parent.identity).inserted { anchors[block.identity] = "fn-\(ordinal)" }
-      }
+      let item = block.parents.first { if case .listItem = $0.kind { return true } else { return false } }
+      if let item, case .listItem(let ordinal) = item.kind, items.insert(item.identity).inserted { anchors[block.identity] = "fn-\(ordinal)" }
     }
     return (made, source, anchors)
   }
@@ -306,7 +311,10 @@ struct PreviewRenderer {
       }
       let made = set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source, notes: notes)
       if let anchor = anchors[block.identity], made.length > 0 {
-        made.addAttribute(.previewAnchor, value: anchor, range: NSRange(location: 0, length: made.length))
+        // not over an anchor of its own: a footnote's first reference in a heading keeps its place
+        made.enumerateAttribute(.previewAnchor, in: NSRange(location: 0, length: made.length)) { value, run, _ in
+          if value == nil { made.addAttribute(.previewAnchor, value: anchor, range: run) }
+        }
       }
       out.append(made)
       index += 1
@@ -432,7 +440,8 @@ struct PreviewRenderer {
                    kern: level == 1 ? -0.02 * fontSize : level == 2 ? -0.01 * fontSize : 0)
       out.append(NSAttributedString(string: "\n", attributes: [.font: font(fontSize)]))
       finish(style, baseline: baseline)
-      if let line = block.pieces.first?.line, line > 0 {
+      // the document's own headings, which the outline follows; not the ones in the footnotes' notes
+      if !notes, let line = block.pieces.first?.line, line > 0 {
         out.addAttribute(.previewHeading, value: NSNumber(value: line), range: NSRange(location: 0, length: out.length))
       }
       return out

@@ -142,12 +142,17 @@ final class PreviewExtras {
   var anchors: [Int: String] = [:]
   private var lastIdentity = -1_000_000
 
-  /// A footnote's number, and whether this is its first reference.
-  func number(for label: String) -> (number: Int, first: Bool) {
-    if let known = numbers[label] { return (known, false) }
+  /// The footnotes whose first reference has its anchor, which the note's arrow goes back to.
+  var anchoredReferences = Set<String>()
+  /// Whether the emoji table was asked for one.
+  var askedForEmoji = false
+
+  /// A footnote's number: the next one at its first reference.
+  func number(for label: String) -> Int {
+    if let known = numbers[label] { return known }
     used.append(label)
     numbers[label] = used.count
-    return (used.count, true)
+    return used.count
   }
 
   /// An identity for a block made here, unlike the reader's.
@@ -174,9 +179,9 @@ struct PreviewPrepared {
     if let range = MarkdownHighlighter.frontMatterRange(ns) {
       let first = ns.lineRange(for: NSRange(location: 0, length: 0))
       let close = ns.lineRange(for: NSRange(location: NSMaxRange(range) - 1, length: 0))
-      var inside = ns.substring(with: NSRange(location: NSMaxRange(first), length: close.location - NSMaxRange(first)))
-      while inside.hasSuffix("\n") || inside.hasSuffix("\r") { inside.removeLast() }
-      frontMatter = inside
+      let inside = ns.substring(with: NSRange(location: NSMaxRange(first), length: close.location - NSMaxRange(first)))
+      // its lines as lines, whatever ends them: "\r\n" is one character to Swift, not a "\n"
+      frontMatter = Self.lines(of: inside).joined(separator: "\n")
       var at = 0
       while at < NSMaxRange(range) {
         let line = ns.lineRange(for: NSRange(location: at, length: 0))
@@ -187,6 +192,25 @@ struct PreviewPrepared {
     }
     if caret { findNotes(ns, from: start, blanking: &blanked) }
     if !blanked.isEmpty { text = Self.blank(ns, blanked) }
+  }
+
+  /// A text's lines, whether they end in "\n", "\r\n" or "\r"; nothing after a last line break.
+  static func lines(of text: String) -> [String] {
+    var lines: [String] = [], line = ""
+    var units = text.unicodeScalars.makeIterator()
+    var pending = units.next()
+    while let unit = pending {
+      pending = units.next()
+      if unit == "\r" || unit == "\n" {
+        lines.append(line)
+        line = ""
+        if unit == "\r", pending == "\n" { pending = units.next() }
+      } else {
+        line.unicodeScalars.append(unit)
+      }
+    }
+    if !line.isEmpty { lines.append(line) }
+    return lines
   }
 
   /// Whether the text has the byte `first` followed by `second`.
@@ -317,11 +341,15 @@ final class EmojiTable {
         failed = true
       }
     }
-    scheduleUnload()
     return loaded?[name]
   }
 
-  private func scheduleUnload() {
+  /// How many times a timer was set to let the table go. For tests.
+  private(set) var unloadsScheduled = 0
+
+  /// After a rendering that asked for emoji: the table is let go `idleSeconds` from now, unless another asks again.
+  func keep() {
+    unloadsScheduled += 1
     unload?.cancel()
     let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.loaded = nil } }
     unload = work
@@ -435,6 +463,7 @@ extension PreviewRenderer {
       if text.range(of: ":", options: .literal).location != NSNotFound {
         for range in unescaped(Self.emojiShortcode, in: piece, source: source) {
           let name = text.substring(with: NSRange(location: range.location + 1, length: range.length - 2))
+          extras.askedForEmoji = true
           if let emoji = EmojiTable.shared.emoji(named: name) { edits[index].append((range, .emoji(emoji))) }
         }
       }
@@ -487,7 +516,8 @@ extension PreviewRenderer {
         case .emoji(let emoji):
           emit(emoji)
         case .footnote(let label):
-          let (number, first) = extras.number(for: label)
+          let number = extras.number(for: label)
+          let first = extras.anchoredReferences.insert(label).inserted
           var reference = piece
           reference.link = PreviewAnchor.url("fn-\(number)")
           reference.decoration.insert(.superscript)
@@ -601,7 +631,8 @@ extension PreviewRenderer {
 
   // MARK: HTML blocks
 
-  private static let blockTag = try! NSRegularExpression(pattern: #"<(/?)([a-zA-Z][a-zA-Z0-9]*)(\s[^<>]*)?\s*(/?)>"#)
+  /// A tag: its closing slash, its name, its attributes, and the slash of a tag that closes itself, `<br />`.
+  private static let blockTag = try! NSRegularExpression(pattern: #"<(/?)([a-zA-Z][a-zA-Z0-9]*)(\s[^<>]*?)?\s*(/?)>"#)
 
   /// An HTML block with `<details>`, `<summary>` or the inline tags shown: the details open, the summary in bold, the
   /// tags themselves taken out, and a line left with nothing but them gone. Any other tag stays as it is written. Nil
@@ -617,7 +648,7 @@ extension PreviewRenderer {
     var lines: [[Piece]] = []
     var base = block.pieces.first ?? Piece(text: "")
     base.inline = []
-    for line in text.split(separator: "\n", omittingEmptySubsequences: false) {
+    for line in PreviewPrepared.lines(of: text) {
       let ns = String(line) as NSString
       var pieces: [Piece] = [], at = 0, shownTag = false
       func add(_ words: String) {
@@ -630,7 +661,8 @@ extension PreviewRenderer {
       for match in Self.blockTag.matches(in: ns as String, range: NSRange(location: 0, length: ns.length)) {
         let name = ns.substring(with: match.range(at: 2)).lowercased()
         let closing = match.range(at: 1).length > 0
-        let attributes = match.range(at: 3).location != NSNotFound && match.range(at: 3).length > 0
+        let attributes = match.range(at: 3).location != NSNotFound
+          && !ns.substring(with: match.range(at: 3)).allSatisfy(\.isWhitespace)
         // what the tag does: nothing for `<details>`, which is shown open; nil for a tag that is not shown
         var change: PreviewDecoration?
         switch name {
