@@ -3,7 +3,8 @@
 import AppKit
 import WriteMDEditor
 
-/// Draws what text alone cannot: the tint behind inline code, the box of a code block, a quote's bar, a rule.
+/// Draws what text alone cannot: the tint behind inline code, the box of a code block, a quote's bar, a rule, a
+/// highlight, a key cap.
 nonisolated final class PreviewLayoutManager: NSLayoutManager {
   nonisolated(unsafe) var palette: Palette?
   /// The size of the body's letters: paddings are counted in it.
@@ -52,6 +53,21 @@ nonisolated final class PreviewLayoutManager: NSLayoutManager {
       }
     }
 
+    // highlighted text: a faint box of the accent, as tall as the letters
+    palette.accent.withAlphaComponent(palette.accent.alphaComponent * (palette.darkBackground ? 0.3 : 0.22)).setFill()
+    letterBoxes(.previewHighlight, in: shown, origin: origin, out: 1) { NSBezierPath(roundedRect: $0, xRadius: 3, yRadius: 3).fill() }
+    // keys: a key cap, its edge a little thicker at the foot
+    letterBoxes(.previewKey, in: shown, origin: origin, out: 4) { rect in
+      let cap = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+      palette.codeBg.setFill()
+      cap.fill()
+      palette.borderStrong.setStroke()
+      cap.lineWidth = 1
+      cap.stroke()
+      palette.borderStrong.setFill()
+      NSRect(x: rect.minX + 3, y: rect.maxY - 1.5, width: rect.width - 6, height: 1).fill()
+    }
+
     // quotes: a bar down the left of each, unbroken over the spaces between its paragraphs
     storage.enumerateAttribute(.previewQuoteBars, in: shown, options: [.longestEffectiveRangeNotRequired]) { value, range, _ in
       guard let bars = value as? [NSNumber], !bars.isEmpty else { return }
@@ -61,11 +77,22 @@ nonisolated final class PreviewLayoutManager: NSLayoutManager {
       guard glyphs.length > 0 else { return }
       let first = self.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
       let last = self.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
-      let style = storage.attribute(.paragraphStyle, at: full.location, effectiveRange: nil) as? NSParagraphStyle
-      let top = first.minY + (style?.paragraphSpacingBefore ?? 0)
-      palette.accent.setFill()
-      for bar in bars {
-        NSRect(x: CGFloat(bar.doubleValue) + origin.x, y: top + origin.y, width: 3, height: last.maxY - top).fill()
+      // a callout's bars are in its kind's colour: each run of one colour, or of none, has bars of its own
+      var at = full.location
+      while at < NSMaxRange(full) {
+        var run = NSRange()
+        let colors = storage.attribute(.previewQuoteColors, at: at, longestEffectiveRange: &run, in: full) as? [NSColor]
+        at = NSMaxRange(run)
+        let runGlyphs = run == full ? glyphs : self.glyphRange(forCharacterRange: run, actualCharacterRange: nil)
+        guard runGlyphs.length > 0 else { continue }
+        let top = run == full ? first : self.lineFragmentRect(forGlyphAt: runGlyphs.location, effectiveRange: nil)
+        let bottom = run == full ? last : self.lineFragmentRect(forGlyphAt: NSMaxRange(runGlyphs) - 1, effectiveRange: nil)
+        let style = storage.attribute(.paragraphStyle, at: run.location, effectiveRange: nil) as? NSParagraphStyle
+        let y = top.minY + (style?.paragraphSpacingBefore ?? 0)
+        for (index, bar) in bars.enumerated() {
+          (colors.flatMap { index < $0.count ? $0[index] : nil } ?? palette.accent).setFill()
+          NSRect(x: CGFloat(bar.doubleValue) + origin.x, y: y + origin.y, width: 3, height: bottom.maxY - y).fill()
+        }
       }
     }
 
@@ -79,6 +106,29 @@ nonisolated final class PreviewLayoutManager: NSLayoutManager {
       let style = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle
       NSRect(x: (style?.headIndent ?? 0) + origin.x, y: fragment.maxY - 1 + origin.y, width: width - (style?.headIndent ?? 0), height: 1).fill()
     }
+  }
+}
+
+nonisolated extension PreviewLayoutManager {
+  /// Each line's part of each run of text with `key`, as a box as tall as its letters and `out` wider on each side,
+  /// given to `draw` in the view's coordinates.
+  func letterBoxes(_ key: NSAttributedString.Key, in shown: NSRange, origin: NSPoint, out: CGFloat, draw: (NSRect) -> Void) {
+    guard let storage = textStorage, let container = textContainers.first else { return }
+    var rects: [NSRect] = []
+    storage.enumerateAttribute(key, in: shown) { value, range, _ in
+      guard value != nil else { return }
+      let glyphs = self.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      self.enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+        let part = NSIntersectionRange(glyphs, lineGlyphs)
+        guard part.length > 0 else { return }
+        let bounds = self.boundingRect(forGlyphRange: part, in: container)
+        let font = storage.attribute(.font, at: self.characterIndexForGlyph(at: part.location), effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 13)
+        let baseline = fragment.minY + self.location(forGlyphAt: part.location).y
+        rects.append(NSRect(x: bounds.minX - out + origin.x, y: baseline - font.ascender - 2 + origin.y,
+                            width: bounds.width + 2 * out, height: font.ascender - font.descender + 4))
+      }
+    }
+    rects.forEach(draw)
   }
 }
 
@@ -259,11 +309,35 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     onRender?()
   }
 
-  /// A link opens in the browser when it is a web or mail address; anything else does nothing.
+  /// A link opens in the browser when it is a web or mail address; one of the preview's own, from `[toc]` or a
+  /// footnote, scrolls to its place; anything else does nothing.
   public func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
     let url = link as? URL ?? (link as? String).flatMap(URL.init(string:))
+    if let url, let anchor = PreviewAnchor.name(of: url) { scroll(toAnchor: anchor); return true }
     if let url, ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") { NSWorkspace.shared.open(url) }
     return true
+  }
+
+  /// Scrolls the preview so that the line of an anchor is near its top, or as near as the page lets it be.
+  func scroll(toAnchor anchor: String) {
+    var found: Int?
+    storage.enumerateAttribute(.previewAnchor, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
+      if value as? String == anchor { found = range.location; stop.pointee = true }
+    }
+    guard let found, let container = textView.textContainer else { return }
+    layout.ensureLayout(forCharacterRange: NSRange(location: 0, length: min(storage.length, found + 1)))
+    let glyph = layout.glyphIndexForCharacter(at: found)
+    var line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+    // the space above a paragraph is in its first line's rect; the letters are what is to be at the top
+    if let style = storage.attribute(.paragraphStyle, at: found, effectiveRange: nil) as? NSParagraphStyle {
+      line.origin.y += style.paragraphSpacingBefore
+    }
+    layout.ensureLayout(for: container)
+    let clip = scrollView.contentView
+    let highest = max(0, textView.frame.height - clip.bounds.height)
+    let y = min(highest, max(0, line.minY + textView.textContainerOrigin.y - 16))
+    clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: y))
+    scrollView.reflectScrolledClipView(clip)
   }
 
   /// For tests: the page as it is set, and its pictures.

@@ -413,7 +413,7 @@ nonisolated public enum MarkdownHighlighter {
   private static func endsWithLineBreak(_ text: NSString) -> Bool {
     text.length > 0 && isLineBreak(text.character(at: text.length - 1))
   }
-  static func isLineBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029 || c == 0x85 }
+  public static func isLineBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029 || c == 0x85 }
 
   private static func contains(_ text: NSString, _ c: unichar, from: Int, to: Int) -> Bool {
     var i = from

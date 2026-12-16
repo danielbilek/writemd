@@ -33,6 +33,8 @@ struct PreviewRenderer {
   /// The folder of the document's file, which the paths of its pictures are read from; nil for an untitled text,
   /// whose relative paths lead nowhere.
   var folder: URL? = nil
+  /// What going over the reader's blocks finds: footnotes, callouts, headings (PreviewExtras.swift).
+  let extras = PreviewExtras()
 
   private var theme: CustomTheme { palette.theme }
   private var size: CGFloat { theme.fontSize }
@@ -46,7 +48,7 @@ struct PreviewRenderer {
 
   // MARK: reading
 
-  private struct Piece {
+  struct Piece {
     var text: String
     var inline: InlinePresentationIntent = []
     var link: URL?
@@ -55,18 +57,34 @@ struct PreviewRenderer {
     /// Where the piece starts and ends in the Markdown text: lines and columns in bytes, all counted from 1, the end's
     /// column the last byte of the piece's last character.
     var line = 0, column = 0, endLine = 0, endColumn = 0
+    /// What the extras make of it: highlighted, a key, raised, and so on.
+    var decoration: PreviewDecoration = []
+    /// Its own colour: a callout's title.
+    var color: NSColor?
+    /// The name of an SF Symbol drawn in its place, in its colour.
+    var symbol: String?
+    /// A place the preview's own links scroll to: a footnote's first reference.
+    var anchor: String?
   }
 
-  private enum Kind: Equatable {
+  enum Kind: Equatable {
     case paragraph, heading(Int), code(String?), rule, cell(Int), html
+    /// The front matter's lines, shown as a small muted block.
+    case frontMatter
+    /// `[toc]`: the document's headings.
+    case toc
   }
 
-  private struct Block {
+  struct Block {
     var kind: Kind
     var identity: Int
     /// What the block is in, outermost first.
     var parents: [PresentationIntent.IntentType]
     var pieces: [Piece]
+    /// A place the preview's own links scroll to: a heading, a footnote's note.
+    var anchor: String?
+    /// A block of the footnotes' notes: its task boxes are not the document's.
+    var inNotes = false
   }
 
   private func blocks(of markdown: String, source: PreviewSource) -> [Block] {
@@ -176,9 +194,10 @@ struct PreviewRenderer {
       let s = headingSize(level)
       return Margins(top: (level == 1 ? 1.2 : 1) * s, bottom: 0.5 * s)
     case .code: return Margins(top: 0.8 * size, bottom: 0.8 * size)
+    case .frontMatter: return Margins(top: 0, bottom: 0.8 * size)
     case .rule: return Margins(top: 1.8 * size, bottom: 1.8 * size)
     case .cell: return Margins(top: 0.8 * size, bottom: 0.8 * size)
-    case .paragraph, .html:
+    case .paragraph, .html, .toc:
       // a paragraph straight in a list item is the item's own line
       if case .listItem = block.parents.last?.kind { return Margins(top: 0.3 * size, bottom: 0.3 * size) }
       return Margins(top: 0.6 * size, bottom: 0.6 * size)
@@ -210,9 +229,59 @@ struct PreviewRenderer {
   func render(_ markdown: String) -> NSAttributedString {
     let out = NSMutableAttributedString()
     let source = PreviewSource(markdown)
-    let blocks = blocks(of: markdown, source: source)
-    guard !blocks.isEmpty else { return out }
+    // the front matter and the footnotes' notes taken out for the reader, as blank lines
+    let prepared = PreviewPrepared(markdown)
+    extras.notes = prepared.notes
+    var blocks = decorate(blocks(of: prepared.text, source: source), source: source)
+    if let front = prepared.frontMatter {
+      blocks.insert(Block(kind: .frontMatter, identity: extras.identity(), parents: [], pieces: [Piece(text: front)]), at: 0)
+    }
+    set(blocks, into: out, source: source)
+    // the notes of the footnotes referred to, at the end under a rule, in the order of their first reference
+    if !extras.used.isEmpty {
+      let notes = noteBlocks()
+      set([Block(kind: .rule, identity: extras.identity(), parents: [], pieces: [])] + notes.blocks, into: out, source: notes.source)
+    }
+    // the last block's own space below it, which nothing follows to hold
+    if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+    return out
+  }
 
+  /// The footnotes' notes as a numbered list, each ending with an arrow back to its first reference. A note can refer
+  /// to one not referred to before: the notes are read again until no new one comes.
+  private func noteBlocks() -> (blocks: [Block], source: PreviewSource) {
+    var made: [Block] = [], source = PreviewSource("")
+    var count = 0, rounds = 0
+    while count < extras.used.count, rounds < 5 {
+      count = extras.used.count
+      rounds += 1
+      var markdown = ""
+      for (index, label) in extras.used.enumerated() {
+        let marker = "\(index + 1). ", pad = String(repeating: " ", count: marker.count)
+        var lines = (extras.notes[label] ?? "").components(separatedBy: "\n")
+        let back = " [↩](\(PreviewAnchor.url("fnref-\(index + 1)").absoluteString))"
+        if let last = lines.lastIndex(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) { lines[last] += back } else { lines = [back] }
+        markdown += marker + lines[0] + "\n"
+        for line in lines.dropFirst() { markdown += (line.isEmpty ? "" : pad + line) + "\n" }
+      }
+      source = PreviewSource(markdown)
+      extras.callouts = [:]
+      made = decorate(blocks(of: markdown, source: source), source: source, notes: true)
+    }
+    var items = Set<Int>()
+    for index in made.indices {
+      made[index].inNotes = true
+      // the note's first paragraph is where a reference scrolls to
+      for parent in made[index].parents {
+        if case .listItem(let ordinal) = parent.kind, items.insert(parent.identity).inserted { made[index].anchor = "fn-\(ordinal)" }
+      }
+    }
+    return (made, source)
+  }
+
+  /// Sets `blocks` after what `out` holds.
+  private func set(_ blocks: [Block], into out: NSMutableAttributedString, source: PreviewSource) {
+    guard !blocks.isEmpty else { return }
     // the space between two blocks is the larger of what each asks for, with what they are in counted
     var tops: [CGFloat] = [], bottoms: [CGFloat] = []
     for (index, block) in blocks.enumerated() {
@@ -239,12 +308,13 @@ struct PreviewRenderer {
         index = max(end, index + 1)
         continue
       }
-      out.append(set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source))
+      let made = set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source)
+      if let anchor = block.anchor, made.length > 0 {
+        made.addAttribute(.previewAnchor, value: anchor, range: NSRange(location: 0, length: made.length))
+      }
+      out.append(made)
       index += 1
     }
-    // the last block's own space below it, which nothing follows to hold
-    if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
-    return out
   }
 
   /// Where a block's text starts, and the quote bars to its left.
@@ -265,16 +335,38 @@ struct PreviewRenderer {
     return (x, bars, lists, bullets)
   }
 
-  private func set(_ block: Block, spaceBefore: CGFloat, seenItems: inout Set<Int>, source: PreviewSource) -> NSAttributedString {
+  /// The colour of each quote bar a block is beside: the accent, or a callout's own.
+  private func barColors(_ block: Block) -> [NSColor]? {
+    guard !extras.callouts.isEmpty else { return nil }
+    let quotes = block.parents.filter { if case .blockQuote = $0.kind { return true } else { return false } }
+    guard quotes.contains(where: { extras.callouts[$0.identity] != nil }) else { return nil }
+    return quotes.map { extras.callouts[$0.identity]?.color(palette) ?? palette.accent }
+  }
+
+  /// Sets the letters of `range` on `baseline`, and the raised and lowered ones that far above or below it.
+  private static func setBaseline(_ baseline: CGFloat, in out: NSMutableAttributedString, range: NSRange) {
+    out.addAttribute(.baselineOffset, value: baseline, range: range)
+    out.enumerateAttribute(.previewShift, in: range) { value, run, _ in
+      guard let shift = value as? NSNumber else { return }
+      out.addAttribute(.baselineOffset, value: baseline + CGFloat(shift.doubleValue), range: run)
+    }
+  }
+
+  private func set(_ block: Block, spaceBefore: CGFloat, seenItems: inout Set<Int>, source: PreviewSource) -> NSMutableAttributedString {
     let (x, bars, listDepth, bulletDepth) = indent(block)
     let quoted = !bars.isEmpty
-    let textColor = quoted ? palette.textSecondary : palette.text
+    let colors = barColors(block)
+    // a callout's words are the text's, not a quote's fainter ones
+    let inCallout = block.parents.last(where: { if case .blockQuote = $0.kind { return true } else { return false } })
+      .map { extras.callouts[$0.identity] != nil } ?? false
+    let textColor = quoted && !inCallout ? palette.textSecondary : palette.text
     let out = NSMutableAttributedString()
 
     func finish(_ style: NSMutableParagraphStyle, baseline: CGFloat) {
       out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: out.length))
-      out.addAttribute(.baselineOffset, value: baseline, range: NSRange(location: 0, length: out.length))
+      Self.setBaseline(baseline, in: out, range: NSRange(location: 0, length: out.length))
       if quoted { out.addAttribute(.previewQuoteBars, value: bars.map { NSNumber(value: Double($0)) }, range: NSRange(location: 0, length: out.length)) }
+      if let colors { out.addAttribute(.previewQuoteColors, value: colors, range: NSRange(location: 0, length: out.length)) }
     }
 
     switch block.kind {
@@ -287,16 +379,36 @@ struct PreviewRenderer {
       finish(style, baseline: 0)
       return out
 
+    case .toc:
+      // the headings, each a link to it, set in by its level below the largest
+      let top = extras.headings.map(\.level).min() ?? 1
+      for entry in extras.headings where !entry.text.isEmpty {
+        let (style, baseline) = paragraphStyle(fontSize: size, lineFactor: factor)
+        let left = x + CGFloat(entry.level - top) * 1.2 * size
+        style.firstLineHeadIndent = left; style.headIndent = left
+        style.paragraphSpacingBefore = out.length == 0 ? spaceBefore : 0
+        out.append(NSAttributedString(string: entry.text, attributes: [
+          .font: font(size), .foregroundColor: palette.link, .link: PreviewAnchor.url(entry.anchor),
+          .paragraphStyle: style, .baselineOffset: baseline,
+        ]))
+        out.append(NSAttributedString(string: "\n", attributes: [.font: font(size), .paragraphStyle: style]))
+      }
+      if quoted, out.length > 0 { out.addAttribute(.previewQuoteBars, value: bars.map { NSNumber(value: Double($0)) }, range: NSRange(location: 0, length: out.length)) }
+      return out
+
+    case .frontMatter:
+      // small, muted, in the code font, in a box of its own
+      let fontSize = 0.8 * size
+      let colored = NSMutableAttributedString(string: block.pieces.map(\.text).joined() + "\n", attributes: [
+        .font: font(fontSize, mono: true), .foregroundColor: palette.textMuted,
+      ])
+      return boxed(colored, fontSize: fontSize, pad: 10, side: 14, spaceBefore: spaceBefore, x: x, bars: bars, colors: colors)
+
     case .code(let language):
       var code = block.pieces.map(\.text).joined()
       if code.hasSuffix("\n") { code.removeLast() }
       let fontSize = 0.85 * size
       let mono = font(fontSize, mono: true)
-      let pad: CGFloat = 16, side = 1.2 * 16
-      let box = PreviewBox(marginTop: spaceBefore, left: x)
-      let (base, baseline) = paragraphStyle(fontSize: fontSize, lineFactor: factor)
-      base.firstLineHeadIndent = x + side; base.headIndent = x + side; base.tailIndent = -side
-      base.lineBreakMode = .byCharWrapping
       let colored = NSMutableAttributedString()
       if let language, !language.isEmpty, let tokens = CodeHighlighter.shared.tokens(code: code, language: language) {
         for token in tokens {
@@ -308,22 +420,7 @@ struct PreviewRenderer {
         colored.append(NSAttributedString(string: code, attributes: [.font: mono, .foregroundColor: textColor]))
       }
       colored.append(NSAttributedString(string: "\n", attributes: [.font: mono, .foregroundColor: textColor]))
-      // each line is a paragraph: the first holds the room above the letters, the last the room below
-      let ns = colored.string as NSString
-      var location = 0, first = true
-      while location < ns.length {
-        let line = ns.paragraphRange(for: NSRange(location: location, length: 0))
-        let style = base.mutableCopy() as! NSMutableParagraphStyle
-        if first { style.paragraphSpacingBefore = spaceBefore + pad }
-        if NSMaxRange(line) >= ns.length { style.paragraphSpacing = pad }
-        colored.addAttribute(.paragraphStyle, value: style, range: line)
-        first = false
-        location = NSMaxRange(line)
-      }
-      colored.addAttribute(.baselineOffset, value: baseline, range: NSRange(location: 0, length: colored.length))
-      colored.addAttribute(.previewCodeBlock, value: box, range: NSRange(location: 0, length: colored.length))
-      if quoted { colored.addAttribute(.previewQuoteBars, value: bars.map { NSNumber(value: Double($0)) }, range: NSRange(location: 0, length: colored.length)) }
-      return colored
+      return boxed(colored, fontSize: fontSize, pad: 16, side: 1.2 * 16, spaceBefore: spaceBefore, x: x, bars: bars, colors: colors)
 
     case .heading(let level):
       let fontSize = headingSize(level)
@@ -369,7 +466,7 @@ struct PreviewRenderer {
             attachment.bounds = NSRect(x: 0, y: -1, width: side, height: side)
             let made = NSMutableAttributedString(attachment: attachment)
             // a click on it ticks the box in the text, at the place the item's brackets are
-            if let place = source.task(line: first.line, column: first.column) {
+            if !block.inNotes, let place = source.task(line: first.line, column: first.column) {
               made.addAttributes([.previewTask: NSNumber(value: place), .cursor: NSCursor.pointingHand],
                                  range: NSRange(location: 0, length: made.length))
             }
@@ -407,6 +504,33 @@ struct PreviewRenderer {
     }
   }
 
+  /// Lines in a box of their own, `pad` above and below them and `side` at either side: a code block, the front matter.
+  private func boxed(_ colored: NSMutableAttributedString, fontSize: CGFloat, pad: CGFloat, side: CGFloat, spaceBefore: CGFloat,
+                     x: CGFloat, bars: [CGFloat], colors: [NSColor]?) -> NSMutableAttributedString {
+    let box = PreviewBox(marginTop: spaceBefore, left: x)
+    let (base, baseline) = paragraphStyle(fontSize: fontSize, lineFactor: factor)
+    base.firstLineHeadIndent = x + side; base.headIndent = x + side; base.tailIndent = -side
+    base.lineBreakMode = .byCharWrapping
+    // each line is a paragraph: the first holds the room above the letters, the last the room below
+    let ns = colored.string as NSString
+    var location = 0, first = true
+    while location < ns.length {
+      let line = ns.paragraphRange(for: NSRange(location: location, length: 0))
+      let style = base.mutableCopy() as! NSMutableParagraphStyle
+      if first { style.paragraphSpacingBefore = spaceBefore + pad }
+      if NSMaxRange(line) >= ns.length { style.paragraphSpacing = pad }
+      colored.addAttribute(.paragraphStyle, value: style, range: line)
+      first = false
+      location = NSMaxRange(line)
+    }
+    let all = NSRange(location: 0, length: colored.length)
+    colored.addAttribute(.baselineOffset, value: baseline, range: all)
+    colored.addAttribute(.previewCodeBlock, value: box, range: all)
+    if !bars.isEmpty { colored.addAttribute(.previewQuoteBars, value: bars.map { NSNumber(value: Double($0)) }, range: all) }
+    if let colors { colored.addAttribute(.previewQuoteColors, value: colors, range: all) }
+    return colored
+  }
+
   private func appendInline(_ pieces: [Piece], to out: NSMutableAttributedString, size: CGFloat, weight: EditorTheme.Weight,
                             color: NSColor, kern: CGFloat, literal: Bool = false) {
     for piece in pieces {
@@ -414,18 +538,32 @@ struct PreviewRenderer {
         appendImage(url, alt: piece.text, to: out, size: size, color: color, link: piece.link)
         continue
       }
+      if let symbol = piece.symbol {
+        appendSymbol(symbol, to: out, size: size, color: piece.color ?? color)
+        continue
+      }
       var text = piece.text
       if piece.inline.contains(.softBreak) { text = " " }
       if piece.inline.contains(.lineBreak) { text = "\u{2028}" }
       if literal, text.hasSuffix("\n") { text.removeLast() }
       let code = piece.inline.contains(.code)
+      let decoration = piece.decoration
+      let key = decoration.contains(.key)
+      var letters = code ? 0.88 * size : key ? 0.85 * size : size
+      if !decoration.isDisjoint(with: [.superscript, .subscript]) { letters *= 0.75 } else if decoration.contains(.small) { letters *= 0.85 }
+      let bold = piece.inline.contains(.stronglyEmphasized) || decoration.contains(.bold)
       var attributes: [NSAttributedString.Key: Any] = [
-        .font: font(code ? 0.88 * size : size, weight: piece.inline.contains(.stronglyEmphasized) ? .bold : weight,
-                    italic: piece.inline.contains(.emphasized), mono: code),
-        .foregroundColor: color,
+        .font: font(letters, weight: bold ? .bold : weight, italic: piece.inline.contains(.emphasized), mono: code || key),
+        .foregroundColor: piece.color ?? color,
       ]
       if kern != 0 { attributes[.kern] = kern }
       if code { attributes[.previewInlineCode] = true }
+      if key { attributes[.previewKey] = true }
+      if decoration.contains(.highlight) { attributes[.previewHighlight] = true }
+      if decoration.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+      if decoration.contains(.superscript) { attributes[.previewShift] = 0.35 * size }
+      if decoration.contains(.subscript) { attributes[.previewShift] = -0.2 * size }
+      if let anchor = piece.anchor { attributes[.previewAnchor] = anchor }
       if piece.inline.contains(.strikethrough) {
         attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
         attributes[.foregroundColor] = color.withAlphaComponent(color.alphaComponent * 0.6)
@@ -436,6 +574,17 @@ struct PreviewRenderer {
       }
       out.append(NSAttributedString(string: text, attributes: attributes))
     }
+  }
+
+  /// An SF Symbol as tall as the letters, in `color`.
+  private func appendSymbol(_ name: String, to out: NSMutableAttributedString, size: CGFloat, color: NSColor) {
+    let configuration = NSImage.SymbolConfiguration(pointSize: size, weight: .semibold).applying(.init(paletteColors: [color]))
+    guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(configuration) else { return }
+    let attachment = NSTextAttachment()
+    attachment.image = image
+    let letters = font(size)
+    attachment.bounds = NSRect(x: 0, y: ((letters.capHeight - image.size.height) / 2).rounded(), width: image.size.width, height: image.size.height)
+    out.append(NSAttributedString(attachment: attachment))
   }
 
   private func appendImage(_ url: URL, alt: String, to out: NSMutableAttributedString, size: CGFloat, color: NSColor, link: URL?) {
@@ -507,7 +656,7 @@ struct PreviewRenderer {
       appendInline(cell.pieces, to: text, size: size, weight: header ? .semibold : .regular, color: palette.text, kern: 0)
       text.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
       text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-      text.addAttribute(.baselineOffset, value: baseline, range: NSRange(location: 0, length: text.length))
+      Self.setBaseline(baseline, in: text, range: NSRange(location: 0, length: text.length))
       out.append(text)
     }
     return out
