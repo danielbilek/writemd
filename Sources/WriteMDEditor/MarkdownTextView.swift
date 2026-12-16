@@ -861,21 +861,68 @@ open class MarkdownTextView: VimTextView {
 
   // MARK: pictures and files, pasted and dropped
 
-  /// Writes pictures where the document keeps them and gives back the Markdown of each, `![name](path)`, in their
-  /// order, leaving out any it could not write. Without it, pictures are pasted and dropped as AppKit does it.
-  public var storePictures: (([PictureSource]) -> [String])?
+  /// Writes pictures where the document keeps them, away from the main thread, then hands back the Markdown of each,
+  /// `![name](path)`, in their order, leaving out any it could not write (and telling the person of those). Returns
+  /// false when none could even be begun. Without it, pictures are pasted and dropped as AppKit does it.
+  public var storePictures: (([PictureSource], @escaping @MainActor ([String]) -> Void) -> Bool)?
   /// Opens Markdown and text files dropped on the editor, each as ⌘O would. Without it they are AppKit's.
   public var openDocuments: (([URL]) -> Void)?
+  /// Whether pictures pasted or dropped are still being written, their links not yet put in.
+  public var isWritingPictures: Bool { !pendingPictures.isEmpty }
+
+  /// Where the links of pictures still being written go: what was selected when they were pasted, or the place they
+  /// were dropped at, followed through the changes made meanwhile. Each by its own number.
+  private var pendingPictures: [Int: (range: NSRange, onLinesOfTheirOwn: Bool)] = [:]
+  private var nextPending = 0
+
+  /// Follows the places of pictures being written through a change of `removed` units at `location` to `inserted`.
+  /// Text put in where a picture's link is to go goes after it; a change inside a selection a paste is to replace
+  /// leaves the place where the change began.
+  private func remapPendingPictures(location: Int, removed: Int, inserted: Int) {
+    guard !pendingPictures.isEmpty else { return }
+    for (id, pending) in pendingPictures {
+      var range = pending.range
+      if location >= NSMaxRange(range) {
+        // after it, or put in right where it is: it stays
+      } else if location + removed <= range.location {
+        range.location += inserted - removed
+      } else {
+        range = NSRange(location: min(range.location, location), length: 0)
+      }
+      pendingPictures[id] = (range, pending.onLinesOfTheirOwn)
+    }
+  }
+
+  /// Pictures handed to `storePictures`, their links put in at `range` once they are written. False when none could
+  /// be begun.
+  private func writePictures(_ sources: [PictureSource], at range: NSRange, onLinesOfTheirOwn: Bool) -> Bool {
+    guard let storePictures else { return false }
+    let id = nextPending
+    nextPending += 1
+    pendingPictures[id] = (range, onLinesOfTheirOwn)
+    let begun = storePictures(sources) { [weak self] links in self?.picturesWritten(id, links: links) }
+    if !begun { pendingPictures[id] = nil }
+    return begun
+  }
+
+  /// The links of pictures now written, put in where they were to go as one step of undo. The caret goes after them
+  /// when it has not moved since; else it stays by the letters it is by.
+  private func picturesWritten(_ id: Int, links: [String]) {
+    guard let pending = pendingPictures.removeValue(forKey: id), !links.isEmpty,
+          NSMaxRange(pending.range) <= (string as NSString).length else { return }
+    let selection = selectedRange()
+    put(links, at: pending.range, onLinesOfTheirOwn: pending.onLinesOfTheirOwn, keeping: selection == pending.range ? nil : selection)
+  }
 
   /// ⌘V: pictures on the clipboard (a screenshot, a picture copied, picture files copied in Finder) are kept with the
   /// document and linked at the caret; text, and anything else, is pasted as it always was. In every vim mode alike.
   open override func paste(_ sender: Any?) {
     let pasteboard = VimTextView.pasteboard
-    if isEditable, let storePictures {
+    if isEditable, storePictures != nil {
       let sources = PastedContent(pasteboard).pastedPictures(from: pasteboard)
-      let links = sources.isEmpty ? [] : storePictures(sources)
-      if !links.isEmpty {
-        put(links, at: selectedRange(), onLinesOfTheirOwn: false)
+      if !sources.isEmpty {
+        // pictures that cannot be kept are told of, never pasted as AppKit would paste them (a file's name)
+        _ = writePictures(sources, at: selectedRange(), onLinesOfTheirOwn: false)
         return
       }
     }
@@ -907,7 +954,7 @@ open class MarkdownTextView: VimTextView {
     let content = PastedContent(pasteboard)
     let documents = openDocuments == nil ? [] : content.documents
     let pictures = storePictures == nil ? [] : content.droppedPictures(from: pasteboard)
-    // a web address alone, dragged from a browser: linked, and nothing downloaded
+    // a picture's web address alone, dragged from a browser: linked, and nothing downloaded
     let webAddress = content.hasFiles || content.pictureData != nil ? nil : content.webAddress
     guard !documents.isEmpty || !pictures.isEmpty || webAddress != nil else { return nil }
     return DropPlan(documents: documents, pictures: pictures, webAddress: webAddress)
@@ -917,28 +964,31 @@ open class MarkdownTextView: VimTextView {
   public func takesDrop(_ pasteboard: NSPasteboard) -> Bool { plan(for: pasteboard) != nil }
 
   /// Takes a drop: its Markdown and text files are opened, and its pictures are kept with the document and linked,
-  /// each on a line of its own, at `location`, or at the caret when it is nil (a drop on the preview). One step of
-  /// undo. False, with nothing done, when the drop is not one the editor takes.
+  /// each on a line of its own, at `location`, or at the caret when it is nil (a drop on the preview), once they are
+  /// written. One step of undo. False, with nothing done, when the drop is not one the editor takes, or when none of
+  /// its pictures could be begun and it brings nothing else.
   @discardableResult
   public func takeDrop(_ pasteboard: NSPasteboard, at location: Int?) -> Bool {
     guard let plan = plan(for: pasteboard) else { return false }
-    var links = plan.pictures.isEmpty ? [] : storePictures?(plan.pictures) ?? []
+    let at = NSRange(location: min(location ?? selectedRange().location, (string as NSString).length), length: 0)
+    var taken = false
+    if !plan.pictures.isEmpty { taken = writePictures(plan.pictures, at: at, onLinesOfTheirOwn: true) }
     if let address = plan.webAddress {
       let target = address.absoluteString
-      links.append("![](\(target.contains("(") || target.contains(")") ? "<\(target)>" : target))")
+      put(["![](\(target.contains("(") || target.contains(")") ? "<\(target)>" : target))"], at: at, onLinesOfTheirOwn: true)
+      taken = true
     }
-    if !links.isEmpty {
-      let at = min(location ?? selectedRange().location, (string as NSString).length)
-      put(links, at: NSRange(location: at, length: 0), onLinesOfTheirOwn: true)
+    if !plan.documents.isEmpty {
+      openDocuments?(plan.documents)
+      taken = true
     }
-    if !plan.documents.isEmpty { openDocuments?(plan.documents) }
-    return true
+    return taken
   }
 
   /// Pictures' Markdown put in at `range` as one step of undo, by the path the app's own commands take (vim's too),
-  /// with the caret after the last. A drop's go on lines of their own; a paste's go where the caret is, one to a line
-  /// when there are several.
-  private func put(_ links: [String], at range: NSRange, onLinesOfTheirOwn: Bool) {
+  /// with the caret after the last, or `keeping` a selection where it is, moved with the text. A drop's go on lines of
+  /// their own; a paste's go where the caret is, one to a line when there are several.
+  private func put(_ links: [String], at range: NSRange, onLinesOfTheirOwn: Bool, keeping kept: NSRange? = nil) {
     let text = string as NSString
     let body = links.joined(separator: "\n")
     var before = "", after = ""
@@ -946,8 +996,13 @@ open class MarkdownTextView: VimTextView {
       if range.location > 0, !MarkdownHighlighter.isLineBreak(text.character(at: range.location - 1)) { before = "\n" }
       if NSMaxRange(range) < text.length, !MarkdownHighlighter.isLineBreak(text.character(at: NSMaxRange(range))) { after = "\n" }
     }
-    let caret = range.location + (before + body).utf16.count
-    replaceAsCommand(range, with: before + body + after, selecting: NSRange(location: caret, length: 0))
+    let inserted = before + body + after
+    var selection = NSRange(location: range.location + (before + body).utf16.count, length: 0)
+    if var kept {
+      if kept.location >= NSMaxRange(range) { kept.location += inserted.utf16.count - range.length }
+      selection = kept
+    }
+    replaceAsCommand(range, with: inserted, selecting: selection)
   }
 
   private func isOwnDrag(_ sender: NSDraggingInfo) -> Bool { (sender.draggingSource as AnyObject?) === self }
@@ -1266,6 +1321,7 @@ open class MarkdownTextView: VimTextView {
     guard editedMask.contains(.editedCharacters) else { return }
     remapCorrections(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     remapTypedPairs(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
+    remapPendingPictures(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     editCount += 1
     // what was stale before this change, moved with the text
     if var stale = staleStyles {

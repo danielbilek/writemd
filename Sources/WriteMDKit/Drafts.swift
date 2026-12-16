@@ -2,8 +2,9 @@
    file of its own, in the "drafts" folder beside the settings, written a second after the typing stops. The next launch
    opens the drafts still there as untitled windows again. A draft goes when its text is saved to a file, when the
    person chooses Don't Save, and when its window is emptied. The pictures pasted into an untitled text are kept beside
-   its draft, in a folder of their own (DocumentPictures.swift): its first save moves them beside the file, Don't Save
-   deletes them, and so does closing the window once its text is empty. */
+   its draft, in a folder of their own (DocumentPictures.swift): its first save copies them beside the file. The folder
+   goes to the Trash, never deleted, once no window names it: when the window closes, on Don't Save, or at the next
+   launch for one nothing uses. */
 import Foundation
 
 struct Drafts {
@@ -27,8 +28,13 @@ struct Drafts {
   /// The folder the pictures of draft `id` are kept in: `<id>.assets`, beside it.
   func pictures(_ id: String) -> URL { folder.appendingPathComponent(id + ".assets", isDirectory: true) }
 
-  func removePictures(id: String) {
-    try? FileManager.default.removeItem(at: pictures(id))
+  /// Where a folder no longer needed goes: the Trash, never deleted outright. The tests keep their own.
+  static var moveToTrash: @MainActor (URL) -> Void = { url in _ = try? FileManager.default.trashItem(at: url, resultingItemURL: nil) }
+
+  /// The folders of pictures there are, whatever draft they were kept for.
+  func pictureFolders() -> [URL] {
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    return names.filter { $0.hasSuffix(".assets") }.sorted().map { folder.appendingPathComponent($0, isDirectory: true) }
   }
 
   /// The drafts there are, the one last written last, so that its window ends up in front.

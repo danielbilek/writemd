@@ -16,10 +16,11 @@ public struct PastedContent {
   public static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "svg"]
   /// The kinds of file Write.md opens, as ⌘O does.
   public static let documentExtensions: Set<String> = ["md", "markdown", "txt", "mdx"]
-  /// A picture's bytes, in the order they are preferred: PNG first, which is written as it is.
+  /// A picture's bytes, in the order they are preferred: the formats kept as they are first (GIF with all its frames,
+  /// JPEG, PNG), then those written as PNG (TIFF, which a screenshot or Safari gives beside them, HEIC, WebP).
   public static let pictureDataTypes: [NSPasteboard.PasteboardType] = [
-    .png, .tiff, NSPasteboard.PasteboardType(UTType.jpeg.identifier), NSPasteboard.PasteboardType(UTType.heic.identifier),
-    NSPasteboard.PasteboardType(UTType.gif.identifier), NSPasteboard.PasteboardType(UTType.webP.identifier),
+    NSPasteboard.PasteboardType(UTType.gif.identifier), NSPasteboard.PasteboardType(UTType.jpeg.identifier), .png, .tiff,
+    NSPasteboard.PasteboardType(UTType.heic.identifier), NSPasteboard.PasteboardType(UTType.webP.identifier),
   ]
   /// What a view that takes pictures and files registers for.
   public static let draggedTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL] + pictureDataTypes
@@ -29,7 +30,8 @@ public struct PastedContent {
   public var otherFiles: [URL] = []
   /// The type of the picture's bytes, when there are some.
   public var pictureData: NSPasteboard.PasteboardType?
-  /// A web address with nothing else of a picture.
+  /// The web address of a picture (its path ends in a picture's extension), with nothing else of a picture. The
+  /// address of a page is not one: it is dropped as text, as AppKit drops it.
   public var webAddress: URL?
   public var hasText = false
 
@@ -42,10 +44,12 @@ public struct PastedContent {
       else if Self.documentExtensions.contains(kind) { documents.append(url) }
       else { otherFiles.append(url) }
     }
-    pictureData = pasteboard.availableType(from: Self.pictureDataTypes)
+    let types = pasteboard.types ?? []
+    pictureData = Self.pictureDataTypes.first { types.contains($0) }
     hasText = pasteboard.availableType(from: [.string]) != nil
     if urls.isEmpty, let address = pasteboard.string(forType: .URL).flatMap(URL.init(string:)),
-       ["http", "https"].contains(address.scheme?.lowercased() ?? ""), address.host?.isEmpty == false {
+       ["http", "https"].contains(address.scheme?.lowercased() ?? ""), address.host?.isEmpty == false,
+       Self.pictureExtensions.contains(address.pathExtension.lowercased()) {
       webAddress = address
     }
   }
