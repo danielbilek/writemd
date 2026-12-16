@@ -119,6 +119,31 @@ final class FindPanel: NSView {
 
   required init?(coder: NSCoder) { fatalError() }
 
+  // MARK: the pointer
+
+  /// Over the panel the text under it does not set the pointer (MarkdownTextView.isCovered): the panel does, a hand over
+  /// a button that can be pressed, the I-beam over a field, the arrow elsewhere.
+  override func updateTrackingAreas() {
+    super.updateTrackingAreas()
+    trackingAreas.forEach(removeTrackingArea)
+    addTrackingArea(NSTrackingArea(rect: .zero, options: [.cursorUpdate, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+  }
+
+  override func cursorUpdate(with event: NSEvent) { pointer(for: event).set() }
+  override func mouseMoved(with event: NSEvent) { pointer(for: event).set() }
+
+  /// The pointer the panel shows where the event is.
+  func pointer(for event: NSEvent) -> NSCursor {
+    let point = superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+    var view = hitTest(point)
+    while let current = view, current !== self {
+      if let button = current as? NSButton { return button.isEnabled ? .pointingHand : .arrow }
+      if current is NSTextField || current is NSTextView { return .iBeam }
+      view = current.superview
+    }
+    return .arrow
+  }
+
   // MARK: the look
 
   /// The profile's colours: its background, see-through and over glass when the profile is, its text and its accent.

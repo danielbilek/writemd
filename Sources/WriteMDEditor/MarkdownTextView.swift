@@ -175,6 +175,17 @@ public enum FindActions {
   }
 }
 
+public extension NSView {
+  /// Another view is over this one where the event is, such as the find panel floating over the text: that view picks
+  /// the pointer there, and this one leaves it alone.
+  func isCovered(at event: NSEvent) -> Bool {
+    guard let content = window?.contentView else { return false }
+    let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
+    guard let hit = content.hitTest(point) else { return false }
+    return hit !== self && !hit.isDescendant(of: self)
+  }
+}
+
 open class MarkdownTextView: VimTextView {
   open override class var setsUpPlainTextLook: Bool { false }
 
@@ -846,6 +857,17 @@ open class MarkdownTextView: VimTextView {
       if character == ")" { depth -= 1; if depth < 0 { balanced = false } }
     }
     return balanced && depth == 0 ? text : "<\(text)>"
+  }
+
+  // the pointer: the text's I-beam, but not where another view is over the text (the find panel picks its own there)
+  open override func mouseMoved(with event: NSEvent) {
+    if isCovered(at: event) { return }
+    super.mouseMoved(with: event)
+  }
+
+  open override func cursorUpdate(with event: NSEvent) {
+    if isCovered(at: event) { return }
+    super.cursorUpdate(with: event)
   }
 
   open override func mouseDown(with event: NSEvent) {

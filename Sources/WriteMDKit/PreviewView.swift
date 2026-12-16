@@ -148,11 +148,13 @@ public final class PreviewTextView: NSTextView {
 
   /// The pointer is a hand over a box, as over a link: set after the text view has set its own.
   public override func mouseMoved(with event: NSEvent) {
+    if isCovered(at: event) { return }   // the find panel over the text picks its own pointer
     super.mouseMoved(with: event)
     if task(at: convert(event.locationInWindow, from: nil)) != nil { NSCursor.pointingHand.set() }
   }
 
   public override func cursorUpdate(with event: NSEvent) {
+    if isCovered(at: event) { return }
     super.cursorUpdate(with: event)
     if task(at: convert(event.locationInWindow, from: nil)) != nil { NSCursor.pointingHand.set() }
   }

@@ -512,6 +512,37 @@ import Testing
 
   // MARK: where the panel is
 
+  /// The pointer over the panel: a hand over its buttons, the I-beam over its fields, the arrow over the rest, and the
+  /// text under the panel does not put its I-beam back while the pointer moves over it.
+  @Test func overThePanelsButtonsThePointerIsAHand() async throws {
+    controller.textView.load("Some text to find in.\n")
+    await choose("Find and Replace...")
+    let root = controller.window.contentView!
+    root.layoutSubtreeIfNeeded()
+    func moved(over view: NSView, at offset: NSPoint = .zero) -> NSEvent {
+      let frame = view.convert(view.bounds, to: nil)
+      let point = NSPoint(x: frame.midX + offset.x, y: frame.midY + offset.y)
+      return NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0,
+                                windowNumber: controller.window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+    }
+    // as AppKit sends them: the panel's area hears the pointer come in, then the text under it hears it move
+    func pointer(over view: NSView) -> NSCursor {
+      let event = moved(over: view)
+      panel.cursorUpdate(with: event)
+      controller.textView.mouseMoved(with: event)
+      return NSCursor.current
+    }
+    for button in [panel.disclosureButton, panel.caseButton, panel.regexButton, panel.previousButton, panel.nextButton,
+                   panel.closeButton, panel.replaceButton, panel.replaceAllButton] {
+      #expect(pointer(over: button) == .pointingHand, "\(button.accessibilityLabel() ?? button.title)")
+    }
+    #expect(pointer(over: panel.searchField) == .iBeam)
+    #expect(pointer(over: panel.replaceField) == .iBeam)
+    // the text where the panel is not over it is the text's own
+    #expect(!controller.textView.isCovered(at: moved(over: controller.textView, at: NSPoint(x: -100, y: 0))))
+    #expect(controller.textView.isCovered(at: moved(over: panel.closeButton)))
+  }
+
   @Test func thePanelFloatsAtTheTopRightUnderTheStripAndTheTextDoesNotMove() async throws {
     controller.textView.load("# First line\n\ntext\n")
     controller.window.layoutIfNeeded()
