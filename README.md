@@ -11,4 +11,6 @@ Pictures for the pull request from `feature/formatting-autopair`, made by `Tests
 - `10-pair-closed.png`: typing `Friday"` and `)` steps over the closing quote and bracket: `(by "Friday")`.
 - `11-star-before.png`, `12-star-after.png`: "today" selected, then `*` typed: `*today*`, still selected.
 - `13-format-menu.png`: the Format menu and its shortcuts.
+- `14-paren-wrap-before.png`, `15-paren-wrap-after.png`: "today" selected, then `(` typed: `(today)`, still selected. Brackets and quotes wrap a selection as the Markdown marks do.
+- `16-list-before.png`, `17-list-after.png`: two list items selected, then ⌘B: each item bold on its own line, the bullets outside the marks.
 - `bold-toggle-italic.gif`: a word selected, ⌘B, ⌘B again, ⌘I, 1.5 seconds a picture.
