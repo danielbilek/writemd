@@ -179,17 +179,21 @@ import WriteMDEditor
     #expect(pictures.count == 2)
   }
 
+  /// Save As to another folder: the paths are read from the new folder, and a picture the text showed is still the
+  /// one it shows, its path written again from there (DocumentPictures.carryPictures), not another of the same name.
   @Test func saveAsToAnotherFolderFindsThePicturesThere() async throws {
     let first = folder.appendingPathComponent("first"), second = folder.appendingPathComponent("second")
     try Self.png(first.appendingPathComponent("img.png"), width: 41, height: 31)
     try Self.png(second.appendingPathComponent("img.png"), width: 50, height: 40)
-    let path = file("first/note.md", "![pic](img.png)\n")
+    try Self.png(second.appendingPathComponent("only-there.png"), width: 52, height: 42)
+    let path = file("first/note.md", "![pic](img.png)\n\n![other](only-there.png)\n")
     controller.toggleSplitView()
     controller.open(path: path)
     #expect(await wait { pictures == [NSSize(width: 41, height: 31)] }, "\(pictures)")
     controller.chooseSaveLocation = { second.appendingPathComponent("copy.md") }
     #expect(controller.saveAs())
-    #expect(await wait { pictures == [NSSize(width: 50, height: 40)] }, "\(pictures)")
+    #expect(controller.textView.string == "![pic](../first/img.png)\n\n![other](only-there.png)\n")
+    #expect(await wait { pictures == [NSSize(width: 41, height: 31), NSSize(width: 52, height: 42)] }, "\(pictures)")
   }
 
   @Test func openingAnotherFileFindsItsOwnPictures() async throws {

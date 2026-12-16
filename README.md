@@ -71,7 +71,8 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 - **Three views:** Write in the unified editor, open a rendered preview, or use split view. Editor and preview share the same text column, so nothing jumps when you switch.
 - **Tidy Markdown:** A long list item or quote wraps under its own text, not under the dash, and a fenced code block reads as one even block.
 - **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, correction count, and Vim mode.
-- **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows.
+- **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows. Drop a Markdown file onto a window to open it.
+- **Paste and drop pictures:** Paste a screenshot or a copied picture with `⌘V`, or drop pictures onto the editor or the preview. They are kept in a folder beside the document (`notes.md` keeps them in `notes.assets/`) and linked by a relative path, so the preview shows them at once. A picture already in the document's folder is linked where it is.
 - **Optional agent access:** Let an AI agent on your Mac edit your open document or build you a profile. See below.
 
 <table>

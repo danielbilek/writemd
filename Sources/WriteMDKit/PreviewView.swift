@@ -133,6 +133,33 @@ public final class PreviewTextView: NSTextView {
   @objc func undo(_ sender: Any?) { _ = editor?.tryToPerform(Self.undoAction, with: sender) }
   @objc func redo(_ sender: Any?) { _ = editor?.tryToPerform(Self.redoAction, with: sender) }
 
+  // MARK: drops
+
+  /// Pictures and Markdown files dropped on the preview are the editor's: the pictures go in at its caret.
+  private var dropTarget: MarkdownTextView? { editor as? MarkdownTextView }
+
+  public override var acceptableDragTypes: [NSPasteboard.PasteboardType] { PastedContent.draggedTypes }
+
+  /// Registered whether or not the text is editable, which it never is here.
+  public override func updateDragTypeRegistration() { registerForDraggedTypes(PastedContent.draggedTypes) }
+
+  public override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    dropTarget?.takesDrop(sender.draggingPasteboard) == true ? .copy : super.draggingEntered(sender)
+  }
+
+  public override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    dropTarget?.takesDrop(sender.draggingPasteboard) == true ? .copy : super.draggingUpdated(sender)
+  }
+
+  public override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    dropTarget?.takesDrop(sender.draggingPasteboard) == true || super.prepareForDragOperation(sender)
+  }
+
+  public override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    if dropTarget?.takeDrop(sender.draggingPasteboard, at: nil) == true { return true }
+    return super.performDragOperation(sender)
+  }
+
   /// The task box at a point in the view, as the place of its brackets in the Markdown text; nil where there is none.
   func task(at point: NSPoint) -> Int? {
     guard let layout = layoutManager, let container = textContainer, let storage = textStorage, storage.length > 0 else { return nil }

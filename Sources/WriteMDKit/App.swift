@@ -164,6 +164,11 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.closed(closed) }
     controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
+    controller.onOpenFiles = { [weak self] paths, window in self?.openDropped(paths, on: window) }
+    controller.textsOfOtherWindows = { [weak self, weak controller] in
+      guard let self else { return [] }
+      return self.controllers.filter { $0 !== controller }.map(\.textView.string)
+    }
     controllers.append(controller)
     controller.statusBar.agentConnected = agentClients > 0
     if visibly { controller.showWindow() }
@@ -289,6 +294,13 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     return made
   }
 
+  /// Markdown and text files dropped on a window, each opened as ⌘O opens it: the first in that window when it is an
+  /// empty untitled one, the others in windows of their own. Shown when the window dropped on is (the tests' are not).
+  func openDropped(_ paths: [String], on window: DocumentWindowController) {
+    let visibly = window.window.isVisible
+    for path in paths { open(path: path, from: window, visibly: visibly) }
+  }
+
   /// The window in front: the one with the keys, or the one that came to the front last.
   var frontController: DocumentWindowController? { keyController ?? windowsBackToFront.last }
 
@@ -388,6 +400,23 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     // a window asking already: that question is answered first
     guard !controllers.contains(where: \.isAsking) else { return .terminateCancel }
+    // pictures still being written are put in first, so that what is saved has their links
+    let writing = controllers.filter(\.isWritingPictures)
+    if !writing.isEmpty {
+      var left = writing.count
+      for controller in writing {
+        controller.whenPicturesWritten { [weak self] in
+          left -= 1
+          guard left == 0, let self else { return }
+          switch self.applicationShouldTerminate(sender) {
+          case .terminateNow: self.replyToQuit(true)
+          case .terminateCancel: self.replyToQuit(false)
+          default: break   // asking: the questions reply
+          }
+        }
+      }
+      return .terminateLater
+    }
     // the windows as they are before the questions close any: those saved to a file in answer come back too
     let atQuit = windowsBackToFront
     var waiting = controllers.filter { !$0.saveWithoutAsking() }

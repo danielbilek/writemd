@@ -16,6 +16,28 @@ final class ColorView: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// The window's whole content: pictures and Markdown files dropped anywhere the editor and the preview are not (the
+/// strip at the top, the status bar) go to the editor, the pictures in at its caret.
+final class WindowDropView: NSView {
+  weak var editor: MarkdownTextView?
+
+  init() {
+    super.init(frame: .zero)
+    registerForDraggedTypes(PastedContent.draggedTypes)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    editor?.takesDrop(sender.draggingPasteboard) == true ? .copy : []
+  }
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    editor?.takesDrop(sender.draggingPasteboard) == true ? .copy : []
+  }
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    editor?.takeDrop(sender.draggingPasteboard, at: nil) ?? false
+  }
+}
+
 public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// The strip at the top: as tall as the system makes this window's title area, so that the three buttons, which the
   /// system places, are in the middle of it. 40 points where it cannot be measured.
@@ -94,7 +116,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var draftID = UUID().uuidString.lowercased()
   private var drafts: Drafts { Drafts(store: store) }
   /// An untitled window with nothing typed in it: a file opened from it goes into it, not into a window beside it.
-  var isEmptyUntitled: Bool { path == nil && textView.string.isEmpty }
+  /// One with a picture still being written for it is not empty: the picture's link is still to come.
+  var isEmptyUntitled: Bool { path == nil && textView.string.isEmpty && !isWritingPictures }
   public var isDirty: Bool { !Self.same(textView.textStorage?.string ?? textView.string, savedContent) }
 
   static func same(_ text: String, _ other: NSString?) -> Bool {
@@ -108,6 +131,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var vimMode: Bool
 
   var onClose: ((DocumentWindowController) -> Void)?
+  /// Markdown and text files dropped on the window: the app opens each, one document to a window.
+  var onOpenFiles: (([String], DocumentWindowController) -> Void)?
+  /// The texts of the app's other windows: a draft's pictures one of them still names are not put in the Trash.
+  var textsOfOtherWindows: (() -> [String])?
   /// After what the app keeps of this window for its next launch has changed: the file it shows, its draft, or that
   /// it came to the front.
   var onPlaceChange: ((DocumentWindowController) -> Void)?
@@ -126,6 +153,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// Asks whether to save the changes, in a sheet on the window; `couldNotWrite` is true when the text's own file could
   /// not be written. The tests answer it themselves.
   var askToSave: @MainActor (DocumentWindowController, _ couldNotWrite: Bool, @escaping (SaveAnswer) -> Void) -> Void = DocumentWindowController.askWithSheet
+  /// Tells the person of a problem they should know of, such as a picture that could not be kept, in a sheet on the
+  /// window. The tests listen themselves.
+  var tellPerson: @MainActor (DocumentWindowController, String, String) -> Void = DocumentWindowController.tellWithSheet
+  static func tellWithSheet(_ controller: DocumentWindowController, message: String, detail: String) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.informativeText = detail
+    alert.beginSheetModal(for: controller.window)
+  }
   /// Where Save As puts the text: what the save panel chose, nil when it was cancelled. The tests choose it themselves.
   var chooseSaveLocation: @MainActor () -> URL? = {
     let panel = NSSavePanel()
@@ -204,7 +240,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   // MARK: views
 
   private func buildViews() {
-    let root = NSView()
+    let root = WindowDropView()
+    root.editor = textView
     root.wantsLayer = true
     window.contentView = root
 
@@ -332,6 +369,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       DispatchQueue.main.async { self?.textChanged() }
     }
     textView.onModeChange = { [weak self] _ in self?.showVimMode() }
+    // pictures pasted and dropped are kept beside the document; Markdown files dropped open in windows of their own
+    textView.storePictures = { [weak self] sources, done in
+      guard let self else { return false }
+      return self.store(sources, then: done)
+    }
+    textView.openDocuments = { [weak self] urls in
+      guard let self else { return }
+      self.onOpenFiles?(urls.map(\.path), self)
+    }
     textView.onCorrectionClick = { [weak self] correction, point in self?.showCorrectionPopup(correction, at: point) }
     statusBar.onLanguageClick = { [weak self] place in self?.showLanguageMenu(at: place) }
     observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -906,11 +952,81 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
+  /// Where the pictures pasted and dropped into this text are kept.
+  var pictures: DocumentPictures { DocumentPictures(documentPath: path, draftFolder: drafts.pictures(draftID)) }
+
+  /// Pictures pasted or dropped, written away from the main thread; `done` is handed the Markdown of those written. The
+  /// person is told of any that could not be. False, and told, when none could even be read.
+  private func store(_ sources: [PictureSource], then done: @escaping @MainActor ([String]) -> Void) -> Bool {
+    let pictures = self.pictures
+    let (jobs, unreadable) = pictures.jobs(for: sources)
+    guard !jobs.isEmpty else {
+      tellPicturesNotKept(unreadable, problem: nil)
+      return false
+    }
+    writesInProgress += 1
+    Task { @MainActor [weak self] in
+      let results = await DocumentPictures.writer.perform(jobs, for: pictures)
+      var links: [String] = [], failed = unreadable, problem: Error?
+      for result in results {
+        switch result {
+        case .success(let link): links.append(link)
+        case .failure(let error):
+          failed += 1
+          problem = problem ?? error
+        }
+      }
+      if failed > 0 { self?.tellPicturesNotKept(failed, problem: problem) }
+      done(links)
+      self?.writeEnded()
+    }
+    return true
+  }
+
+  /// Pictures being written for this window now, their links not yet put in (or let go, when the window has shown
+  /// another file since).
+  private var writesInProgress = 0
+  var isWritingPictures: Bool { writesInProgress > 0 }
+  private var waitingForWrites: [@MainActor () -> Void] = []
+
+  /// `then` once no picture is being written for this window: at once when none is. Saving, closing and quitting wait
+  /// so, and save the text with the links of the pictures in it.
+  func whenPicturesWritten(_ then: @escaping @MainActor () -> Void) {
+    guard isWritingPictures else { then(); return }
+    waitingForWrites.append(then)
+  }
+
+  private func writeEnded() {
+    writesInProgress -= 1
+    guard writesInProgress == 0 else { return }
+    let waiting = waitingForWrites
+    waitingForWrites = []
+    waiting.forEach { $0() }
+  }
+
+  private func tellPicturesNotKept(_ count: Int, problem: Error?) {
+    tellPerson(self, count == 1 ? "1 picture could not be kept with the document." : "\(count) pictures could not be kept with the document.",
+               problem?.localizedDescription ?? "Its contents could not be read.")
+  }
+
+  /// The draft's pictures to the Trash, unless a text still names them: another window's, or with `countingOwnText`
+  /// this one's (a file saved while a picture could not be copied beside it).
+  private func trashDraftPictures(countingOwnText: Bool) {
+    let folder = drafts.pictures(draftID)
+    // never one a picture is being written into, nor one a saved file names
+    guard FileManager.default.fileExists(atPath: folder.path), !isWritingPictures, !Drafts.isKept(folder) else { return }
+    var texts = textsOfOtherWindows?() ?? []
+    if countingOwnText { texts.append(textView.string) }
+    guard !texts.contains(where: { DocumentPictures.names(folder, in: $0) }) else { return }
+    Drafts.moveToTrash(folder)
+  }
+
   /// An untitled text is written to its draft; an empty one has none.
   func keepDraft() {
     autosave?.invalidate()
     guard path == nil else { return }
-    guard isDirty else { forgetDraft(); return }
+    // an emptied text keeps its pictures still: an undo can bring their links back
+    guard isDirty else { forgetDraft(pictures: false); return }
     drafts.write(textView.string, id: draftID)
     if !draftKept {
       draftKept = true
@@ -918,9 +1034,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
-  private func forgetDraft() {
+  /// The draft goes, and with `pictures` the pictures kept beside it go to the Trash, unless another window uses them.
+  private func forgetDraft(pictures: Bool = true) {
     if path == nil { autosave?.invalidate() }
     drafts.remove(id: draftID)
+    if pictures { trashDraftPictures(countingOwnText: false) }
     draftKept = false
   }
 
@@ -985,6 +1103,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   @discardableResult
   public func open(path: String, remember: Bool = true) -> Bool {
     guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+    // an emptied untitled text taking the file: nothing names its draft's pictures any more
+    if isEmptyUntitled { trashDraftPictures(countingOwnText: false) }
     if remember { store.addRecentFile(path: path) }
     show(path: path, content: content)
     return true
@@ -992,8 +1112,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// ⌘S: to the file, or to one asked for when the text has none yet.
   public func save() {
-    guard path != nil else { saveAs(); return }
-    writeToPath()
+    whenPicturesWritten { [weak self] in
+      guard let self else { return }
+      guard self.path != nil else { self.saveAs(); return }
+      self.writeToPath()
+    }
   }
 
   /// Returns false when the file could not be written; the text then stays as it is, with its changes.
@@ -1003,6 +1126,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard let path else { return false }
     let content = textView.string
     guard (try? content.write(toFile: path, atomically: false, encoding: .utf8)) != nil else { return false }
+    drafts.keepPictures(namedIn: content)
     savedContent = NSString(string: content)
     updateTitle()
     return true
@@ -1011,12 +1135,33 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// ⇧⌘S. Returns false when nothing was saved: the panel was cancelled, or the file could not be written.
   @discardableResult
   public func saveAs() -> Bool {
+    // a picture still being written: its link is put in first, then the save, which makes it relative
+    guard !isWritingPictures else {
+      whenPicturesWritten { [weak self] in _ = self?.saveAs() }
+      return false
+    }
     guard let url = chooseSaveLocation() else { return false }
-    let content = textView.string
+    // an untitled text's pictures are copied beside the file, and a file's own go along to its new folder; the names
+    // of those copied are made relative to it
+    var carried = DocumentPictures.Carried(text: textView.string)
+    if path == nil {
+      carried = DocumentPictures.copyDraftPictures(from: drafts.folder, toDocument: url.path, in: carried.text)
+    } else if let old = path, !WriteMDApp.same(old, url.path) {
+      carried = DocumentPictures.carryPictures(fromDocument: old, toDocument: url.path, in: carried.text)
+    }
+    let content = carried.text
     guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return false }
+    drafts.keepPictures(namedIn: content)
+    if !Self.same(content, NSString(string: textView.string)) { replaceText(with: content) }
     store.addRecentFile(path: url.path)
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
-    forgetDraft()
+    // the draft's pictures stay until the window closes: an undo of the new names still shows them
+    forgetDraft(pictures: false)
+    if carried.failed > 0 {
+      tellPerson(self, carried.failed == 1 ? "1 picture could not be copied next to the document; it stays where it was."
+                   : "\(carried.failed) pictures could not be copied next to the document; they stay where they were.",
+                 carried.problem?.localizedDescription ?? "")
+    }
     autosave?.invalidate()
     path = url.path
     name = url.lastPathComponent
@@ -1025,6 +1170,23 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updatePreview()   // its pictures' paths are read from the new folder
     onPlaceChange?(self)
     return true
+  }
+
+  /// The text made `new` as one step of undo: only the part between what the two begin and end with is replaced, and
+  /// the caret stays by the letters it was by.
+  private func replaceText(with new: String) {
+    let old = textView.string as NSString, other = new as NSString
+    var start = 0
+    while start < old.length, start < other.length, old.character(at: start) == other.character(at: start) { start += 1 }
+    var end = 0
+    while end < old.length - start, end < other.length - start,
+          old.character(at: old.length - 1 - end) == other.character(at: other.length - 1 - end) { end += 1 }
+    let changed = NSRange(location: start, length: old.length - start - end)
+    let caret = textView.selectedRange()
+    textView.replaceExternally(changed, with: other.substring(with: NSRange(location: start, length: other.length - start - end)))
+    if caret.location >= NSMaxRange(changed) {
+      textView.setSelectedRange(NSRange(location: caret.location + other.length - old.length, length: caret.length))
+    }
   }
 
   /// The standard question about the changes in `controller`'s text, with Save…, Don't Save and Cancel.
@@ -1092,6 +1254,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// closes once the answer lets it.
   public func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard !isAsking else { return false }
+    // a picture still being written: the window closes once its link is in, and saved with it
+    guard !isWritingPictures else {
+      whenPicturesWritten { [weak self] in self?.window.performClose(nil) }
+      return false
+    }
     if saveWithoutAsking() { return true }
     askBeforeLosingText { [weak self] canClose in
       if canClose { self?.window.close() }
@@ -1211,6 +1378,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   public func windowWillClose(_ notification: Notification) {
     if path == nil, !isDirty { forgetDraft() }
+    // a saved text's draft pictures, once nothing names them; an untitled text's are kept with its draft
+    if path != nil { trashDraftPictures(countingOwnText: true) }
     autosave?.invalidate()
     outlineTimer?.invalidate()
     observers.forEach(NotificationCenter.default.removeObserver(_:))
