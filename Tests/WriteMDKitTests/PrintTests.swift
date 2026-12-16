@@ -48,12 +48,20 @@ import Testing
   func export(_ info: NSPrintInfo = PrintTests.paper(), name: String = "out.pdf") async -> (pdf: PDFDocument, url: URL, suggested: String, folder: URL?)? {
     let url = window.folder.appendingPathComponent(name)
     var suggested = "", folder: URL?
-    controller.choosePDFLocation = { name, place in suggested = name; folder = place; return url }
+    controller.printing.chooseLocation = { name, place in suggested = name; folder = place; return url }
+    controller.printing.run = Self.runWithoutPanels
     var result: Bool?
     controller.exportAsPDF(printInfo: info) { result = $0 }
     _ = await window.wait(15) { result != nil }
     guard result == true, let pdf = PDFDocument(url: url) else { return nil }
     return (pdf, url, suggested, folder)
+  }
+
+  /// A print operation run at once, with neither the print panel nor the progress panel: the tests never show them.
+  static func runWithoutPanels(_ operation: NSPrintOperation, _ window: NSWindow, _ done: @escaping @MainActor (Bool) -> Void) {
+    operation.showsPrintPanel = false
+    operation.showsProgressPanel = false
+    done(operation.run())
   }
 
   /// A page drawn as a reader shows it, on white, `scale` pixels to a point: its pixels, four bytes each, top row first.
@@ -83,7 +91,7 @@ import Testing
     func entry(_ title: String) -> NSMenuItem? { file.items.first { $0.title == title } }
     let pageSetup = try #require(entry("Page Setup..."))
     #expect(pageSetup.keyEquivalent == "p" && pageSetup.keyEquivalentModifierMask == [.command, .shift])
-    #expect(pageSetup.action == #selector(NSApplication.runPageLayout(_:)))
+    #expect(pageSetup.action == #selector(WriteMDApp.pageSetupAction(_:)))
     let print = try #require(entry("Print..."))
     #expect(print.keyEquivalent == "p" && print.keyEquivalentModifierMask == [.command])
     let export = try #require(entry("Export as PDF..."))
@@ -157,7 +165,7 @@ import Testing
   /// Nothing is written when the save panel is cancelled.
   @Test func aCancelledExportWritesNothing() async throws {
     controller.open(path: window.file("Garden plan.md", Self.sample))
-    controller.choosePDFLocation = { _, _ in nil }
+    controller.printing.chooseLocation = { _, _ in nil }
     var result: Bool?
     controller.exportAsPDF(printInfo: Self.paper()) { result = $0 }
     #expect(result == false)
@@ -320,8 +328,8 @@ import Testing
     #expect(PrintView.pages(of: tall, height: 300, pageHeight: 100).count == 3)   // a line taller than a page is cut
   }
 
-  /// The print panel's "Print headers and footers" sets the print settings' own key, which the pages' header and
-  /// footer follow: the file's name, and the page's number.
+  /// The print panel's "Print headers and footers" sets that print's own settings, which its pages' header and footer
+  /// follow: the file's name, and the page's number. The print is written to a PDF here, as its PDF menu would.
   @Test func headersAndFootersAreThePrintSettings() async throws {
     let info = Self.paper()
     let accessory = PrintOptionsAccessory()
@@ -330,8 +338,16 @@ import Testing
     accessory.headersAndFooters = true
     #expect((info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] as? NSNumber)?.boolValue == true)
     controller.open(path: window.file("Garden plan.md", Self.sample))
-    let out = try #require(await export(info, name: "headed.pdf"))
-    let text = out.pdf.string ?? ""
+    let url = window.folder.appendingPathComponent("headed.pdf")
+    var ran: Bool?
+    controller.printing.run = { operation, window, done in
+      operation.printInfo.jobDisposition = .save
+      operation.printInfo.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+      Self.runWithoutPanels(operation, window) { ran = $0; done($0) }
+    }
+    controller.printDocument(printInfo: info)
+    _ = await window.wait(5) { ran != nil }
+    let text = try #require(PDFDocument(url: url)).string ?? ""
     #expect(text.contains("Garden plan.md"))
     #expect(text.contains("1 of 1"))
   }
@@ -371,10 +387,12 @@ import Testing
     var result: Bool?
     weak var kept: PrintView?
     let url = window.folder.appendingPathComponent("long.pdf")
-    controller.makePrintView(timeout: 30) { view in
-      kept = view
-      result = autoreleasepool { DocumentWindowController.writePDF(of: view, to: url, printInfo: PrintTests.paper()) }
+    controller.printing.chooseLocation = { _, _ in url }
+    controller.printing.run = { operation, window, done in
+      kept = operation.view as? PrintView
+      autoreleasepool { PrintTests.runWithoutPanels(operation, window, done) }
     }
+    controller.exportAsPDF(printInfo: PrintTests.paper()) { result = $0 }
     _ = await window.wait(600) { result != nil }
     let seconds = Date().timeIntervalSince(started)
     peak.stopped = true
@@ -388,7 +406,8 @@ import Testing
     #expect(inUseAfter - inUseBefore < 30 * 1_048_576, "\((inUseAfter - inUseBefore) / 1_048_576) MB more in use")
     // a second time: what the first kept is not kept again
     var again: Bool?
-    controller.writePDF(to: window.folder.appendingPathComponent("again.pdf"), printInfo: PrintTests.paper(), timeout: 30) { again = $0 }
+    controller.printing.chooseLocation = { _, _ in window.folder.appendingPathComponent("again.pdf") }
+    controller.exportAsPDF(printInfo: PrintTests.paper()) { again = $0 }
     _ = await window.wait(600) { again != nil }
     await window.settle(2)
     let second = LinearBlurTests.footprint()

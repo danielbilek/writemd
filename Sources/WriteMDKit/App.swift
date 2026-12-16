@@ -347,6 +347,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func reopenClosedFileAction(_ sender: Any?) { reopenClosedFile() }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
   @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
+  @objc func pageSetupAction(_ sender: Any?) { NSApp.runPageLayout(sender) }
   @objc func printAction(_ sender: Any?) { keyController?.printDocument() }
   @objc func exportPDFAction(_ sender: Any?) { keyController?.exportAsPDF() }
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
@@ -537,7 +538,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       .separator(),
       item("Export as PDF...", #selector(exportPDFAction(_:)), target: self),
       .separator(),
-      item("Page Setup...", #selector(NSApplication.runPageLayout(_:)), PrintKeys.pageSetup.key, PrintKeys.pageSetup.modifiers),
+      item("Page Setup...", #selector(pageSetupAction(_:)), PrintKeys.pageSetup.key, PrintKeys.pageSetup.modifiers, target: self),
       item("Print...", #selector(printAction(_:)), PrintKeys.print.key, PrintKeys.print.modifiers, target: self),
     ])
 
@@ -609,12 +610,21 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 }
 
 extension WriteMDApp: NSMenuItemValidation {
+  /// Print and Export as PDF need a window, and none of the three while that window prints; Page Setup with no window
+  /// is the app's.
+  static func printingAllowed(_ action: Selector?, front: DocumentWindowController?) -> Bool {
+    guard let front else { return action == #selector(pageSetupAction(_:)) }
+    return !front.printing.busy
+  }
+
   /// Reopen Closed File only while there is a file to reopen, Print and Export as PDF while a document window has the
-  /// keys, the zoom's items while they would change it; the rest of the app's own items always.
+  /// keys and is not printing already (Page Setup too, while it prints), the zoom's items while they would change
+  /// it; the rest of the app's own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
-    case #selector(printAction(_:)), #selector(exportPDFAction(_:)): return keyController != nil
+    case #selector(printAction(_:)), #selector(exportPDFAction(_:)), #selector(pageSetupAction(_:)):
+      return Self.printingAllowed(item.action, front: keyController)
     case #selector(zoomInAction(_:)): return store.textZoom < SettingsStore.textZoomRange.upperBound
     case #selector(zoomOutAction(_:)): return store.textZoom > SettingsStore.textZoomRange.lowerBound
     case #selector(actualSizeAction(_:)): return store.textZoom != 100

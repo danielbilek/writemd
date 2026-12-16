@@ -49,7 +49,15 @@ enum PrintLook {
 /// A picture on paper: no wider than the column and no taller than a page, which the view sets for the paper it is
 /// set on.
 final class PrintPictureCell: NSTextAttachmentCell {
-  final class Limits { var size = NSSize(width: 468, height: 648) }
+  /// Set on the main thread, read on whichever thread the system measures the picture on while it prints.
+  nonisolated final class Limits: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = NSSize(width: 468, height: 648)
+    var size: NSSize {
+      get { lock.withLock { value } }
+      set { lock.withLock { value = newValue } }
+    }
+  }
   let picture: NSImage
   let border: NSColor
   let limits: Limits
@@ -65,7 +73,7 @@ final class PrintPictureCell: NSTextAttachmentCell {
   override nonisolated func cellSize() -> NSSize {
     let natural = picture.size
     guard natural.width > 0, natural.height > 0 else { return .zero }
-    let limit = MainActor.assumeIsolated { limits.size }
+    let limit = limits.size
     let scale = min(1, limit.width / natural.width, limit.height / natural.height)
     return NSSize(width: (natural.width * scale).rounded(.down), height: (natural.height * scale).rounded(.down))
   }
@@ -159,14 +167,39 @@ final class PrintView: NSTextView {
   /// Each line's top and bottom, from the top, and whether it is the last line of a heading.
   struct Line { var top: CGFloat; var bottom: CGFloat; var endsHeading: Bool; var headingTop: CGFloat }
 
+  /// A table's row, by its table and its number: the rows of a table are set cell by cell, so a page could end in
+  /// the middle of one, between the lines of its longest cell.
+  private struct Row: Hashable { var table: ObjectIdentifier; var row: Int }
+
+  /// The bounds of each row of each table, from the bounds of its cells, padding and borders included.
+  private func rows() -> [Row: NSRect] {
+    guard let layout = layoutManager, let storage = textStorage else { return [:] }
+    var rows: [Row: NSRect] = [:]
+    storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+      guard let block = (value as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock else { return }
+      let bounds = layout.boundsRect(for: block, glyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil))
+      let row = Row(table: ObjectIdentifier(block.table), row: block.startingRow)
+      rows[row] = rows[row].map { $0.union(bounds) } ?? bounds
+    }
+    return rows
+  }
+
   private func fragments() -> [Line] {
     guard let layout = layoutManager, let storage = textStorage, let container = textContainer else { return [] }
     var lines: [Line] = []
     let text = storage.string as NSString
     let glyphs = layout.glyphRange(for: container)
+    let rows = rows()
     var headingTop: CGFloat?, headingEnd = -1
-    layout.enumerateLineFragments(forGlyphRange: glyphs) { rect, used, _, range, _ in
+    layout.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, range, _ in
       let characters = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+      // a line in a table's cell stands for its whole row: the page's foot goes above the row, not into it
+      if !rows.isEmpty, characters.location < text.length,
+         let block = (storage.attribute(.paragraphStyle, at: characters.location, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock,
+         let row = rows[Row(table: ObjectIdentifier(block.table), row: block.startingRow)] {
+        lines.append(Line(top: row.minY, bottom: row.maxY, endsHeading: false, headingTop: row.minY))
+        return
+      }
       let top = rect.minY
       var endsHeading = false, startOfHeading = top
       if characters.location < text.length {
@@ -218,6 +251,7 @@ final class PrintView: NSTextView {
           if lines[index].bottom > bottom, lines[index].top > top { bottom = lines[index].top; break }
           index += 1
         }
+        while index < lines.count, lines[index].top < bottom { index += 1 }
         // a heading last on a page goes over with what follows it
         var last = index - 1
         while last >= first, lines[last].bottom > bottom { last -= 1 }
@@ -301,12 +335,11 @@ final class PrintOptionsAccessory: NSViewController, NSPrintPanelAccessorizing {
 }
 
 extension PreviewImages {
-  /// Waits, at most `timeout` seconds, until no picture on this Mac is being read; a picture from the web is not waited
-  /// for. `done` is called on the main thread, at once when nothing is being read. While it waits, the pictures hold
-  /// the wait and the wait holds them; the timer holds neither, so that once it is over they are let go at once, not
-  /// when the timer fires.
-  func whenFilesRead(timeout: TimeInterval, _ done: @escaping @MainActor () -> Void) {
-    guard readingFiles > 0 else { done(); return }
+  /// Waits, at most `timeout` seconds, until no picture is being read, from this Mac or the web. `done` is called on
+  /// the main thread, at once when nothing is being read. While it waits, the pictures hold the wait and the wait
+  /// holds them; the timer holds neither, so that once it is over they are let go at once, not when the timer fires.
+  func whenRead(timeout: TimeInterval, _ done: @escaping @MainActor () -> Void) {
+    guard readingCount > 0 else { done(); return }
     final class Wait {
       var done: (@MainActor () -> Void)?
       weak var images: PreviewImages?
@@ -320,8 +353,45 @@ extension PreviewImages {
     let wait = Wait()
     wait.done = done
     wait.images = self
-    onChange = { [weak self] in if (self?.readingFiles ?? 0) == 0 { wait.finish() } }
+    onChange = { [weak self] in if (self?.readingCount ?? 0) == 0 { wait.finish() } }
     DispatchQueue.main.asyncAfter(deadline: .now() + timeout) { [weak wait] in MainActor.assumeIsolated { wait?.finish() } }
+  }
+}
+
+/// A window's printing: one print or export at a time, and the panels it shows, which the tests answer themselves.
+final class PrintSession {
+  /// A print or an export is being prepared or run: Print, Export as PDF and Page Setup are off until it is over.
+  var busy = false
+  /// Where Export as PDF writes, given the name and folder it suggests: what the save panel chose, nil when it was
+  /// cancelled.
+  var chooseLocation: @MainActor (_ name: String, _ folder: URL?) -> URL? = DocumentWindowController.askWhereToSavePDF
+  /// Runs a print operation as a sheet on the window: the print panel and then the progress panel, or for an export
+  /// the progress panel alone, each with its Cancel. `done` is told whether it ran to its end.
+  var run: @MainActor (NSPrintOperation, NSWindow, @escaping @MainActor (Bool) -> Void) -> Void = PrintSession.runAsSheet
+  /// Tells the person, in a sheet on the window, what went wrong.
+  var showError: @MainActor (_ message: String, _ detail: String, NSWindow) -> Void = PrintSession.alert
+
+  static func runAsSheet(_ operation: NSPrintOperation, on window: NSWindow, done: @escaping @MainActor (Bool) -> Void) {
+    let handler = Finished(done)
+    // held until the system calls it back, which it does once
+    operation.runModal(for: window, delegate: handler, didRun: #selector(Finished.printOperationDidRun(_:success:contextInfo:)),
+                       contextInfo: Unmanaged.passRetained(handler).toOpaque())
+  }
+
+  final class Finished: NSObject {
+    let done: @MainActor (Bool) -> Void
+    init(_ done: @escaping @MainActor (Bool) -> Void) { self.done = done }
+    @objc func printOperationDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+      if let contextInfo { Unmanaged<Finished>.fromOpaque(contextInfo).release() }
+      done(success)
+    }
+  }
+
+  static func alert(_ message: String, _ detail: String, on window: NSWindow) {
+    let alert = NSAlert()
+    alert.messageText = message
+    alert.informativeText = detail
+    alert.beginSheetModal(for: window)
   }
 }
 
@@ -342,75 +412,125 @@ extension DocumentWindowController {
     return panel.runModal() == .OK ? panel.url : nil
   }
 
-  /// How long a picture on this Mac is waited for before the pages are set without it.
+  /// How long a picture, from this Mac or the web, is waited for before the pages are set without it.
   static let printPictureTimeout: TimeInterval = 5
 
-  /// The document set for paper, handed to `done` once its pictures are read (or `timeout` has passed). Its text is
-  /// what the editor holds now; its fonts and size are the profile's, without the window's zoom.
+  /// The document set for paper, handed to `done` once its pictures are in (or `timeout` has passed). Its text is
+  /// what the editor holds now; its fonts and size are the profile's, without the window's zoom. The pictures the
+  /// window has read are printed as they are in memory; the others are read first, and the text is set once.
   func makePrintView(timeout: TimeInterval = DocumentWindowController.printPictureTimeout, _ done: @escaping @MainActor (PrintView) -> Void) {
     let markdown = textView.string
     let folder = path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
     let palette = PrintLook.palette(for: Palette.resolvedCustomTheme(store.settings, palette.resolvedTheme))
     let title = name
     let images = PreviewImages()
-    // what the reading of a long text leaves to be let go later is let go at once
-    func render() -> PrintView {
-      autoreleasepool {
+    let shown = preview.readPictures
+    images.adopt(from: shown)
+    let renderer = PreviewRenderer(palette: palette, images: images, folder: folder)
+    // the pictures the preview has not read for this very text are looked for, and asked for, before the rendering
+    let covered = preview.renderedMarkdown == markdown && shown.readingCount == 0
+    if !covered, markdown.contains("![") {
+      autoreleasepool { for url in renderer.pictures(in: markdown) { _ = images.state(of: url) } }
+    }
+    images.whenRead(timeout: timeout) {
+      // what the reading of a long text leaves to be let go later is let go at once
+      let view = autoreleasepool {
         images.beginRendering()
         defer { images.endRendering() }
-        return PrintView(text: PreviewRenderer(palette: palette, images: images, folder: folder).render(markdown), palette: palette, title: title)
+        return PrintView(text: renderer.render(markdown), palette: palette, title: title)
       }
-    }
-    let first = render()
-    guard images.readingFiles > 0 else { done(first); return }
-    // the pictures are read now; the text is set again once they are, and what is still not read is left out
-    images.whenFilesRead(timeout: timeout) {
-      let view = render()
       images.onChange = {}
       done(view)
     }
   }
 
   /// File > Print: the system's print panel on the window, with its preview, its PDF menu, and the paper, scale and
-  /// margins of the Mac's page setup.
-  func printDocument(printInfo: NSPrintInfo = .shared) {
+  /// margins of the Mac's page setup. The panel's choices are this print's: only the paper, its orientation and the
+  /// margins are kept for the next, as Page Setup keeps them.
+  func printDocument(printInfo base: NSPrintInfo = .shared) {
+    guard !printing.busy else { return }
+    printing.busy = true
     makePrintView { [weak self] view in
       guard let self else { return }
-      let operation = NSPrintOperation(view: view, printInfo: printInfo)
-      operation.jobTitle = view.title
-      operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
-      operation.printPanel.addAccessoryController(PrintOptionsAccessory())
-      operation.runModal(for: self.window, delegate: nil, didRun: nil, contextInfo: nil)
-    }
-  }
-
-  /// File > Export as PDF: asks where, then writes the pages Print would print, without the print panel.
-  func exportAsPDF(printInfo: NSPrintInfo = .shared, done: @escaping @MainActor (Bool) -> Void = { _ in }) {
-    guard let url = choosePDFLocation(pdfName, path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }) else { done(false); return }
-    writePDF(to: url, printInfo: printInfo, done: done)
-  }
-
-  /// The pages written to `url` as a PDF titled with the document's name. `done` is told whether it was written.
-  func writePDF(to url: URL, printInfo: NSPrintInfo = .shared, timeout: TimeInterval = DocumentWindowController.printPictureTimeout,
-                done: @escaping @MainActor (Bool) -> Void) {
-    makePrintView(timeout: timeout) { view in
-      done(Self.writePDF(of: view, to: url, printInfo: printInfo))
-    }
-  }
-
-  /// Writes the view's pages to a PDF file through the system's printing, as Print's PDF menu would.
-  static func writePDF(of view: PrintView, to url: URL, printInfo: NSPrintInfo) -> Bool {
-    let info = printInfo.copy() as! NSPrintInfo
-    info.jobDisposition = .save
-    info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
-    try? FileManager.default.removeItem(at: url)
-    let written = autoreleasepool {
+      let info = base.copy() as! NSPrintInfo
       let operation = NSPrintOperation(view: view, printInfo: info)
       operation.jobTitle = view.title
-      operation.showsPrintPanel = false
-      operation.showsProgressPanel = false
-      return operation.run()
+      operation.showsPrintPanel = true
+      operation.showsProgressPanel = true
+      operation.printPanel.options.formUnion([.showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
+      operation.printPanel.addAccessoryController(PrintOptionsAccessory())
+      self.printing.run(operation, self.window) { [weak self] ran in
+        self?.printing.busy = false
+        if ran { Self.keepPageSetup(of: operation.printInfo, in: base) }
+      }
     }
-    return written && FileManager.default.fileExists(atPath: url.path)
+  }
+
+  /// What Page Setup sets, from a print's settings back into the settings the next print and export start from.
+  static func keepPageSetup(of info: NSPrintInfo, in base: NSPrintInfo) {
+    base.paperName = info.paperName
+    base.paperSize = info.paperSize
+    base.orientation = info.orientation
+    base.topMargin = info.topMargin; base.bottomMargin = info.bottomMargin
+    base.leftMargin = info.leftMargin; base.rightMargin = info.rightMargin
+  }
+
+  /// The settings an export prints with: the paper, orientation, margins and scale of Page Setup, never the headers
+  /// and footers, written to `url`.
+  static func exportInfo(_ base: NSPrintInfo, to url: URL) -> NSPrintInfo {
+    let info = base.copy() as! NSPrintInfo
+    info.jobDisposition = .save
+    info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+    info.dictionary()[NSPrintInfo.AttributeKey.headerAndFooter] = false
+    return info
+  }
+
+  /// File > Export as PDF: asks where, then writes the pages Print would print, without the print panel, with the
+  /// system's progress panel and its Cancel. The PDF is written beside the one it replaces and takes its place only
+  /// once it is whole: a PDF that could not be written leaves the old one as it was, and says so. `done` is told
+  /// whether it was written.
+  func exportAsPDF(printInfo base: NSPrintInfo = .shared, done: @escaping @MainActor (Bool) -> Void = { _ in }) {
+    guard !printing.busy else { done(false); return }
+    printing.busy = true
+    guard let url = printing.chooseLocation(pdfName, path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }) else {
+      printing.busy = false
+      done(false)
+      return
+    }
+    makePrintView { [weak self] view in
+      guard let self else { return }
+      let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString.prefix(8)).pdf")
+      let operation = NSPrintOperation(view: view, printInfo: Self.exportInfo(base, to: temporary))
+      operation.jobTitle = view.title
+      operation.showsPrintPanel = false
+      operation.showsProgressPanel = true
+      self.printing.run(operation, self.window) { [weak self] ran in
+        guard let self else { return }
+        self.printing.busy = false
+        // not run to its end: cancelled, or the system has said what went wrong itself
+        guard ran else { try? FileManager.default.removeItem(at: temporary); done(false); return }
+        do {
+          try Self.place(temporary, at: url)
+          done(true)
+        } catch {
+          try? FileManager.default.removeItem(at: temporary)
+          self.printing.showError("The PDF could not be written.",
+                                  "\(url.lastPathComponent) was left as it was. \(error.localizedDescription)", self.window)
+          done(false)
+        }
+      }
+    }
+  }
+
+  /// The PDF written beside its place, put there: in place of the file that is there, or where there is none.
+  static func place(_ temporary: URL, at url: URL) throws {
+    guard FileManager.default.fileExists(atPath: temporary.path) else {
+      throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "The printing system did not write it."])
+    }
+    if FileManager.default.fileExists(atPath: url.path) {
+      _ = try FileManager.default.replaceItemAt(url, withItemAt: temporary)
+    } else {
+      try FileManager.default.moveItem(at: temporary, to: url)
+    }
   }
 }

@@ -169,9 +169,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panel.allowedContentTypes = [UTType(filenameExtension: "md")].compactMap { $0 }
     return panel.runModal() == .OK ? panel.url : nil
   }
-  /// Where Export as PDF writes, given the name and folder it suggests: what the save panel chose, nil when it was
-  /// cancelled. The tests choose it themselves.
-  var choosePDFLocation: @MainActor (_ name: String, _ folder: URL?) -> URL? = DocumentWindowController.askWhereToSavePDF
+  /// Print and Export as PDF in this window: one at a time, and its panels, which the tests answer themselves.
+  let printing = PrintSession()
 
   // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
   private var correctionsTimer: Timer?

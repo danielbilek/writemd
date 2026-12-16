@@ -367,6 +367,9 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     scrollView.reflectScrolledClipView(clip)
   }
 
+  /// The pictures it has read, which printing starts from.
+  var readPictures: PreviewImages { images }
+
   /// For tests: the page as it is set, and its pictures.
   var rendered: NSAttributedString { storage }
   var imagesForTests: PreviewImages { images }

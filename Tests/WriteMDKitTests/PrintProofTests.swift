@@ -79,7 +79,8 @@ import Testing
 
     func export(_ size: NSSize, _ name: String) async throws -> PDFDocument {
       let url = out.appendingPathComponent(name)
-      controller.choosePDFLocation = { _, _ in url }
+      controller.printing.chooseLocation = { _, _ in url }
+      controller.printing.run = PrintTests.runWithoutPanels
       var result: Bool?
       controller.exportAsPDF(printInfo: Self.paper(size)) { result = $0 }
       _ = await window.wait(10) { result != nil }
