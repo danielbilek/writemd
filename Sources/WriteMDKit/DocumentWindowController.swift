@@ -16,6 +16,28 @@ final class ColorView: NSView {
   override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// The window's whole content: pictures and Markdown files dropped anywhere the editor and the preview are not (the
+/// strip at the top, the status bar) go to the editor, the pictures in at its caret.
+final class WindowDropView: NSView {
+  weak var editor: MarkdownTextView?
+
+  init() {
+    super.init(frame: .zero)
+    registerForDraggedTypes(PastedContent.draggedTypes)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+    editor?.takesDrop(sender.draggingPasteboard) == true ? .copy : []
+  }
+  override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+    editor?.takesDrop(sender.draggingPasteboard) == true ? .copy : []
+  }
+  override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+    editor?.takeDrop(sender.draggingPasteboard, at: nil) ?? false
+  }
+}
+
 public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// The strip at the top: as tall as the system makes this window's title area, so that the three buttons, which the
   /// system places, are in the middle of it. 40 points where it cannot be measured.
@@ -94,6 +116,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var vimMode: Bool
 
   var onClose: ((DocumentWindowController) -> Void)?
+  /// Markdown and text files dropped on the window: the app opens each, one document to a window.
+  var onOpenFiles: (([String], DocumentWindowController) -> Void)?
   /// After what the app keeps of this window for its next launch has changed: the file it shows, its draft, or that
   /// it came to the front.
   var onPlaceChange: ((DocumentWindowController) -> Void)?
@@ -186,7 +210,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   // MARK: views
 
   private func buildViews() {
-    let root = NSView()
+    let root = WindowDropView()
+    root.editor = textView
     root.wantsLayer = true
     window.contentView = root
 
@@ -303,6 +328,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       DispatchQueue.main.async { self?.textChanged() }
     }
     textView.onModeChange = { [weak self] _ in self?.showVimMode() }
+    // pictures pasted and dropped are kept beside the document; Markdown files dropped open in windows of their own
+    textView.storePictures = { [weak self] sources in
+      guard let self else { return [] }
+      return self.pictures.store(sources)
+    }
+    textView.openDocuments = { [weak self] urls in
+      guard let self else { return }
+      self.onOpenFiles?(urls.map(\.path), self)
+    }
     textView.onCorrectionClick = { [weak self] correction, point in self?.showCorrectionPopup(correction, at: point) }
     statusBar.onLanguageClick = { [weak self] place in self?.showLanguageMenu(at: place) }
     observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -698,11 +732,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
+  /// Where the pictures pasted and dropped into this text are kept.
+  var pictures: DocumentPictures { DocumentPictures(documentPath: path, draftFolder: drafts.pictures(draftID)) }
+
   /// An untitled text is written to its draft; an empty one has none.
   func keepDraft() {
     autosave?.invalidate()
     guard path == nil else { return }
-    guard isDirty else { forgetDraft(); return }
+    // an emptied text keeps its pictures still: an undo can bring their links back
+    guard isDirty else { forgetDraft(pictures: false); return }
     drafts.write(textView.string, id: draftID)
     if !draftKept {
       draftKept = true
@@ -710,9 +748,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
-  private func forgetDraft() {
+  /// The draft goes, and with `pictures` the pictures kept beside it.
+  private func forgetDraft(pictures: Bool = true) {
     if path == nil { autosave?.invalidate() }
     drafts.remove(id: draftID)
+    if pictures { drafts.removePictures(id: draftID) }
     draftKept = false
   }
 
@@ -802,8 +842,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   @discardableResult
   public func saveAs() -> Bool {
     guard let url = chooseSaveLocation() else { return false }
-    let content = textView.string
-    guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return false }
+    var content = textView.string
+    // an untitled text's pictures go beside the file, and its links to them are made relative to it
+    var moves: [DocumentPictures.Move] = []
+    if path == nil {
+      (content, moves) = DocumentPictures.moveDraftPictures(from: drafts.pictures(draftID), toDocument: url.path, in: content)
+    }
+    guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else {
+      DocumentPictures.undo(moves)
+      return false
+    }
+    if !Self.same(content, NSString(string: textView.string)) { replaceText(with: content) }
     store.addRecentFile(path: url.path)
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
     forgetDraft()
@@ -815,6 +864,23 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updatePreview()   // its pictures' paths are read from the new folder
     onPlaceChange?(self)
     return true
+  }
+
+  /// The text made `new` as one step of undo: only the part between what the two begin and end with is replaced, and
+  /// the caret stays by the letters it was by.
+  private func replaceText(with new: String) {
+    let old = textView.string as NSString, other = new as NSString
+    var start = 0
+    while start < old.length, start < other.length, old.character(at: start) == other.character(at: start) { start += 1 }
+    var end = 0
+    while end < old.length - start, end < other.length - start,
+          old.character(at: old.length - 1 - end) == other.character(at: other.length - 1 - end) { end += 1 }
+    let changed = NSRange(location: start, length: old.length - start - end)
+    let caret = textView.selectedRange()
+    textView.replaceExternally(changed, with: other.substring(with: NSRange(location: start, length: other.length - start - end)))
+    if caret.location >= NSMaxRange(changed) {
+      textView.setSelectedRange(NSRange(location: caret.location + other.length - old.length, length: caret.length))
+    }
   }
 
   /// The standard question about the changes in `controller`'s text, with Save…, Don't Save and Cancel.

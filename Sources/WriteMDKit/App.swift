@@ -164,6 +164,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.closed(closed) }
     controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
+    controller.onOpenFiles = { [weak self] paths, window in self?.openDropped(paths, on: window) }
     controllers.append(controller)
     controller.statusBar.agentConnected = agentClients > 0
     if visibly { controller.showWindow() }
@@ -287,6 +288,13 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     guard made.open(path: path) else { made.window.close(); return nil }
     if visibly { made.showWindow() }
     return made
+  }
+
+  /// Markdown and text files dropped on a window, each opened as ⌘O opens it: the first in that window when it is an
+  /// empty untitled one, the others in windows of their own. Shown when the window dropped on is (the tests' are not).
+  func openDropped(_ paths: [String], on window: DocumentWindowController) {
+    let visibly = window.window.isVisible
+    for path in paths { open(path: path, from: window, visibly: visibly) }
   }
 
   /// The window in front: the one with the keys, or the one that came to the front last.
