@@ -447,7 +447,8 @@ open class MarkdownTextView: VimTextView {
 
   /// What typing an opening bracket or quote puts after the caret.
   static let pairs: [unichar: unichar] = [0x28: 0x29, 0x5B: 0x5D, 0x7B: 0x7D, 0x22: 0x22, 0x27: 0x27]   // () [] {} "" ''
-  /// Typed over a selection, these Markdown marks go on both sides of it. Typed alone, they are only themselves.
+  /// Typed over a selection, these Markdown marks go on both sides of it, as the brackets and quotes of `pairs` do.
+  /// Typed alone, they are only themselves.
   static let wrappingMarks: Set<unichar> = [0x2A, 0x5F, 0x60, 0x7E, 0x3D]   // * _ ` ~ =
   static func isQuote(_ unit: unichar) -> Bool { unit == 0x22 || unit == 0x27 }
   static func isClosingBracket(_ unit: unichar) -> Bool { unit == 0x29 || unit == 0x5D || unit == 0x7D }
@@ -478,8 +479,8 @@ open class MarkdownTextView: VimTextView {
   }
 
   /// A character typed with a key (never an input method's text, nor text put in any other way): an opening bracket or
-  /// quote with its partner, a closing one stepped over, a Markdown mark around the selection. False when it is to be
-  /// put in as it is.
+  /// quote with its partner, a closing one stepped over, a bracket, quote or Markdown mark around the selection. False
+  /// when it is to be put in as it is.
   private func typePair(_ typed: String, replacementRange: NSRange) -> Bool {
     guard isHandlingKey, !keyStartedComposed, !hasMarkedText(), !hasVim || isInserting, isEditable, selectedRanges.count == 1,
           typed.utf16.count == 1, let unit = typed.utf16.first else { return false }
@@ -487,9 +488,12 @@ open class MarkdownTextView: VimTextView {
     guard replacementRange.location == NSNotFound || replacementRange == selection else { return false }
     let text = self.string as NSString
     if selection.length > 0 {
-      guard Self.wrappingMarks.contains(unit) else { return false }
-      super.insertText(typed + text.substring(with: selection) + typed, replacementRange: selection)
-      setSelectedRange(NSRange(location: selection.location + 1, length: selection.length))
+      // asked for by selecting first, so quotes wrap in code too
+      guard Self.wrappingMarks.contains(unit) || Self.pairs[unit] != nil else { return false }
+      // a step of undo of its own, as the Format menu's, however the selection was made
+      let closing = Self.pairs[unit].map { String(utf16CodeUnits: [$0], count: 1) } ?? typed
+      replaceAsCommand(selection, with: typed + text.substring(with: selection) + closing,
+                       selecting: NSRange(location: selection.location + 1, length: selection.length))
       return true
     }
     let location = selection.location
@@ -505,8 +509,8 @@ open class MarkdownTextView: VimTextView {
     if let next, !Self.isClosingBracket(next), !(Unicode.Scalar(next).map(CharacterSet.whitespacesAndNewlines.contains) ?? false) {
       return false
     }
-    // an apostrophe in a word ("don't") is only itself
-    if unit == 0x27, location > 0, Self.isWordCharacter(text.character(at: location - 1)) { return false }
+    // a quote after a letter or digit closes something or is in a word ("don't", 5"): only itself
+    if Self.isQuote(unit), location > 0, Self.isWordCharacter(text.character(at: location - 1)) { return false }
     super.insertText(typed + String(utf16CodeUnits: [partner], count: 1), replacementRange: selection)
     setSelectedRange(NSRange(location: location + 1, length: 0))
     return true
