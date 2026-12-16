@@ -65,6 +65,12 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSPrincipalClass</key><string>NSApplication</string>
   <key>NSHumanReadableCopyright</key><string>Copyright © 2026 Daniel Bilek</string>
+  <!-- what macOS says when it asks before a picture beside a document is read from a folder it protects -->
+  <key>NSDocumentsFolderUsageDescription</key><string>Write.md shows the pictures your documents link to. It reads them from your Documents folder only to show them in the preview.</string>
+  <key>NSDesktopFolderUsageDescription</key><string>Write.md shows the pictures your documents link to. It reads them from your Desktop only to show them in the preview.</string>
+  <key>NSDownloadsFolderUsageDescription</key><string>Write.md shows the pictures your documents link to. It reads them from your Downloads folder only to show them in the preview.</string>
+  <key>NSRemovableVolumesUsageDescription</key><string>Write.md shows the pictures your documents link to. It reads them from this disk only to show them in the preview.</string>
+  <key>NSNetworkVolumesUsageDescription</key><string>Write.md shows the pictures your documents link to. It reads them from this network volume only to show them in the preview.</string>
   <key>CFBundleDocumentTypes</key>
   <array>
     <dict>
