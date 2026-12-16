@@ -101,10 +101,26 @@ public final class PreviewTextView: NSTextView {
     super.setFrameSize(newSize)
     layOutColumn()
   }
+
+  /// Answers the Find menu's items here too, as in the editor: Find works, Replace does not, the text not being editable.
+  public weak var findHandler: FindActionHandler?
+
+  public override func performTextFinderAction(_ sender: Any?) {
+    guard let findHandler, let action = FindActions.action(of: sender) else { super.performTextFinderAction(sender); return }
+    findHandler.performFind(action, for: self)
+  }
+
+  public override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(performTextFinderAction(_:)), let findHandler {
+      guard let action = FindActions.action(of: item) else { return false }
+      return findHandler.canPerformFind(action, for: self)
+    }
+    return super.validateUserInterfaceItem(item)
+  }
 }
 
 public final class PreviewView: NSView, NSTextViewDelegate {
-  public let scrollView = FindBarScrollView()
+  public let scrollView = NSScrollView()
   public let textView: PreviewTextView
   private let storage = NSTextStorage()
   private let layout = PreviewLayoutManager()
@@ -134,9 +150,6 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     textView.delegate = self
     textView.isAutomaticLinkDetectionEnabled = false
     textView.displaysLinkToolTips = false
-    // Find works here too, as in the editor; Replace does not, the text not being editable
-    textView.usesFindBar = true
-    textView.isIncrementalSearchingEnabled = true
 
     scrollView.hasVerticalScroller = true
     scrollView.hasHorizontalScroller = false

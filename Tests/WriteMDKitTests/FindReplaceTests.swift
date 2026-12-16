@@ -4,8 +4,9 @@ import Testing
 @testable import VimMode
 @testable import WriteMDKit
 
-/// Find and Replace as a person uses it: the Edit menu's Find items and the bar they open over the text, in a window that
-/// is never put on screen. The menu's items are sent where AppKit sends them, along the window's responder chain.
+/// Find and Replace as a person uses it: the Edit menu's Find items and the panel they open over the text, its fields,
+/// buttons and keys, in a window that is never put on screen. The menu's items are sent where AppKit sends them, along
+/// the window's responder chain.
 @MainActor struct FindReplaceTests {
   let folder: URL
   let store: SettingsStore
@@ -81,61 +82,53 @@ import Testing
     await settle()
   }
 
-  // MARK: the bar
+  // MARK: the panel
 
-  var editorBar: NSView? { controller.textView.enclosingScrollView?.findBarView }
-  var isBarShown: Bool { controller.textView.enclosingScrollView?.isFindBarVisible ?? false }
+  var panel: FindPanel { controller.find.panel }
+  var isPanelShown: Bool { controller.find.isShown }
+  var count: String { controller.find.countText }
 
-  func views(in view: NSView?) -> [NSView] {
-    guard let view else { return [] }
-    return [view] + view.subviews.flatMap { views(in: $0) }
-  }
-  func field(_ placeholder: String, in bar: NSView? = nil) -> NSTextField? {
-    views(in: bar ?? editorBar).compactMap { $0 as? NSTextField }.first { $0.placeholderString == placeholder }
-  }
+  func field(_ name: String) -> NSTextField { name == "Find" ? panel.searchField : panel.replaceField }
 
-  /// Types into the bar's Find or Replace field, as a person does, its old text selected first. In the Find field Return
-  /// follows, which goes to the next match: the search as it is typed is not made in a window that is not on screen.
-  func type(_ text: String, into placeholder: String, in bar: NSView? = nil) async {
-    guard let field = field(placeholder, in: bar) else { Issue.record("no \(placeholder) field"); return }
+  /// Types into the panel's Find or Replace field, as a person does, its old text selected first.
+  func type(_ text: String, into name: String) async {
+    let field = field(name)
     controller.window.makeFirstResponder(field)
-    guard let editor = controller.window.firstResponder as? NSTextView else { Issue.record("\(placeholder) has no keys"); return }
+    guard let editor = controller.window.firstResponder as? NSTextView else { Issue.record("\(name) has no keys"); return }
     editor.selectAll(nil)
     editor.insertText(text, replacementRange: editor.selectedRange())
-    if placeholder == "Find" { editor.doCommand(by: #selector(NSResponder.insertNewline(_:))) }
     await settle(0.3)
   }
 
-  /// A click on one of the bar's two buttons that are segments of one control: "Replace" and "All". Their control acts
-  /// only on a real click (it cannot be selected in code, and a click made up here is not tracked in a window that is
-  /// not on screen), so the finder's action the button carries, its tag, is sent to the text as the button sends it.
-  func click(_ label: String) async {
-    guard let control = views(in: editorBar).compactMap({ $0 as? NSSegmentedControl }).first(where: { control in
-      (0..<control.segmentCount).contains { control.label(forSegment: $0) == label }
-    }), let segment = (0..<control.segmentCount).first(where: { control.label(forSegment: $0) == label }) else {
-      Issue.record("no \(label) button"); return
-    }
-    #expect(control.isEnabled(forSegment: segment))
-    let action = NSMenuItem()
-    action.tag = control.tag(forSegment: segment)
-    controller.textView.performTextFinderAction(action)
-    await settle(0.3)
-  }
-
-  func escape() async {
-    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                 windowNumber: controller.window.windowNumber, context: nil, characters: "\u{1B}",
-                                 charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!
+  /// A key pressed where the keys are.
+  func press(_ characters: String, _ code: UInt16, shift: Bool = false) async {
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: shift ? [.shift] : [], timestamp: 0,
+                                 windowNumber: controller.window.windowNumber, context: nil, characters: characters,
+                                 charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
     controller.window.sendEvent(event)
+    await settle(0.2)
+  }
+  func returnKey(shift: Bool = false) async { await press("\r", 36, shift: shift) }
+  func escape() async { await press("\u{1B}", 53) }
+
+  func click(_ button: NSButton) async {
+    #expect(button.isEnabled && !button.isHiddenOrHasHiddenAncestor, "\(button.accessibilityLabel() ?? button.title) cannot be clicked")
+    button.performClick(nil)
     await settle(0.3)
   }
 
-  var selected: String {
-    let text = controller.textView.string as NSString
-    return text.substring(with: controller.textView.selectedRange())
+  var selection: NSRange { controller.textView.selectedRange() }
+  /// The match the panel is on: marked solid, the selection moved to it when the panel closes.
+  var current: NSRange? { controller.find.currentRange }
+
+  /// Whether a place has the faint mark of a match, the solid mark of the current one, or none.
+  enum Mark: Equatable { case none, match, current }
+  func mark(at index: Int) -> Mark {
+    guard let color = controller.find.markForTests(at: index) else { return .none }
+    return color.alphaComponent > 0.9 ? .current : .match
   }
 
-  // MARK: tests
+  // MARK: the menu
 
   @Test func theEditMenuHasTheMacsFindItemsWithTheirShortcuts() throws {
     let edit = try #require(app.makeMenu().items.first { $0.submenu?.title == "Edit" }?.submenu)
@@ -150,21 +143,48 @@ import Testing
                           "Use Selection for Find ⌘E", "Jump to Selection ⌘J"])
   }
 
-  @Test func findOpensTheBarAndFindsTheWordAndNextAndPreviousGoThroughIt() async {
+  // MARK: finding
+
+  @Test func findOpensThePanelAndTypingFindsTheWordAndReturnGoesThroughIt() async {
     controller.textView.load("one cat\ntwo cat\nthree cat\n")
-    #expect(!isBarShown)
+    #expect(!isPanelShown)
     await choose("Find...")
-    #expect(isBarShown)
-    // the search field has the keys, as in every Mac app
-    #expect(controller.window.firstResponder === field("Find")?.currentEditor())
+    #expect(isPanelShown)
+    #expect(controller.window.firstResponder === panel.searchField.currentEditor())   // the search field has the keys
+    #expect(panel.replaceField.isHiddenOrHasHiddenAncestor)                          // the replace row only on asking
     await type("cat", into: "Find")
-    #expect(controller.textView.selectedRange() == NSRange(location: 4, length: 3))
+    #expect(current == NSRange(location: 4, length: 3))
+    #expect(count == "1 of 3")
+    await returnKey()
+    #expect(current == NSRange(location: 12, length: 3))
+    #expect(count == "2 of 3")
+    await returnKey()
+    await returnKey()   // past the last: round to the first
+    #expect(current == NSRange(location: 4, length: 3))
+    await returnKey(shift: true)
+    #expect(current == NSRange(location: 22, length: 3))
+    #expect(count == "3 of 3")
+    await click(panel.previousButton)
+    #expect(current == NSRange(location: 12, length: 3))
+    await click(panel.nextButton)
+    #expect(current == NSRange(location: 22, length: 3))
     await choose("Find Next")
-    #expect(controller.textView.selectedRange() == NSRange(location: 12, length: 3))
-    await choose("Find Next")
-    #expect(controller.textView.selectedRange() == NSRange(location: 22, length: 3))
+    #expect(current == NSRange(location: 4, length: 3))
     await choose("Find Previous")
-    #expect(controller.textView.selectedRange() == NSRange(location: 12, length: 3))
+    #expect(current == NSRange(location: 22, length: 3))
+    await type("dog", into: "Find")
+    #expect(count == "No results")
+  }
+
+  @Test func findWhileOpenSelectsTheSearchTextAgain() async {
+    controller.textView.load("one cat\n")
+    await choose("Find...")
+    await type("cat", into: "Find")
+    controller.window.makeFirstResponder(controller.textView)
+    await choose("Find...")
+    let editor = controller.window.firstResponder as? NSTextView
+    #expect(editor === panel.searchField.currentEditor())
+    #expect(editor?.selectedRange() == NSRange(location: 0, length: 3))
   }
 
   @Test func useSelectionForFindThenFindNextGoesToTheNextOne() async {
@@ -172,20 +192,115 @@ import Testing
     controller.textView.setSelectedRange(NSRange(location: 2, length: 3))
     await choose("Use Selection for Find")
     await choose("Find Next")
-    #expect(controller.textView.selectedRange() == NSRange(location: 16, length: 3))
+    #expect(selection == NSRange(location: 16, length: 3))
+    #expect(!isPanelShown)   // as in every Mac app, without the panel
     #expect(isEnabled("Jump to Selection"))
   }
+
+  @Test func matchCaseFindsOnlyTheSameLetters() async {
+    controller.textView.load("Cat cat CAT\n")
+    await choose("Find...")
+    await type("cat", into: "Find")
+    #expect(count == "1 of 3")
+    await click(panel.caseButton)
+    #expect(panel.matchCase)
+    #expect(count == "1 of 1")
+    #expect(current == NSRange(location: 4, length: 3))
+    await click(panel.caseButton)
+    #expect(count == "1 of 3")
+  }
+
+  @Test func aRegularExpressionFindsAndItsGroupsAreUsedInTheReplacement() async {
+    controller.textView.load("John Smith\nJane Doe\nnot a name\n")
+    await choose("Find and Replace...")
+    await click(panel.regexButton)
+    #expect(panel.usesRegex)
+    await type("^([A-Z]\\w+) ([A-Z]\\w+)$", into: "Find")
+    #expect(count == "1 of 2")
+    await type("$2, $1", into: "Replace")
+    await click(panel.replaceButton)
+    #expect(controller.textView.string == "Smith, John\nJane Doe\nnot a name\n")
+    #expect(current == NSRange(location: 12, length: 8))   // on to the next
+    await click(panel.replaceAllButton)
+    #expect(controller.textView.string == "Smith, John\nDoe, Jane\nnot a name\n")
+    #expect(count == "1 replaced")
+  }
+
+  @Test func aPatternThatCannotBeReadSaysSoAndChangesNothing() async {
+    controller.textView.load("a (b) c\n")
+    await choose("Find and Replace...")
+    await click(panel.regexButton)
+    await type("(b", into: "Find")
+    #expect(count == "Invalid pattern")
+    #expect(panel.isInvalid)
+    await type("x", into: "Replace")
+    await click(panel.replaceAllButton)
+    await click(panel.replaceButton)
+    await choose("Find Next")
+    #expect(controller.textView.string == "a (b) c\n")
+    await type("\\(b\\)", into: "Find")
+    #expect(count == "1 of 1")
+    #expect(!panel.isInvalid)
+  }
+
+  @Test func theChevronShowsAndHidesTheReplaceRow() async {
+    controller.textView.load("cat\n")
+    await choose("Find...")
+    #expect(panel.replaceField.isHiddenOrHasHiddenAncestor)
+    await click(panel.disclosureButton)
+    #expect(!panel.replaceField.isHiddenOrHasHiddenAncestor)
+    #expect(controller.window.firstResponder === panel.replaceField.currentEditor())
+    await click(panel.disclosureButton)
+    #expect(panel.replaceField.isHiddenOrHasHiddenAncestor)
+    await choose("Find and Replace...")
+    #expect(!panel.replaceField.isHiddenOrHasHiddenAncestor)
+  }
+
+  // MARK: the marks
+
+  @Test func everyMatchIsMarkedTheCurrentOneSolidlyAndTheMarksGoWhenThePanelCloses() async {
+    controller.textView.load("one cat\ntwo cat\nthree cat\n")
+    await choose("Find...")
+    await type("cat", into: "Find")
+    #expect(mark(at: 4) == .current)
+    #expect(mark(at: 12) == .match)
+    #expect(mark(at: 22) == .match)
+    #expect(mark(at: 0) == .none)
+    await returnKey()
+    #expect(mark(at: 4) == .match)
+    #expect(mark(at: 12) == .current)
+    // the current match's letters in the colour that reads on the accent
+    let letters = controller.textView.layoutManager?.temporaryAttribute(.foregroundColor, atCharacterIndex: 12, effectiveRange: nil) as? NSColor
+    #expect(letters?.isSame(as: controller.palette.accentForeground) == true)
+    await escape()
+    #expect(!isPanelShown)
+    #expect([4, 12, 22].allSatisfy { mark(at: $0) == .none })
+  }
+
+  @Test func typingInTheTextWithThePanelOpenSearchesAgainOnceItPauses() async {
+    controller.textView.load("one cat\n")
+    await choose("Find...")
+    await type("cat", into: "Find")
+    #expect(count == "1 of 1")
+    controller.textView.insertText(" and a cat", replacementRange: NSRange(location: 7, length: 0))
+    await settle(0.6)
+    #expect(count == "1 of 2")
+    #expect(mark(at: 4) == .current)
+    #expect(mark(at: 14) == .match)
+  }
+
+  // MARK: replacing
 
   @Test func replaceAllChangesEveryMatchAndOneUndoRestoresTheText() async {
     controller.open(path: file("pets.md", "one cat\ntwo cat\nthree cat\n"))
     controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
     controller.textView.insertText("My ", replacementRange: NSRange(location: 0, length: 0))   // typed just before
     await choose("Find and Replace...")
-    #expect(field("Replace") != nil)
     await type("cat", into: "Find")
     await type("dog", into: "Replace")
-    await click("All")
+    await click(panel.replaceAllButton)
     #expect(controller.textView.string == "My one dog\ntwo dog\nthree dog\n")
+    #expect(count == "3 replaced")
     await escape()   // the keys back in the text, where ⌘Z undoes the text's changes, not the field's typing
     await undo()
     #expect(controller.textView.string == "My one cat\ntwo cat\nthree cat\n")   // all of it back, and only it
@@ -193,13 +308,15 @@ import Testing
     #expect(controller.textView.string == "one cat\ntwo cat\nthree cat\n")
   }
 
-  @Test func eachReplaceIsAnUndoStepOfItsOwn() async {
+  @Test func eachReplaceIsAnUndoStepOfItsOwnAndReturnInTheReplaceFieldReplaces() async {
     controller.textView.load("cat cat cat\n")
     await choose("Find and Replace...")
     await type("cat", into: "Find")
     await type("dog", into: "Replace")
-    await click("Replace")   // the selected match, and on to the next
-    await click("Replace")
+    await click(panel.replaceButton)   // the current match, and on to the next
+    #expect(controller.textView.string == "dog cat cat\n")
+    #expect(current == NSRange(location: 4, length: 3))
+    await returnKey()                  // Return in the replace field: the same
     #expect(controller.textView.string == "dog dog cat\n")
     await escape()
     await undo()
@@ -217,7 +334,7 @@ import Testing
     await choose("Find and Replace...")
     await type("plain", into: "Find")
     await type("# A sentance in", into: "Replace")
-    await click("All")
+    await click(panel.replaceAllButton)
     #expect(controller.textView.string == "# A sentance in line\n\nA word here.\n")
     // the line is a heading now, and looks it
     let size = (controller.textView.textStorage!.attribute(.font, at: 4, effectiveRange: nil) as! NSFont).pointSize
@@ -233,15 +350,31 @@ import Testing
     #expect(!controller.isDirty)
   }
 
-  @Test func escapeInTheBarClosesItAndGivesTheKeysBackToTheEditor() async {
+  // MARK: the keys
+
+  @Test func escapeInThePanelClosesItAndGivesTheKeysBackToTheEditor() async {
     controller.textView.load("one cat\n")
     controller.toggleSplitView()   // a second text view beside it, which must not take the keys
     controller.window.makeFirstResponder(controller.textView)
     await choose("Find...")
     await type("cat", into: "Find")
     await escape()
-    #expect(!isBarShown)
+    #expect(!isPanelShown)
     #expect(controller.window.firstResponder === controller.textView)
+    #expect(selection == NSRange(location: 4, length: 3))   // the match it was on, selected
+  }
+
+  @Test func closingThePanelAfterAClickInTheTextLeavesTheCaretWhereItWasPut() async {
+    controller.textView.load("one cat\ntwo cat\n")
+    await choose("Find...")
+    await type("cat", into: "Find")
+    controller.window.makeFirstResponder(controller.textView)   // a click in the text
+    controller.textView.setSelectedRange(NSRange(location: 1, length: 0))
+    await click(panel.closeButton)
+    #expect(!isPanelShown)
+    #expect(selection == NSRange(location: 1, length: 0))
+    #expect(controller.window.firstResponder === controller.textView)
+    #expect(mark(at: 4) == .none)
   }
 
   @Test func inVimModeFindWorksEscapeReturnsToTheTextAndSlashStillSearches() async {
@@ -250,15 +383,16 @@ import Testing
     controller.window.makeFirstResponder(controller.textView)
     #expect(controller.textView.mode == .normal)
     await choose("Find...")
-    #expect(isBarShown)
+    #expect(isPanelShown)
     await type("cat", into: "Find")
-    #expect(controller.textView.selectedRange().location == 4)
+    #expect(current?.location == 4)
+    #expect(controller.textView.mode == .normal)   // the match is marked, not selected: no visual mode
     await escape()
-    #expect(!isBarShown)
+    #expect(!isPanelShown)
     #expect(controller.window.firstResponder === controller.textView)
     // in normal mode on the match, as after vim's own search, not in visual mode with the match selected
     #expect(controller.textView.mode == .normal)
-    #expect(controller.textView.selectedRange().location == 4)
+    #expect(selection.location == 4)
 
     // vim's own search: / then the pattern then Return, in vim's command line
     func key(_ characters: String, _ code: UInt16) -> NSEvent {
@@ -276,7 +410,7 @@ import Testing
     (controller.window.firstResponder as? NSResponder)?.keyDown(with: key("\r", 36))
     await settle()
     #expect(!controller.vimBarForTests.isPromptOpen)
-    #expect(controller.textView.selectedRange().location == 16)
+    #expect(selection.location == 16)
   }
 
   @Test func aReplaceInVimModeIsUndoneByU() async {
@@ -286,7 +420,7 @@ import Testing
     await choose("Find and Replace...")
     await type("cat", into: "Find")
     await type("dog", into: "Replace")
-    await click("All")
+    await click(panel.replaceAllButton)
     #expect(controller.textView.string == "dog dog\n")
     await escape()
     let u = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: controller.window.windowNumber,
@@ -296,40 +430,101 @@ import Testing
     #expect(controller.textView.string == "cat cat\n")
   }
 
-  @Test func inTheSplitViewTheEditorsTextIsSearched() async {
+  // MARK: where the panel is
+
+  @Test func thePanelFloatsAtTheTopRightUnderTheStripAndTheTextDoesNotMove() async throws {
+    controller.textView.load("# First line\n\ntext\n")
+    controller.window.layoutIfNeeded()
+    let root = controller.window.contentView!
+    let textBefore = controller.textView.convert(controller.textView.bounds, to: root)
+    await choose("Find...")
+    root.layoutSubtreeIfNeeded()
+    let box = panel.convert(panel.bounds, to: root)   // root counts up from the window's foot
+    #expect(abs(box.maxY - (root.bounds.height - controller.headerHeight - 6)) <= 0.5)   // just under the strip
+    #expect(abs(box.maxX - (root.bounds.width - 12)) <= 0.5)                               // 12 in from the right
+    #expect(box.width == FindPanel.width)
+    #expect(box.height >= 30 && box.height <= 40)                                          // one row
+    #expect(controller.textView.convert(controller.textView.bounds, to: root) == textBefore)
+    // over the panes, not in them: the soft edge at their top does not fade it
+    #expect(!panel.isDescendant(of: controller.textView.enclosingScrollView!.superview!))
+    await choose("Find and Replace...")
+    root.layoutSubtreeIfNeeded()
+    #expect(panel.convert(panel.bounds, to: root).height >= 58)                           // two rows
+  }
+
+  @Test func inTheSplitViewThePanelIsOverTheEditorAndSearchesIt() async {
     controller.textView.load("one cat\n")
     controller.toggleSplitView()
     controller.window.makeFirstResponder(controller.textView)
     await choose("Find...")
     await type("cat", into: "Find")
-    #expect(isBarShown)
-    #expect(controller.textView.selectedRange() == NSRange(location: 4, length: 3))
+    #expect(current == NSRange(location: 4, length: 3))
+    let root = controller.window.contentView!
+    root.layoutSubtreeIfNeeded()
+    let editor = controller.textView.enclosingScrollView!.convert(controller.textView.enclosingScrollView!.bounds, to: root)
+    #expect(abs(panel.convert(panel.bounds, to: root).maxX - (editor.maxX - 12)) <= 0.5)
   }
 
-  @Test func theFindBarIsUnderTheStripAndClearOfTheFirstLine() async {
-    controller.textView.load("# First line\n\ntext\n")
-    controller.window.layoutIfNeeded()
+  @Test func findInThePreviewBesideTheEditorMovesThePanelOverThePreview() async {
+    controller.textView.load("# Title\n\nA cat and a cat.\n")
+    controller.toggleSplitView()
+    controller.preview.renderNow()
+    controller.window.makeFirstResponder(controller.textView)
     await choose("Find...")
-    controller.window.contentView!.layoutSubtreeIfNeeded()
-    await settle()
+    await type("cat", into: "Find")
+    controller.window.makeFirstResponder(controller.preview.textView)   // a click in the preview, then ⌘F
+    controller.preview.textView.setSelectedRange(NSRange(location: 0, length: 0))
+    await choose("Find...")
+    await returnKey()
+    #expect(count == "1 of 2")
     let root = controller.window.contentView!
-    guard let bar = editorBar else { Issue.record("no bar"); return }
-    let barBox = bar.convert(bar.bounds, to: root)   // root counts up from the window's foot
-    let headerFoot = root.bounds.height - controller.headerHeight
-    #expect(abs(barBox.maxY - headerFoot) <= 0.5)   // straight under the strip, not over it
-    #expect(barBox.height >= 20)
-    // the first line starts under the bar
-    let text = controller.textView
-    let firstLine = text.convert(NSRect(x: 0, y: text.textContainerOrigin.y, width: 10, height: 10), to: root)
-    #expect(firstLine.maxY <= barBox.minY + 0.5)
-    // the bar is shown whole: the soft edge at the top of the panes is not over it
-    let shown = controller.findBarMaskFramesForTests
-    #expect(shown.contains { abs($0.height - barBox.height) <= 0.5 && abs($0.width - barBox.width) <= 0.5 })
-    // closed, the text goes back to the top and nothing is left of the bar
-    await choose("Find...")
+    root.layoutSubtreeIfNeeded()
+    let preview = controller.preview.scrollView.convert(controller.preview.scrollView.bounds, to: root)
+    #expect(abs(panel.convert(panel.bounds, to: root).maxX - (preview.maxX - 12)) <= 0.5)
+    #expect(panel.replaceField.isHiddenOrHasHiddenAncestor)   // the preview is not edited
     await escape()
-    #expect(controller.findBarMaskFramesForTests.isEmpty)
+    #expect(controller.window.firstResponder === controller.preview.textView)
+    let found = controller.preview.textView.selectedRange()
+    #expect((controller.preview.textView.string as NSString).substring(with: found) == "cat")
   }
+
+  @Test func theCurrentMatchIsScrolledClearOfThePanel() async {
+    var lines = (1...300).map { "line \($0) of a long text" }
+    lines[59] = "a needle here"
+    lines[60] = "another needle here"
+    lines[249] = "a needle far down"
+    controller.textView.load(lines.joined(separator: "\n"))
+    await choose("Find...")
+    await type("needle", into: "Find")
+    let root = controller.window.contentView!
+    func clear(_ index: Int) -> Bool {
+      let range = (controller.textView.string as NSString).range(of: "needle", options: [], range: NSRange(location: index, length: 40))
+      let layout = controller.textView.layoutManager!
+      let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      let box = layout.boundingRect(forGlyphRange: glyphs, in: controller.textView.textContainer!)
+        .offsetBy(dx: controller.textView.textContainerOrigin.x, dy: controller.textView.textContainerOrigin.y)
+      let inRoot = controller.textView.convert(box, to: root)
+      let shown = controller.textView.enclosingScrollView!.convert(controller.textView.enclosingScrollView!.bounds, to: root)
+      return inRoot.maxY <= panel.convert(panel.bounds, to: root).minY && inRoot.minY >= shown.minY
+    }
+    let starts = lines.prefix(249).reduce(0) { $0 + ($1 as NSString).length + 1 }
+    await returnKey(); await returnKey()   // the third: far down
+    #expect((current?.location ?? 0) > starts)
+    #expect(clear(starts))
+    // the second scrolled to the very top of the pane, under the panel, then gone to again
+    let second = lines.prefix(60).reduce(0) { $0 + ($1 as NSString).length + 1 }
+    let layout = controller.textView.layoutManager!
+    let glyph = layout.glyphIndexForCharacter(at: second)
+    let top = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil).minY + controller.textView.textContainerOrigin.y
+    controller.textView.enclosingScrollView!.contentView.scroll(to: NSPoint(x: 0, y: top))
+    await settle()
+    #expect(!clear(second))
+    await returnKey(shift: true)
+    #expect(current?.location == second + 8)
+    #expect(clear(second))
+  }
+
+  // MARK: the preview
 
   @Test func thePreviewAloneIsSearchedAndCannotBeReplacedIn() async {
     controller.textView.load("# Title\n\nA cat and a cat.\n")
@@ -339,88 +534,14 @@ import Testing
     #expect(controller.window.firstResponder === controller.preview.textView)
     #expect(!isEnabled("Find and Replace..."))
     await choose("Find...")
-    let bar = controller.preview.scrollView.findBarView
-    #expect(controller.preview.scrollView.isFindBarVisible)
-    await type("cat", into: "Find", in: bar)
-    let found = controller.preview.textView.selectedRange()
-    #expect((controller.preview.textView.string as NSString).substring(with: found) == "cat")
-    #expect(controller.findBarMaskFramesForTests.count == 1)
+    #expect(isPanelShown)
+    #expect(panel.replaceField.isHiddenOrHasHiddenAncestor)
+    #expect(!panel.disclosureButton.isEnabled)
+    await type("cat", into: "Find")
+    #expect(count == "1 of 2")
     await escape()
     #expect(controller.window.firstResponder === controller.preview.textView)
-  }
-
-  /// Pictures of the bar over the window in several looks, for a person to look at. Written to build/find-bar/ only when
-  /// WRITEMD_SNAPSHOT_DIR is set.
-  @Test func snapshots() async throws {
-    guard let directory = ProcessInfo.processInfo.environment["WRITEMD_SNAPSHOT_DIR"] else { return }
-    let sample = "# Groceries\n\nA cat, a dog and another cat.\n\n- milk for the cat\n- bread\n\n> The cat sat on the mat.\n"
-    controller.open(path: file("Groceries.md", sample))
-    func shoot(_ name: String, background: NSColor) throws {
-      let view = controller.window.contentView!
-      controller.window.layoutIfNeeded()
-      view.layoutSubtreeIfNeeded()
-      let size = view.bounds.size
-      let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width) * 2, pixelsHigh: Int(size.height) * 2,
-                                 bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-                                 colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-      rep.size = size
-      NSGraphicsContext.saveGraphicsState()
-      NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-      background.setFill()
-      NSRect(origin: .zero, size: size).fill()
-      NSGraphicsContext.restoreGraphicsState()
-      view.cacheDisplay(in: view.bounds, to: rep)
-      try rep.representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
-    }
-    controller.setContentHeightForTests(460)
-    await choose("Find and Replace...")
-    await type("cat", into: "Find")
-    await type("dog", into: "Replace")
-    controller.window.makeFirstResponder(field("Find"))
-    await settle(0.4)
-    try shoot("find-1-default-dark.png", background: NSColor(srgbRed: 0.12, green: 0.12, blue: 0.15, alpha: 1))
-    try store.mutate(.activeProfileCustomTheme(.light))
-    try store.mutate(.activeProfileTheme(.light))
-    await settle(0.3)
-    try shoot("find-2-light.png", background: .white)
-    var see = CustomTheme.dark
-    see.backgroundOpacity = 0.55
-    see.backdropMode = .glass
-    try store.mutate(.activeProfileTheme(.dark))
-    try store.mutate(.activeProfileCustomTheme(see))
-    await settle(0.3)
-    try shoot("find-3-glass.png", background: NSColor(srgbRed: 0.25, green: 0.4, blue: 0.55, alpha: 1))
-    var regions = CustomTheme.dark
-    regions.backgroundMode = .regions
-    regions.backgroundColor = "#14141c"; regions.backgroundOpacity = 0.9
-    regions.headerBackgroundColor = "#2a1a3a"; regions.headerBackgroundOpacity = 1
-    regions.footerBackgroundColor = "#1a2a3a"; regions.footerBackgroundOpacity = 1
-    regions.windowBorderVisible = true; regions.windowBorderWidth = 2; regions.windowBorderColor = "#ff8800"
-    try store.mutate(.activeProfileCustomTheme(regions))
-    await settle(0.3)
-    try shoot("find-4-regions.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
-    // a picture behind the text: stripes of colour, drawn here
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1200, pixelsHigh: 800, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
-                               isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
-    NSGraphicsContext.saveGraphicsState()
-    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    for (index, colour) in [NSColor.systemTeal, .systemIndigo, .systemPink, .systemOrange].enumerated() {
-      colour.setFill()
-      NSRect(x: 0, y: index * 200, width: 1200, height: 200).fill()
-    }
-    NSGraphicsContext.restoreGraphicsState()
-    let picture = folder.appendingPathComponent("stripes.png")
-    try rep.representation(using: .png, properties: [:])!.write(to: picture)
-    var pictured = CustomTheme.dark
-    pictured.backgroundOpacity = 0.35
-    pictured.backgroundMedia = BackgroundMedia(id: "stripes", name: "stripes.png", path: picture.path, kind: .image)
-    try store.mutate(.activeProfileCustomTheme(pictured))
-    await settle(0.6)
-    try shoot("find-5-picture.png", background: .black)
-    try store.mutate(.activeProfileCustomTheme(regions))
-    controller.toggleSplitView()
-    await settle(0.4)
-    try shoot("find-6-split.png", background: NSColor(srgbRed: 0.3, green: 0.35, blue: 0.4, alpha: 1))
-    NSApp.appearance = nil
+    let found = controller.preview.textView.selectedRange()
+    #expect((controller.preview.textView.string as NSString).substring(with: found) == "cat")
   }
 }

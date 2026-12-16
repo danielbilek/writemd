@@ -42,7 +42,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public let statusBar = StatusBarView()
   public private(set) var palette: Palette
 
-  private let scrollView: FindBarScrollView
+  private let scrollView: NSScrollView
   private let glass = NSVisualEffectView()
   private let media = BackgroundMediaView()
   private let tint = ColorView()
@@ -54,14 +54,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private let editorPane = NSView()
   public let previewPane = NSView()
   public let preview = PreviewView(frame: .zero)
+  /// Find and Replace: the panel over the pane that has the keys.
+  let find: FindController
   private var syncingScroll = false
   private let previewBorder = ColorView()
   /// What of the panes is shown: all of it but their top edge, which goes from nothing to all over `topFadeHeight`.
   private let topFade = CALayer(), topFadeBody = CALayer(), topFadeEdge = CAGradientLayer()
-  /// Over each find bar that is shown: the bar is shown whole, its top not faded with the text's.
-  private var findBarCovers: [CALayer] = []
-  /// The scroll views whose find bar was last seen shown.
-  private var findBarsShown = Set<ObjectIdentifier>()
   static let topFadeHeight: CGFloat = 16
   private let vimBar: VimBar
   private var vimBarHeight: NSLayoutConstraint!
@@ -129,6 +127,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     window = NSWindow(
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+    find = FindController(window: window)
     super.init()
 
     window.titlebarAppearsTransparent = true
@@ -194,7 +193,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panes.addArrangedSubview(editorPane)
     panes.addArrangedSubview(previewPane)
 
-    for view in [glass, media, tint, contentTint, headerTint, headerTitle, panes, statusBar, borderView] as [NSView] {
+    // the find panel over the panes, not in them: the soft edge at their top does not fade it
+    for view in [glass, media, tint, contentTint, headerTint, headerTitle, panes, statusBar, find.panel, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -227,33 +227,6 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: panes, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.layOutTopFade() }
     })
-    // the find bars: the system puts each at the top of its pane, under the strip, and moves the text down below it
-    for (scroll, pane) in [(scrollView, editorPane), (preview.scrollView, previewPane)] {
-      scroll.postsFrameChangedNotifications = true
-      observers.append(NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: scroll, queue: .main) { [weak self] _ in
-        MainActor.assumeIsolated { self?.layOutTopFade() }
-      })
-      scroll.onFindBarChange = { [weak self, weak scroll, weak pane] in
-        guard let self, let scroll, let pane else { return }
-        self.layOutTopFade()
-        // laid out again once the system has placed the bar, and the keys back with the text the bar was closed over:
-        // Escape in the bar would otherwise hand them to the next view along, which can be the other pane. Whether it
-        // is closed is asked then, not now: the system hides the bar for a moment as it opens it.
-        if scroll.isFindBarVisible { self.findBarsShown.insert(ObjectIdentifier(scroll)) }
-        DispatchQueue.main.async { [weak self] in
-          guard let self else { return }
-          self.layOutTopFade()
-          guard !scroll.isFindBarVisible, self.findBarsShown.remove(ObjectIdentifier(scroll)) != nil,
-                !pane.isHidden, let text = scroll.documentView as? NSTextView else { return }
-          if self.window.firstResponder !== text { self.window.makeFirstResponder(text) }
-          // vim: a match the bar selected put vim in visual mode; closed, it is normal mode at the match's start, as
-          // vim's own search leaves it
-          if text === self.textView, self.textView.hasVim, self.textView.mode.isVisual {
-            self.textView.setSelectedRange(NSRange(location: self.textView.selectedRange().location, length: 0))
-          }
-        }
-      }
-    }
     vimBarHeight = vimBar.heightAnchor.constraint(equalToConstant: 0)
     NSLayoutConstraint.activate([
       headerTint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
@@ -300,6 +273,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   private func wireEditor() {
+    textView.findHandler = find
+    preview.textView.findHandler = find
+    find.pane = { [weak self] text in
+      guard let self else { return nil }
+      return text === self.preview.textView ? self.previewPane : self.editorPane
+    }
     textView.onEdit = { [weak self] _, _ in
       // the storage is still being changed when this is called
       DispatchQueue.main.async { self?.textChanged() }
@@ -327,14 +306,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard viewMode == .split, !syncingScroll else { return }
     let from = fromEditor ? scrollView : preview.scrollView
     let target = fromEditor ? preview.scrollView : scrollView
-    // counted from the top of the text, which is a find bar's height further up while one is shown over it
-    func top(_ scroll: NSScrollView) -> CGFloat { -scroll.contentView.contentInsets.top }
-    func room(_ scroll: NSScrollView) -> CGFloat { (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height - top(scroll) }
+    func room(_ scroll: NSScrollView) -> CGFloat { (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height }
     let sourceRoom = room(from), targetRoom = room(target)
     guard sourceRoom > 0, targetRoom > 0 else { return }
-    let ratio = min(1, max(0, (from.contentView.bounds.origin.y - top(from)) / sourceRoom))
+    let ratio = min(1, max(0, from.contentView.bounds.origin.y / sourceRoom))
     syncingScroll = true
-    target.contentView.scroll(to: NSPoint(x: target.contentView.bounds.origin.x, y: (top(target) + ratio * targetRoom).rounded()))
+    target.contentView.scroll(to: NSPoint(x: target.contentView.bounds.origin.x, y: (ratio * targetRoom).rounded()))
     target.reflectScrolledClipView(target.contentView)
     DispatchQueue.main.async { [weak self] in self?.syncingScroll = false }
   }
@@ -367,23 +344,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       topFadeEdge.frame = NSRect(x: 0, y: bounds.height - edge, width: bounds.width, height: edge)
       topFadeEdge.startPoint = CGPoint(x: 0.5, y: 0); topFadeEdge.endPoint = CGPoint(x: 0.5, y: 1)
     }
-    // a find bar that is shown is shown whole: the soft edge is at the top of the text, which the bar is over
-    findBarCovers.forEach { $0.removeFromSuperlayer() }
-    findBarCovers = []
-    for (scroll, pane) in [(scrollView, editorPane), (preview.scrollView, previewPane)] {
-      guard scroll.isFindBarVisible, !pane.isHidden, let bar = scroll.findBarView, bar.superview != nil else { continue }
-      let cover = CALayer()
-      cover.backgroundColor = NSColor.black.cgColor
-      // a layer's frame is in its view's own coordinates, flipped or not, as the fade's are above
-      cover.frame = bar.convert(bar.bounds, to: panes).intersection(bounds)
-      topFade.addSublayer(cover)
-      findBarCovers.append(cover)
-    }
     CATransaction.commit()
   }
   var vimBarForTests: VimBar { vimBar }
-  /// For the tests: the find bars that are shown whole over the soft edge, in the panes' coordinates.
-  var findBarMaskFramesForTests: [CGRect] { findBarCovers.map(\.frame) }
   var borderCornerRadiusForTests: CGFloat { borderView.layer?.cornerRadius ?? 0 }
   /// For the tests: the part of the panes that is shown whole, and the edge above it that fades.
   var topFadeFramesForTests: (body: CGRect, edge: CGRect) { (topFadeBody.frame, topFadeEdge.frame) }
@@ -413,6 +376,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     borderView.layer?.borderColor = palette.windowBorder.cgColor
     previewBorder.color = palette.border
     statusBar.apply(palette)
+    find.apply(palette, seeThrough: theme.backdropMode == .glass || theme.backgroundMedia != nil || theme.backgroundOpacity < 0.95)
     headerTitle.apply(palette)
     vimBar.useColors(text: palette.text, secondary: palette.textSecondary, separator: palette.border)
 
@@ -469,7 +433,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     previewPane.isHidden = viewMode == .unified
     previewBorder.isHidden = viewMode != .split   // the line between the two, not an edge of the preview alone
     updatePreview()
-    layOutTopFade()   // a find bar of a pane that is hidden now, or shown again
+    find.paneHidden()
   }
 
   /// ⌘/: the editor beside the preview, or alone.
@@ -869,6 +833,13 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     closeCorrectionPopup()
     NSSpellChecker.shared.closeSpellDocument(withTag: spellTag)
     media.show(nil, blur: 0)
+    find.tearDown()
     onClose?(self)
+  }
+
+  /// The find panel's fields are edited by a field editor of their own, which hands the Find menu's items to the panel.
+  public func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+    guard let field = client as? NSTextField, field === find.panel.searchField || field === find.panel.replaceField else { return nil }
+    return find.fieldEditor
   }
 }

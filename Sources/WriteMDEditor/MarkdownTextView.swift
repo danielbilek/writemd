@@ -133,19 +133,17 @@ nonisolated extension CodeBackgroundLayoutManager {
   }
 }
 
-/// A scroll view that says when the find bar it holds is shown, hidden, or changes its height. The system puts the bar at
-/// the top of the scroll view, over the text, and moves the text down by the bar's height.
-open class FindBarScrollView: NSScrollView {
-  /// Called after the bar was shown or hidden, or changed its height.
-  public var onFindBarChange: (() -> Void)?
+/// Who answers the Edit menu's Find items for a text view, in place of the system's find bar: Write.md's find panel.
+@MainActor public protocol FindActionHandler: AnyObject {
+  func performFind(_ action: NSTextFinder.Action, for textView: NSTextView)
+  func canPerformFind(_ action: NSTextFinder.Action, for textView: NSTextView) -> Bool
+}
 
-  open override var isFindBarVisible: Bool {
-    didSet { if isFindBarVisible != oldValue { onFindBarChange?() } }
-  }
-
-  open override func findBarViewDidChangeHeight() {
-    super.findBarViewDidChangeHeight()
-    onFindBarChange?()
+public enum FindActions {
+  /// The Find item a menu item or a control stands for, by its tag, as the system's items carry it.
+  public static func action(of sender: Any?) -> NSTextFinder.Action? {
+    let tag = (sender as? NSValidatedUserInterfaceItem)?.tag ?? (sender as? NSControl)?.tag
+    return tag.flatMap(NSTextFinder.Action.init(rawValue:))
   }
 }
 
@@ -434,6 +432,22 @@ open class MarkdownTextView: VimTextView {
   }
   public private(set) var lines: [MarkdownLine] = []
 
+  /// Answers the Find menu's items for this text.
+  public weak var findHandler: FindActionHandler?
+
+  open override func performTextFinderAction(_ sender: Any?) {
+    guard let findHandler, let action = FindActions.action(of: sender) else { super.performTextFinderAction(sender); return }
+    findHandler.performFind(action, for: self)
+  }
+
+  open override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    if item.action == #selector(performTextFinderAction(_:)), let findHandler {
+      guard let action = FindActions.action(of: item) else { return false }
+      return findHandler.canPerformFind(action, for: self)
+    }
+    return super.validateUserInterfaceItem(item)
+  }
+
   public override init(frame: NSRect) {
     let container = NSTextContainer(size: NSSize(width: max(0, frame.width), height: .greatestFiniteMagnitude))
     container.widthTracksTextView = false
@@ -444,9 +458,8 @@ open class MarkdownTextView: VimTextView {
     super.init(frame: frame, textContainer: container)
     isRichText = false
     importsGraphics = false
-    // the system's find bar, as in every Mac app: Find, Replace, and the matches marked as the search is typed
-    usesFindBar = true
-    isIncrementalSearchingEnabled = true
+    // not the system's find bar: Write.md's own find panel answers the Find menu (findHandler)
+    usesFindBar = false
     allowsUndo = true
     isAutomaticQuoteSubstitutionEnabled = false
     isAutomaticDashSubstitutionEnabled = false
@@ -470,8 +483,8 @@ open class MarkdownTextView: VimTextView {
   public required init?(coder: NSCoder) { fatalError("MarkdownTextView is made in code") }
 
   /// The editor in a scroll view that shows through to what is behind it.
-  public static func scrollable(frame: NSRect = NSRect(x: 0, y: 0, width: 720, height: 480)) -> (scrollView: FindBarScrollView, textView: MarkdownTextView) {
-    let scroll = FindBarScrollView(frame: frame)
+  public static func scrollable(frame: NSRect = NSRect(x: 0, y: 0, width: 720, height: 480)) -> (scrollView: NSScrollView, textView: MarkdownTextView) {
+    let scroll = NSScrollView(frame: frame)
     scroll.hasVerticalScroller = true
     scroll.hasHorizontalScroller = false
     scroll.drawsBackground = false
