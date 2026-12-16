@@ -79,15 +79,21 @@ import Testing
     return again
   }
 
-  /// The first character of the line at the top of the editor.
-  func topCharacter(_ window: DocumentWindowController) -> Int {
+  /// The first character of the line at the top of the editor, as it is drawn: what is shown is laid out, as drawing
+  /// it does, and nothing above it.
+  static func topCharacter(_ window: DocumentWindowController) -> Int {
     let text = window.textView
     let layout = text.layoutManager!, container = text.textContainer!
-    let y = max(0, text.visibleRect.minY - text.textContainerOrigin.y)
+    let shown = text.visibleRect.offsetBy(dx: -text.textContainerOrigin.x, dy: -text.textContainerOrigin.y)
+    layout.ensureLayout(forBoundingRect: shown, in: container)
+    let y = max(0, shown.minY)
+    let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: NSRect(x: 0, y: y + 0.5, width: container.size.width, height: 0.5), in: container)
+    guard glyphs.length > 0 else { return -1 }
     var line = NSRange()
-    layout.lineFragmentRect(forGlyphAt: layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container), effectiveRange: &line)
+    layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &line, withoutAdditionalLayout: true)
     return layout.characterIndexForGlyph(at: line.location)
   }
+  func topCharacter(_ window: DocumentWindowController) -> Int { Self.topCharacter(window) }
 
   func scroll(_ window: DocumentWindowController, to y: CGFloat) {
     window.window.contentView?.layoutSubtreeIfNeeded()
@@ -186,6 +192,48 @@ import Testing
     closeAll([app])
   }
 
+  @Test func reopenClosedFileBringsForwardTheFileWhenAnotherWindowStillShowsIt() async throws {
+    let path = file("twice.md", "# Twice\n")
+    let first = window(path), second = window(path)
+    await close(first)
+    #expect(app.reopenClosedFile(visibly: false) === second)
+    #expect(app.controllers.count == 1)
+    closeAll([app])
+  }
+
+  @Test func aFileClosedFromTwoWindowsIsReopenedOnce() async throws {
+    let path = file("twice.md", "# Twice\n")
+    let first = window(path), second = window(path)
+    await close(first)
+    await close(second)
+    #expect(app.reopenClosedFile(visibly: false)?.name == "twice.md")
+    #expect(app.reopenClosedFile(visibly: false) == nil)
+    #expect(app.controllers.count == 1)
+    closeAll([app])
+  }
+
+  @Test func reopenClosedFileDoesNotRestyleTheOtherWindows() async throws {
+    let other = window(file("other.md", "# Other\n"))
+    await close(window(file("closed.md", "# Closed\n")))
+    var changes = 0
+    let observer = NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: nil) { _ in changes += 1 }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    #expect(app.reopenClosedFile(visibly: false)?.name == "closed.md")
+    #expect(changes == 0)
+    #expect(app.controllers.contains { $0 === other })
+    closeAll([app])
+  }
+
+  @Test func switchingWindowsReadsOnlyTheWindowsThatChanged() async throws {
+    let windows = (1...4).map { window(file("w\($0).md", Self.longText), at: frame(CGFloat($0))) }
+    for window in windows { bringToFront(window) }
+    let before = DocumentWindowController.placesComputed
+    bringToFront(windows[0])
+    // the window that came to the front, and the one that was in front before it
+    #expect(DocumentWindowController.placesComputed - before <= 2)
+    closeAll([app])
+  }
+
   // MARK: the next launch
 
   @Test func theWindowsOpenAtQuitComeBackWhereTheyWereTheFrontOneInFront() async throws {
@@ -267,6 +315,42 @@ import Testing
     closeAll([app, again])
   }
 
+  @Test func restoringWindowsDoesNotRestyleThemOrReorderRecentFiles() async throws {
+    for name in ["a.md", "b.md", "c.md"] { _ = window(file(name, Self.longText), at: frame(1)) }
+    let recent = file("recent.md", "# Recent\n")
+    let last = window(recent)
+    await close(last)   // the most recent file, not among the windows
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+
+    let again = WriteMDApp(store: SettingsStore(fileURL: store.fileURL))
+    again.keepsWindowsOnQuit = { true }
+    let recentBefore = again.store.recentFiles.map(\.name)
+    var changes = 0
+    let observer = NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: again.store, queue: nil) { _ in changes += 1 }
+    defer { NotificationCenter.default.removeObserver(observer) }
+    again.openWindowsAtLaunch(arguments: [], visibly: false)
+    #expect(again.controllers.map(\.name) == ["a.md", "b.md", "c.md"])
+    #expect(changes <= 1)
+    #expect(again.store.recentFiles.map(\.name) == recentBefore)
+    #expect(recentBefore.first == "recent.md")
+    closeAll([app, again])
+  }
+
+  @Test func aWindowLeftAlmostOffTheScreenComesBackOnIt() async throws {
+    let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    let away = NSRect(x: screen.maxX - 5, y: screen.minY + 100, width: 600, height: 400)
+    let window = window(file("away.md", "# Away\n"))
+    window.window.setFrame(away, display: false)
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    let again = relaunch()
+    let back = try #require(again.controllers.first)
+    #expect(back.window.frame.size == away.size)
+    // its title bar, the strip it is moved by, is on the screen
+    let titleBar = NSRect(x: back.window.frame.minX, y: back.window.frame.maxY - 28, width: back.window.frame.width, height: 28)
+    #expect(screen.contains(titleBar))
+    closeAll([app, again])
+  }
+
   @Test func withTheMacSetToCloseWindowsOnQuitNoFileComesBack() async throws {
     _ = window(file("a.md", "# A\n"), at: frame(0))
     _ = window(file("b.md", "# B\n"), at: frame(1))
@@ -309,6 +393,19 @@ import Testing
     closeAll([app, again])
   }
 
+  @Test func aFinderFileNamedThroughALinkedFolderIsNotOpenedTwice() async throws {
+    let a = window(file("a.md", "# A\n"), at: frame(0))
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    // the same file by its other name: the temporary folder is under /var, a link to /private/var
+    let path = try #require(a.path)
+    let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+    let other = resolved != path ? resolved : "/private" + path
+    #expect(FileManager.default.fileExists(atPath: other))
+    let again = relaunch(opening: [other])
+    #expect(again.controllers.map(\.name) == ["a.md"])
+    closeAll([app, again])
+  }
+
   @Test func theListOfWindowsIsKeptBesideTheSettingsWithoutChangingThem() async throws {
     try store.mutate(.correctionsEnabled(false))
     _ = window(file("a.md", "# A\n"), at: frame(0))
@@ -321,5 +418,50 @@ import Testing
     #expect((root["settings"] as? [String: Any])?["correctionsEnabled"] as? Bool == false)
     #expect(root["recentFiles"] is [Any])
     closeAll([app])
+  }
+
+  // MARK: speed
+
+  /// How long a 5 MB file scrolled near its end takes to come back, with ⇧⌘T and at a launch. Measured only when
+  /// WRITEMD_SPEED is set, best in a release build (`swift test -c release -Xswiftc -enable-testing`); printed.
+  @Test func aLargeFileScrolledToItsEndComesBackQuickly() async throws {
+    guard ProcessInfo.processInfo.environment["WRITEMD_SPEED"] != nil else { return }
+    let paragraph = "The cat sat on the mat while the dog slept by the door, and the rain went on through the night. "
+      + "Notes about **the** garden, a [link](https://example.com) and `some code` here.\n\n"
+    let text = String(repeating: "## A heading\n\n" + String(repeating: paragraph, count: 6), count: 5_000_000 / (paragraph.utf8.count * 6 + 14))
+    let path = file("large.md", text)
+    let window = window(path, at: frame(1))
+    await settle(1)
+    let end = (window.textView.string as NSString).length - 400
+    window.textView.setSelectedRange(NSRange(location: end, length: 0))
+    window.textView.scrollRangeToVisible(NSRange(location: end, length: 0))
+    await settle(0.5)
+    let top = topCharacter(window)
+    #expect(top > (text as NSString).length / 2)
+
+    /// The file opened again where it was: the opening alone, then the opening with the scroll put back.
+    func timed(_ body: () -> DocumentWindowController?) -> (Double, DocumentWindowController?) {
+      let start = ProcessInfo.processInfo.systemUptime
+      let made = body()
+      return ((ProcessInfo.processInfo.systemUptime - start) * 1000, made)
+    }
+    let (opening, plain) = timed {
+      let made = app.newWindow(visibly: false)
+      made.open(path: path)
+      return made
+    }
+    plain?.window.close()
+    await close(window)
+    let (reopening, back) = timed { app.reopenClosedFile(visibly: false) }
+    let reopened = try #require(back)
+    #expect(abs(topCharacter(reopened) - top) < 1000)
+    await settle(0.5)
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    let again = WriteMDApp(store: SettingsStore(fileURL: store.fileURL))
+    again.keepsWindowsOnQuit = { true }
+    let (launching, _) = timed { again.openWindowsAtLaunch(arguments: [], visibly: false).first }
+    print(String(format: "SPEED 5 MB file: opened %.0f ms; reopened with ⇧⌘T at its end %.0f ms; restored at launch %.0f ms",
+                 opening, reopening, launching))
+    closeAll([app, again])
   }
 }

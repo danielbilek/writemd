@@ -755,10 +755,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// The file in this window, in place of its text; a file's changes are written first. Returns false, and changes
   /// nothing, when the file cannot be read.
+  /// `remember` false: the file is not put first among the recent files, as when a window is put back, so that the
+  /// other windows are not told of a change.
   @discardableResult
-  public func open(path: String) -> Bool {
+  public func open(path: String, remember: Bool = true) -> Bool {
     guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
-    store.addRecentFile(path: path)
+    if remember { store.addRecentFile(path: path) }
     show(path: path, content: content)
     return true
   }
@@ -882,47 +884,98 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     onPlaceChange?(self)
   }
 
+  /// The window that had the keys keeps where it was left; the list is written when the next one takes them.
+  public func windowDidResignKey(_ notification: Notification) {
+    readPlace()
+  }
+
   // MARK: where the window is
 
-  /// What is kept of this window to put it back: nil for an untitled window with nothing in it, which is not.
+  /// What is kept of this window to put it back, as it is now: nil for an untitled window with nothing in it, which
+  /// is not.
   var place: WindowPlace? {
     guard path != nil || isDirty else { return nil }
     return WindowPlace(path: path, draft: path == nil ? draftID : nil, frame: window.frame, selection: textView.selectedRange(), top: topCharacter)
   }
 
-  /// The first character of the line at the top of what the editor shows.
-  private var topCharacter: Int {
-    guard let layout = textView.layoutManager, let container = textView.textContainer, textView.textStorage?.length ?? 0 > 0 else { return 0 }
-    let y = scrollView.contentView.bounds.minY - textView.textContainerOrigin.y
-    guard y > 0 else { return 0 }
-    let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
-    var line = NSRange()
-    layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
-    return layout.characterIndexForGlyph(at: line.location)
+  /// The place as it was last read: the app's list is made of these, so that a window that did not change is not read
+  /// again each time another comes to the front.
+  private(set) var keptPlace: WindowPlace?
+  private(set) var placeIsKept = false
+  /// How many times a place was read, for the tests.
+  static var placesComputed = 0
+
+  @discardableResult
+  func readPlace() -> WindowPlace? {
+    Self.placesComputed += 1
+    keptPlace = place
+    placeIsKept = true
+    return keptPlace
   }
 
-  /// The window where `place` says, unless that is on no screen now; the caret and the scroll where they were, as far
-  /// as the text still reaches.
-  func restore(_ place: WindowPlace) {
-    if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(place.frame) }) {
-      window.setFrame(place.frame, display: false)
+  /// The first character of the line at the top of what the editor shows.
+  private var topCharacter: Int { Self.topCharacter(of: textView, in: scrollView) }
+
+  /// The first character of the line at the top of what `text` shows. Only the line there is laid out, if it is not
+  /// yet, not the text above it, as drawing it would.
+  static func topCharacter(of text: NSTextView, in scroll: NSScrollView) -> Int {
+    guard let layout = text.layoutManager, let container = text.textContainer, text.textStorage?.length ?? 0 > 0 else { return 0 }
+    let y = scroll.contentView.bounds.minY - text.textContainerOrigin.y
+    guard y > 0 else { return 0 }
+    let top = NSRect(x: 0, y: y + 0.5, width: container.size.width, height: 0.5)
+    var glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: top, in: container)
+    if glyphs.length == 0 {
+      layout.ensureLayout(forBoundingRect: top, in: container)
+      glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: top, in: container)
     }
+    guard glyphs.length > 0 else { return 0 }
+    var line = NSRange()
+    layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: &line, withoutAdditionalLayout: true)
+    return layout.characterIndexForGlyph(at: line.length > 0 ? line.location : glyphs.location)
+  }
+
+  /// The window where `place` says, moved onto the main screen when its title bar would be on none; the caret and the
+  /// scroll where they were, as far as the text still reaches.
+  func restore(_ place: WindowPlace) {
+    window.setFrame(Self.reachable(place.frame, titleBar: headerHeight), display: false)
     let length = (textView.string as NSString).length
     let start = min(place.selection.location, length)
     textView.setSelectedRange(NSRange(location: start, length: min(place.selection.length, length - start)))
     scroll(toCharacter: min(place.top, length))
   }
 
+  /// `frame` when enough of its title bar is on a screen to take hold of it; else the same size on the main screen, as
+  /// near to where it was as it fits.
+  static func reachable(_ frame: NSRect, titleBar height: CGFloat, screens: [NSRect] = NSScreen.screens.map(\.visibleFrame),
+                        main: NSRect? = NSScreen.main?.visibleFrame) -> NSRect {
+    let titleBar = NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+    let held = screens.contains { screen in
+      let shown = screen.intersection(titleBar)
+      return shown.width >= min(120, frame.width) && shown.height >= height * 0.75
+    }
+    guard !held, let main else { return frame }
+    let width = min(frame.width, main.width), tall = min(frame.height, main.height)
+    return NSRect(x: min(max(frame.minX, main.minX), main.maxX - width), y: min(max(frame.minY, main.minY), main.maxY - tall), width: width, height: tall)
+  }
+
   private func scroll(toCharacter character: Int) {
-    guard character > 0, let layout = textView.layoutManager else { return }
     window.contentView?.layoutSubtreeIfNeeded()
-    let glyph = layout.glyphIndexForCharacter(at: character)
-    layout.ensureLayout(forGlyphRange: NSRange(location: 0, length: glyph + 1))
-    let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
-    let clip = scrollView.contentView
-    let room = max(0, textView.frame.height - clip.bounds.height)
-    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: min(room, line.minY + textView.textContainerOrigin.y)))
-    scrollView.reflectScrolledClipView(clip)
+    Self.scroll(textView, in: scrollView, toCharacter: character)
+  }
+
+  /// Scrolls so that the line `character` is on is at the top. Only that paragraph is laid out, not the text above it:
+  /// the editor's layout need not be whole, and the rest is laid out as it is scrolled to.
+  static func scroll(_ text: NSTextView, in scroll: NSScrollView, toCharacter character: Int) {
+    let length = (text.string as NSString).length
+    guard character > 0, character < length, let layout = text.layoutManager else { return }
+    let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: character, length: 0))
+    layout.ensureLayout(forCharacterRange: paragraph)
+    let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: character), effectiveRange: nil)
+    let clip = scroll.contentView
+    var bounds = clip.bounds
+    bounds.origin.y = line.minY + text.textContainerOrigin.y
+    clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
+    scroll.reflectScrolledClipView(clip)
   }
 
   public func windowWillClose(_ notification: Notification) {

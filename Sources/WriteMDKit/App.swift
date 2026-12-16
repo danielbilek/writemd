@@ -141,9 +141,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         }
       }
     }
-    // a file a restored window shows already is brought to the front, not opened a second time
-    let shown = pendingPaths.compactMap { path in restored.first { $0.path == path } }
-    pendingPaths.removeAll { path in restored.contains { $0.path == path } }
+    // a file a restored window shows already is brought to the front, not opened a second time, by whichever name
+    let shown = pendingPaths.compactMap { path in restored.first { Self.same($0.path, path) } }
+    pendingPaths.removeAll { path in restored.contains { Self.same($0.path, path) } }
     // a new window, for a file opened at launch or for none, unless windows came back and no file is opened
     if restored.isEmpty || !pendingPaths.isEmpty {
       flushPending(into: newWindow(visibly: false), visibly: visibly)
@@ -163,7 +163,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   func newWindow(visibly: Bool) -> DocumentWindowController {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.closed(closed) }
-    controller.onPlaceChange = { [weak self] _ in self?.recordWindows() }
+    controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
     controllers.append(controller)
     controller.statusBar.agentConnected = agentClients > 0
     if visibly { controller.showWindow() }
@@ -197,7 +197,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       if let path = place.path {
         guard FileManager.default.isReadableFile(atPath: path) else { continue }
         let controller = newWindow(visibly: false)
-        guard controller.open(path: path) else { controller.window.close(); continue }
+        guard controller.open(path: path, remember: false) else { controller.window.close(); continue }
         controller.restore(place)
         made.append(controller)
       } else if let draft = drafts.first(where: { $0.id == place.draft }) {
@@ -214,16 +214,26 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// The windows from the back to the front.
   var windowsBackToFront: [DocumentWindowController] { controllers.sorted { $0.frontedAt < $1.frontedAt } }
 
-  /// What the next launch reopens: the windows as they are now.
-  func recordWindows() {
+  /// What the next launch reopens: the windows as they are now. `changed` is read again; the others as they were last
+  /// read, which was when they last had the keys.
+  func recordWindows(changed: DocumentWindowController? = nil) {
     guard !quitting, !reopening else { return }
-    store.setOpenWindows(windowsBackToFront.compactMap(\.place))
+    changed?.readPlace()
+    store.setOpenWindows(windowsBackToFront.compactMap { $0.placeIsKept ? $0.keptPlace : $0.readPlace() })
+  }
+
+  /// Whether two paths are one file: by their real names, links followed, as /var and /private/var.
+  static func same(_ one: String?, _ other: String?) -> Bool {
+    guard let one, let other else { return false }
+    func real(_ path: String) -> String { URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path }
+    return one == other || real(one) == real(other)
   }
 
   private func closed(_ controller: DocumentWindowController) {
     controllers.removeAll { $0 === controller }
     guard !quitting else { return }
-    if let place = controller.place, place.path != nil {
+    if let place = controller.readPlace(), let path = place.path {
+      closedFiles.removeAll { Self.same($0.path, path) }   // a file closed from two windows is reopened once
       closedFiles.append(place)
       if closedFiles.count > Self.keptClosedFiles { closedFiles.removeFirst(closedFiles.count - Self.keptClosedFiles) }
     }
@@ -231,13 +241,18 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   }
 
   /// ⇧⌘T: the file window closed last, opened again where it was; pressed again, the one closed before it. A file that
-  /// is gone is passed over. Nil when there is none left.
+  /// is gone is passed over, and one another window shows still is brought to the front. Nil when there is none left.
+  /// The recent files are left as they are, so the other windows are not told of a change.
   @discardableResult
   func reopenClosedFile(visibly: Bool = true) -> DocumentWindowController? {
     while let place = closedFiles.popLast() {
       guard let path = place.path, FileManager.default.isReadableFile(atPath: path) else { continue }
+      if let shown = controllers.first(where: { Self.same($0.path, path) }) {
+        if visibly { shown.showWindow() }
+        return shown
+      }
       let controller = newWindow(visibly: false)
-      guard controller.open(path: path) else { controller.window.close(); continue }
+      guard controller.open(path: path, remember: false) else { controller.window.close(); continue }
       controller.restore(place)
       if visibly { controller.showWindow() }
       return controller
@@ -373,7 +388,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// The quit is sure: the windows it began with are kept for the next launch, but for those the person let go.
   private func keepWindows(_ atQuit: [DocumentWindowController]) {
     let kept = atQuit.filter { controller in controller.path != nil || controllers.contains { $0 === controller } }
-    store.setOpenWindows(kept.compactMap(\.place))
+    store.setOpenWindows(kept.compactMap { $0.readPlace() })
     quitting = true
   }
 
