@@ -106,7 +106,7 @@ import Testing
   // MARK: keys
 
   static let codes: [Character: UInt16] = ["a": 0, "b": 11, "d": 2, "e": 14, "h": 4, "i": 34, "l": 37, "n": 45, "o": 31,
-                                           "t": 17, "u": 32, "0": 29, "A": 0, "V": 9, "j": 38, "q": 12, "@": 19, ".": 47, "f": 3, "g": 5, "z": 6, "r": 15, "s": 1, "v": 9, "w": 13, "x": 7, "y": 16, " ": 49, "(": 25, ")": 29,
+                                           "t": 17, "u": 32, "0": 29, "A": 0, "V": 9, "j": 38, "q": 12, "@": 19, ".": 47, "f": 3, "g": 5, "z": 6, "r": 15, "s": 1, "p": 35, "v": 9, "w": 13, "x": 7, "y": 16, " ": 49, "(": 25, ")": 29,
                                            "[": 33, "]": 30, "{": 33, "}": 30, "\"": 39, "'": 39, "*": 28, "_": 27,
                                            "`": 50, "~": 50, "=": 24, "\r": 36, "\u{1B}": 53, "\u{7F}": 51]
 
@@ -738,4 +738,111 @@ import Testing
     await linked("[site]()")
     #expect(text == "[site]()")
   }
+
+  // MARK: from the second review
+
+  @Test func linesThatAreNotTextAreLeftAloneInASelectionOfLines() async {
+    await start("para\n\n```\ncode\n```\n\n    indented\n\nend\n", selecting: NSRange(location: 0, length: 0))
+    controller.textView.setSelectedRange(NSRange(location: 0, length: (text as NSString).length))
+    await bold()
+    #expect(text == "**para**\n\n```\ncode\n```\n\n    indented\n\n**end**\n")
+    await start("x\n\n| a | b |\n|---|---|\n| c | d |\n", selecting: NSRange(location: 0, length: 0))
+    controller.textView.setSelectedRange(NSRange(location: 0, length: (text as NSString).length))
+    await bold()
+    #expect(text == "**x**\n\n| a | b |\n|---|---|\n| c | d |\n")
+    await start("Title\n===\n\ntext\n\n---\n", selecting: NSRange(location: 0, length: 0))
+    controller.textView.setSelectedRange(NSRange(location: 0, length: (text as NSString).length))
+    await italic()
+    #expect(text == "*Title*\n===\n\n*text*\n\n---\n")
+    // a word chosen in a table's cell is formatted
+    await start("| a | bb |\n|---|---|\n", selecting: NSRange(location: 6, length: 2))
+    await bold()
+    #expect(text == "| a | **bb** |\n|---|---|\n")
+  }
+
+  @Test func boldOrItalicOnASelectedBoldItalicWordTakesOnlyItsOwnMarksOff() async {
+    await start("a ***x*** b", selecting: NSRange(location: 2, length: 7))
+    await bold()
+    #expect(text == "a *x* b")
+    await start("a ***x*** b", selecting: NSRange(location: 2, length: 7))
+    await italic()
+    #expect(text == "a **x** b")
+  }
+
+  @Test func aLinkGoesWhereTheSelectionWasWhenCommandKWasPressed() async {
+    guard #available(macOS 15.4, *) else { return }
+    let before = MarkdownTextView.asksBeforeReading
+    MarkdownTextView.asksBeforeReading = { _ in true }
+    defer { MarkdownTextView.asksBeforeReading = before }
+    Self.clipboard.clearContents()
+    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    let item = formatMenu!.items.first { $0.title == "Link" }!
+    func linkNow() { _ = target(for: item)?.tryToPerform(item.action!, with: item) }
+    func waitForChange(from old: String) async {
+      let end = Date(timeIntervalSinceNow: 2)
+      while text == old, Date() < end { await settle(0.02) }
+    }
+    // the selection moved while the clipboard was being asked: the link is made of what was selected
+    await start("one two", selecting: NSRange(location: 0, length: 3))
+    linkNow()
+    controller.textView.setSelectedRange(NSRange(location: 4, length: 3))
+    await waitForChange(from: "one two")
+    #expect(text == "[one](https://writemd.app/) two")
+    // the text changed meanwhile: nothing is done
+    await start("one two", selecting: NSRange(location: 0, length: 3))
+    linkNow()
+    controller.textView.insertText("zero ", replacementRange: NSRange(location: 0, length: 0))
+    await settle(0.5)
+    #expect(text == "zero one two")
+  }
+
+  @Test func inVimAPairClosedAsAnInputMethodEndsItsSyllableRepeatsInOrder() async {
+    await start("\n", selecting: NSRange(location: 0, length: 0))
+    controller.toggleVim()
+    await settle()
+    await type("A(")
+    controller.textView.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    await type(")")
+    #expect(text == "(한)\n")
+    await escape()
+    await type(".")
+    #expect(text == "(한)(한)\n")
+    // after it, a jump of the caret in insert mode starts the recording again
+    await start("\n", selecting: NSRange(location: 0, length: 0))
+    await type("A(")
+    controller.textView.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    await type(")")
+    controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+    await settle()
+    await type("z")
+    await escape()
+    #expect(text == "z(한)\n")
+    await type(".")
+    #expect(text == "z(한)z\n")
+  }
+
+  @Test func inVimTheLastInsertedTextIsWhatWasTyped() async {
+    await start("\n", selecting: NSRange(location: 0, length: 0))
+    controller.toggleVim()
+    await settle()
+    await type("Afoo(bar)baz")
+    await escape()
+    await type("\".p")
+    #expect(text == "foo(bar)bazfoo(bar)baz\n")
+    await start("\n", selecting: NSRange(location: 0, length: 0))
+    await type("A(\u{7F}x")
+    await escape()
+    await type("\".p")
+    #expect(text == "xx\n")
+    // and Control-R . in insert mode
+    await start("\n", selecting: NSRange(location: 0, length: 0))
+    await type("Aa[b]c")
+    await escape()
+    await type("o")
+    await control("r")
+    await type(".")
+    await escape()
+    #expect(text == "a[b]c\na[b]c\n")
+  }
 }
+
