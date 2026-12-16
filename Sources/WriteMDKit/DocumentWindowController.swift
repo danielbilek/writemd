@@ -102,7 +102,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var draftID = UUID().uuidString.lowercased()
   private var drafts: Drafts { Drafts(store: store) }
   /// An untitled window with nothing typed in it: a file opened from it goes into it, not into a window beside it.
-  var isEmptyUntitled: Bool { path == nil && textView.string.isEmpty }
+  /// One with a picture still being written for it is not empty: the picture's link is still to come.
+  var isEmptyUntitled: Bool { path == nil && textView.string.isEmpty && !isWritingPictures }
   public var isDirty: Bool { !Self.same(textView.textStorage?.string ?? textView.string, savedContent) }
 
   static func same(_ text: String, _ other: NSString?) -> Bool {
@@ -755,6 +756,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       tellPicturesNotKept(unreadable, problem: nil)
       return false
     }
+    writesInProgress += 1
     Task { @MainActor [weak self] in
       let results = await DocumentPictures.writer.perform(jobs, for: pictures)
       var links: [String] = [], failed = unreadable, problem: Error?
@@ -768,8 +770,30 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       }
       if failed > 0 { self?.tellPicturesNotKept(failed, problem: problem) }
       done(links)
+      self?.writeEnded()
     }
     return true
+  }
+
+  /// Pictures being written for this window now, their links not yet put in (or let go, when the window has shown
+  /// another file since).
+  private var writesInProgress = 0
+  var isWritingPictures: Bool { writesInProgress > 0 }
+  private var waitingForWrites: [@MainActor () -> Void] = []
+
+  /// `then` once no picture is being written for this window: at once when none is. Saving, closing and quitting wait
+  /// so, and save the text with the links of the pictures in it.
+  func whenPicturesWritten(_ then: @escaping @MainActor () -> Void) {
+    guard isWritingPictures else { then(); return }
+    waitingForWrites.append(then)
+  }
+
+  private func writeEnded() {
+    writesInProgress -= 1
+    guard writesInProgress == 0 else { return }
+    let waiting = waitingForWrites
+    waitingForWrites = []
+    waiting.forEach { $0() }
   }
 
   private func tellPicturesNotKept(_ count: Int, problem: Error?) {
@@ -781,7 +805,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// this one's (a file saved while a picture could not be copied beside it).
   private func trashDraftPictures(countingOwnText: Bool) {
     let folder = drafts.pictures(draftID)
-    guard FileManager.default.fileExists(atPath: folder.path) else { return }
+    // never one a picture is being written into, nor one a saved file names
+    guard FileManager.default.fileExists(atPath: folder.path), !isWritingPictures, !Drafts.isKept(folder) else { return }
     var texts = textsOfOtherWindows?() ?? []
     if countingOwnText { texts.append(textView.string) }
     guard !texts.contains(where: { DocumentPictures.names(folder, in: $0) }) else { return }
@@ -877,8 +902,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// ⌘S: to the file, or to one asked for when the text has none yet.
   public func save() {
-    guard path != nil else { saveAs(); return }
-    writeToPath()
+    whenPicturesWritten { [weak self] in
+      guard let self else { return }
+      guard self.path != nil else { self.saveAs(); return }
+      self.writeToPath()
+    }
   }
 
   /// Returns false when the file could not be written; the text then stays as it is, with its changes.
@@ -888,6 +916,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard let path else { return false }
     let content = textView.string
     guard (try? content.write(toFile: path, atomically: false, encoding: .utf8)) != nil else { return false }
+    drafts.keepPictures(namedIn: content)
     savedContent = NSString(string: content)
     updateTitle()
     return true
@@ -896,6 +925,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// ⇧⌘S. Returns false when nothing was saved: the panel was cancelled, or the file could not be written.
   @discardableResult
   public func saveAs() -> Bool {
+    // a picture still being written: its link is put in first, then the save, which makes it relative
+    guard !isWritingPictures else {
+      whenPicturesWritten { [weak self] in _ = self?.saveAs() }
+      return false
+    }
     guard let url = chooseSaveLocation() else { return false }
     // an untitled text's pictures are copied beside the file, and a file's own go along to its new folder; the names
     // of those copied are made relative to it
@@ -907,6 +941,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
     let content = carried.text
     guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return false }
+    drafts.keepPictures(namedIn: content)
     if !Self.same(content, NSString(string: textView.string)) { replaceText(with: content) }
     store.addRecentFile(path: url.path)
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
@@ -1009,6 +1044,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// closes once the answer lets it.
   public func windowShouldClose(_ sender: NSWindow) -> Bool {
     guard !isAsking else { return false }
+    // a picture still being written: the window closes once its link is in, and saved with it
+    guard !isWritingPictures else {
+      whenPicturesWritten { [weak self] in self?.window.performClose(nil) }
+      return false
+    }
     if saveWithoutAsking() { return true }
     askBeforeLosingText { [weak self] canClose in
       if canClose { self?.window.close() }

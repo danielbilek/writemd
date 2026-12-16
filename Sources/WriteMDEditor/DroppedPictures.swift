@@ -16,11 +16,12 @@ public struct PastedContent {
   public static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "svg"]
   /// The kinds of file Write.md opens, as ⌘O does.
   public static let documentExtensions: Set<String> = ["md", "markdown", "txt", "mdx"]
-  /// A picture's bytes, in the order they are preferred: the formats kept as they are first (GIF with all its frames,
-  /// JPEG, PNG), then those written as PNG (TIFF, which a screenshot or Safari gives beside them, HEIC, WebP).
+  /// A picture's bytes, in the order they are preferred: PNG and JPEG, kept as they are, then TIFF, HEIC and WebP,
+  /// written as PNG. GIF comes last: an app that offers it beside the others may have made it of 256 colours, and it is
+  /// taken before them only when it moves (DocumentPictures.jobs), or when it is all there is.
   public static let pictureDataTypes: [NSPasteboard.PasteboardType] = [
-    NSPasteboard.PasteboardType(UTType.gif.identifier), NSPasteboard.PasteboardType(UTType.jpeg.identifier), .png, .tiff,
-    NSPasteboard.PasteboardType(UTType.heic.identifier), NSPasteboard.PasteboardType(UTType.webP.identifier),
+    .png, NSPasteboard.PasteboardType(UTType.jpeg.identifier), .tiff, NSPasteboard.PasteboardType(UTType.heic.identifier),
+    NSPasteboard.PasteboardType(UTType.webP.identifier), NSPasteboard.PasteboardType(UTType.gif.identifier),
   ]
   /// What a view that takes pictures and files registers for.
   public static let draggedTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL] + pictureDataTypes

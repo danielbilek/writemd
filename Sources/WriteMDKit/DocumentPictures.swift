@@ -56,7 +56,13 @@ nonisolated struct DocumentPictures: Sendable {
         } else {
           jobs.append(.copy(url))
         }
-      case .data(let pasteboard, let type):
+      case .data(let pasteboard, var type):
+        // a GIF beside the others is taken only when it moves
+        let gif = NSPasteboard.PasteboardType(UTType.gif.identifier)
+        if type != gif, pasteboard.types?.contains(gif) == true, let moving = pasteboard.data(forType: gif),
+           let source = CGImageSourceCreateWithData(moving as CFData, nil), CGImageSourceGetCount(source) > 1 {
+          type = gif
+        }
         guard let data = pasteboard.data(forType: type) else { unreadable += 1; continue }
         switch type.rawValue {
         case UTType.gif.identifier: jobs.append(.write(data, kind: "gif", asPNG: false, stamp: stamp))
@@ -94,8 +100,14 @@ nonisolated struct DocumentPictures: Sendable {
 
   /// Does the jobs one picture after another, away from the main thread, so that two pastes never take one name.
   static let writer = Writer()
+  /// For the tests: how long each write takes at least, as a large picture on a slow disk would.
+  nonisolated(unsafe) static var writeDelay: Double = 0
   actor Writer {
-    func perform(_ jobs: [Job], for pictures: DocumentPictures) -> [Result<String, Error>] { jobs.map(pictures.perform) }
+    func perform(_ jobs: [Job], for pictures: DocumentPictures) async -> [Result<String, Error>] {
+      let delay = DocumentPictures.writeDelay
+      if delay > 0 { try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) }
+      return jobs.map(pictures.perform)
+    }
   }
 
   /// A picture kept in `folder`: relative to the document's folder, or its whole path while the text is untitled.
@@ -171,71 +183,65 @@ nonisolated struct DocumentPictures: Sendable {
     var problem: Error?
   }
 
-  /// Whether `text` names anything in `folder`, by its whole path, written as it is or percent-encoded.
+  /// Whether `text` names anything in `folder`, by its whole path, written as it is or percent-encoded, anywhere: what
+  /// decides that a folder is kept errs on the side of keeping it.
   static func names(_ folder: URL, in text: String) -> Bool {
     let path = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
     return text.contains(path) || text.contains(encoded(path))
   }
 
+  /// A file's path as a link names it: in `< >` or not, percent-encoded or not. Nil for a web address, a mail address,
+  /// a place in the page, or anything else with a scheme.
+  static func path(fromTarget written: String) -> String? {
+    var target = written
+    if target.hasPrefix("<"), target.hasSuffix(">") { target = String(target.dropFirst().dropLast()) }
+    guard !target.isEmpty, !target.hasPrefix("#") else { return nil }
+    if let colon = target.firstIndex(of: ":"), !target[..<colon].contains("/") { return nil }
+    return target.removingPercentEncoding ?? target
+  }
+
+  /// A target written again with `path`, in the form it had: in `< >` when it was.
+  private static func retarget(_ written: String, with path: String) -> String {
+    written.hasPrefix("<") && written.hasSuffix(">") ? "<\(encoded(path))>" : encoded(path)
+  }
+
   /// The first save of an untitled text to `path`: the pictures of any draft (`drafts` is the drafts folder) that the
-  /// text names, in any way, copied into the `.assets` folder beside `path`, under names not taken there, and every
-  /// name of each made relative to the file. A picture that cannot be copied keeps its whole path. Nothing is moved
-  /// or deleted.
+  /// text links to, copied into the `.assets` folder beside `path`, under names not taken there, and those links made
+  /// relative to the file. Only whole link targets are read (DocumentPictures.targets), never code. A picture that
+  /// cannot be copied keeps its whole path. Nothing is moved or deleted.
   static func copyDraftPictures(from drafts: URL, toDocument path: String, in text: String) -> Carried {
     let manager = FileManager.default
-    let folders = ((try? manager.contentsOfDirectory(at: drafts, includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "assets" }
-    // as the links were written: the drafts folder's path as the app knows it, not the system's name for it
-    var files: [URL] = []
-    for folder in folders {
-      let inside = drafts.appendingPathComponent(folder.lastPathComponent, isDirectory: true)
-      for name in (try? manager.contentsOfDirectory(atPath: inside.path)) ?? [] where !name.hasPrefix(".") {
-        files.append(inside.appendingPathComponent(name))
-      }
-    }
-    // the longest first, so that no path is found inside another's
-    files.sort { $0.path.count > $1.path.count }
-    var carried = Carried(text: text)
+    let prefix = drafts.standardizedFileURL.path + "/"
     let assets = assetsFolder(forDocument: path)
-    for file in files {
-      let forms = Array(Set([encoded(file.path), file.path])).sorted { $0.count > $1.count }
-      guard forms.contains(where: carried.text.contains) else { continue }
-      do {
-        try manager.createDirectory(at: assets, withIntermediateDirectories: true)
-        let destination = unused(file.lastPathComponent, in: assets)
-        try manager.copyItem(at: file, to: destination)
-        let relative = encoded(assets.lastPathComponent + "/" + destination.lastPathComponent)
-        for form in forms { carried.text = carried.text.replacingOccurrences(of: form, with: relative) }
-      } catch {
-        carried.failed += 1
-        carried.problem = carried.problem ?? error
+    var carried = Carried(text: text)
+    var copied: [String: String?] = [:]
+    var edits: [(NSRange, String)] = []
+    for target in targets(in: text) {
+      guard let file = Self.path(fromTarget: target.written), file.hasPrefix("/") else { continue }
+      let whole = URL(fileURLWithPath: file).standardizedFileURL
+      guard whole.path.hasPrefix(prefix), whole.deletingLastPathComponent().pathExtension == "assets",
+            manager.fileExists(atPath: whole.path) else { continue }
+      if copied[whole.path] == nil {
+        do {
+          try manager.createDirectory(at: assets, withIntermediateDirectories: true)
+          let destination = unused(whole.lastPathComponent, in: assets)
+          try manager.copyItem(at: whole, to: destination)
+          copied[whole.path] = .some(assets.lastPathComponent + "/" + destination.lastPathComponent)
+        } catch {
+          carried.failed += 1
+          carried.problem = carried.problem ?? error
+          copied[whole.path] = .some(nil)
+        }
       }
+      if let relative = copied[whole.path] ?? nil { edits.append((target.range, retarget(target.written, with: relative))) }
     }
+    carried.text = applying(edits, to: text)
     return carried
   }
 
-  /// The places in `text` that name a file by a path: a link's or a picture's target (with or without a title), a
-  /// reference's, and an HTML img's src. Each with the path as written.
-  static func targets(in text: String) -> [(range: NSRange, written: String)] {
-    let patterns = [
-      #"\]\(\s*(<[^>\n]*>|[^\s)]+)"#,
-      #"(?m)^ {0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)"#,
-      #"<img\b[^>]*?\bsrc\s*=\s*"([^"\n]*)""#,
-      #"<img\b[^>]*?\bsrc\s*=\s*'([^'\n]*)'"#,
-    ]
-    let whole = NSRange(location: 0, length: (text as NSString).length)
-    var found: [(NSRange, String)] = []
-    for pattern in patterns {
-      let expression = try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
-      for match in expression.matches(in: text, range: whole) where match.range(at: 1).location != NSNotFound {
-        found.append((match.range(at: 1), (text as NSString).substring(with: match.range(at: 1))))
-      }
-    }
-    return found.sorted { $0.0.location < $1.0.location }
-  }
-
-  /// Save As of a document from `old` to `new`: the pictures its relative names point to inside its own `.assets`
-  /// folder copied into the new one (the old file and folder are left as they are), and every relative name of a file
-  /// that is there made right from the new folder. A picture that cannot be copied is named where it is.
+  /// Save As of a document from `old` to `new`: the pictures its relative links point to inside its own `.assets`
+  /// folder copied into the new one (the old file and folder are left as they are), and every relative link to a file
+  /// that is there made right from the new folder. A picture that cannot be copied is linked where it is.
   static func carryPictures(fromDocument old: String, toDocument new: String, in text: String) -> Carried {
     let manager = FileManager.default
     let oldFolder = URL(fileURLWithPath: old).deletingLastPathComponent()
@@ -246,39 +252,142 @@ nonisolated struct DocumentPictures: Sendable {
     var copied: [String: String] = [:]
     var edits: [(NSRange, String)] = []
     for target in targets(in: text) {
-      var written = target.written
-      if written.hasPrefix("<"), written.hasSuffix(">") { written = String(written.dropFirst().dropLast()) }
-      guard !written.isEmpty, !written.hasPrefix("/"), !written.hasPrefix("#"), !written.contains(":"),
-            let path = written.removingPercentEncoding else { continue }
+      guard let path = Self.path(fromTarget: target.written), !path.hasPrefix("/") else { continue }
       let file = URL(fileURLWithPath: path, relativeTo: oldFolder).standardizedFileURL
       guard manager.fileExists(atPath: file.path) else { continue }
       let whole = real(file)
-      var replacement: String
-      if whole.hasPrefix(oldAssets) {
-        if let done = copied[whole] {
-          replacement = done
-        } else {
-          do {
-            try manager.createDirectory(at: newAssets, withIntermediateDirectories: true)
-            let destination = unused(file.lastPathComponent, in: newAssets)
-            try manager.copyItem(at: file, to: destination)
-            replacement = encoded(newAssets.lastPathComponent + "/" + destination.lastPathComponent)
-          } catch {
-            carried.failed += 1
-            carried.problem = carried.problem ?? error
-            replacement = encoded(relativePath(from: newFolder, to: file))
-          }
-          copied[whole] = replacement
+      let replacement: String
+      if let done = copied[whole] {
+        replacement = done
+      } else if whole.hasPrefix(oldAssets) {
+        do {
+          try manager.createDirectory(at: newAssets, withIntermediateDirectories: true)
+          let destination = unused(file.lastPathComponent, in: newAssets)
+          try manager.copyItem(at: file, to: destination)
+          replacement = newAssets.lastPathComponent + "/" + destination.lastPathComponent
+        } catch {
+          carried.failed += 1
+          carried.problem = carried.problem ?? error
+          replacement = relativePath(from: newFolder, to: file)
         }
+        copied[whole] = replacement
       } else {
-        replacement = encoded(relativePath(from: newFolder, to: file))
+        replacement = relativePath(from: newFolder, to: file)
       }
-      if replacement != target.written { edits.append((target.range, replacement)) }
+      if replacement != path { edits.append((target.range, retarget(target.written, with: replacement))) }
     }
-    let changed = NSMutableString(string: text)
-    for (range, replacement) in edits.reversed() { changed.replaceCharacters(in: range, with: replacement) }
-    carried.text = changed as String
+    carried.text = applying(edits, to: text)
     return carried
+  }
+
+  private static func applying(_ edits: [(NSRange, String)], to text: String) -> String {
+    let changed = NSMutableString(string: text)
+    for (range, replacement) in edits.sorted(by: { $0.0.location > $1.0.location }) { changed.replaceCharacters(in: range, with: replacement) }
+    return changed as String
+  }
+
+  // MARK: link targets
+
+  /// The places in `text` that name a file as a whole target: a link's or a picture's destination (in `< >`, or with
+  /// its parentheses balanced, with or without a title after it), a reference definition's, and an HTML img's src.
+  /// Never in a code block or in inline code.
+  static func targets(in text: String) -> [(range: NSRange, written: String)] {
+    let ns = text as NSString
+    var found: [(range: NSRange, written: String)] = []
+    for line in MarkdownHighlighter.scan(ns) {
+      switch line.kind {
+      case .fenceOpen, .fenceClose, .fencedCode, .indentedCode: continue
+      default: break
+      }
+      let range = line.range
+      guard range.length > 0 else { continue }
+      let code = inlineCode(in: ns, range: range)
+      func inCode(_ at: Int) -> Bool { code.contains { NSLocationInRange(at, $0) } }
+      var place = range.location
+      let end = NSMaxRange(range)
+      // a reference definition: [label]: target
+      if let match = referenceDefinition.firstMatch(in: text, range: range), match.range.location == range.location,
+         let target = destination(in: ns, from: NSMaxRange(match.range), end: end) {
+        found.append((target, ns.substring(with: target)))
+      }
+      // link and picture destinations: ](target
+      while place < end - 1 {
+        let opening = ns.range(of: "](", options: [], range: NSRange(location: place, length: end - place))
+        guard opening.location != NSNotFound else { break }
+        place = NSMaxRange(opening)
+        guard !inCode(opening.location), let target = destination(in: ns, from: place, end: end) else { continue }
+        found.append((target, ns.substring(with: target)))
+        place = NSMaxRange(target)
+      }
+      for match in imageSource.matches(in: text, range: range) where !inCode(match.range.location) {
+        let value = match.range(at: 1).location != NSNotFound ? match.range(at: 1) : match.range(at: 2)
+        if value.location != NSNotFound, value.length > 0 { found.append((value, ns.substring(with: value))) }
+      }
+    }
+    return found.sorted { $0.range.location < $1.range.location }
+  }
+
+  private static let referenceDefinition = try! NSRegularExpression(pattern: #"^ {0,3}(?:> ?)*\[[^\]\n]+\]:[ \t]*"#)
+  private static let imageSource = try! NSRegularExpression(pattern: #"<img\b[^>]*?\bsrc\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')"#, options: [.caseInsensitive])
+
+  /// A destination starting at `from` (spaces before it skipped): `<...>`, or up to a space or the parenthesis that
+  /// closes the link, its own parentheses balanced, backslash escapes stepped over.
+  private static func destination(in ns: NSString, from: Int, end: Int) -> NSRange? {
+    var at = from
+    while at < end, [0x20, 0x09].contains(ns.character(at: at)) { at += 1 }
+    guard at < end else { return nil }
+    if ns.character(at: at) == 0x3C {   // <
+      let close = ns.range(of: ">", options: [], range: NSRange(location: at, length: end - at))
+      return close.location == NSNotFound ? nil : NSRange(location: at, length: NSMaxRange(close) - at)
+    }
+    let start = at
+    var depth = 0
+    while at < end {
+      let unit = ns.character(at: at)
+      if unit == 0x5C, at + 1 < end { at += 2; continue }   // \
+      if unit == 0x20 || unit == 0x09 || unit == 0x0A || unit == 0x0D { break }
+      if unit == 0x28 { depth += 1 }
+      if unit == 0x29 {
+        if depth == 0 { break }
+        depth -= 1
+      }
+      at += 1
+    }
+    return at > start ? NSRange(location: start, length: at - start) : nil
+  }
+
+  /// The inline code spans of a line: a run of backticks to the next run as long.
+  private static func inlineCode(in ns: NSString, range: NSRange) -> [NSRange] {
+    var spans: [NSRange] = []
+    var at = range.location
+    let end = NSMaxRange(range)
+    func run(_ from: Int) -> Int {
+      var to = from
+      while to < end, ns.character(at: to) == 0x60 { to += 1 }
+      return to - from
+    }
+    while at < end {
+      guard ns.character(at: at) == 0x60 else { at += 1; continue }
+      let length = run(at)
+      var look = at + length
+      var closed: Int?
+      while look < end {
+        if ns.character(at: look) == 0x60 {
+          let other = run(look)
+          if other == length { closed = look; break }
+          look += other
+        } else {
+          look += 1
+        }
+      }
+      if let closed {
+        spans.append(NSRange(location: at, length: closed + length - at))
+        at = closed + length
+      } else {
+        at += length
+      }
+    }
+    return spans
   }
 
   /// The path from `folder` to `file`, with `..` for each folder to go up.

@@ -1372,6 +1372,8 @@ open class MarkdownTextView: VimTextView {
   }
 
   open override func load(_ text: String) {
+    // pictures still being written for the text that was here are not put into this one
+    pendingPictures.removeAll()
     super.load(text)
     flushStyles()
   }

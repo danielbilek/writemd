@@ -151,29 +151,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       front.showWindow()
     }
     recordWindows()
-    trashUnusedDraftPictures()
     return controllers
-  }
-
-  /// At launch: the folders of draft pictures that nothing uses any more (no draft or window is theirs, and no draft,
-  /// window or recent file names them) go to the Trash. A file saved while its pictures could not be copied beside it
-  /// still names them, so they are kept.
-  func trashUnusedDraftPictures() {
-    let drafts = Drafts(store: store)
-    let folders = drafts.pictureFolders()
-    guard !folders.isEmpty else { return }
-    let kept = drafts.all()
-    let ids = Set(kept.map(\.id) + controllers.map(\.draftID))
-    var texts = kept.map(\.text) + controllers.map(\.textView.string)
-    for file in store.recentFiles {
-      // a recent file larger than any text is not one that names pictures by hand
-      let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size] as? Int) ?? 0
-      if size < 8_000_000, let text = try? String(contentsOfFile: file.path, encoding: .utf8) { texts.append(text) }
-    }
-    for folder in folders where !ids.contains(folder.deletingPathExtension().lastPathComponent) {
-      guard !texts.contains(where: { DocumentPictures.names(folder, in: $0) }) else { continue }
-      Drafts.moveToTrash(folder)
-    }
   }
 
   // MARK: windows
@@ -420,6 +398,23 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     // a window asking already: that question is answered first
     guard !controllers.contains(where: \.isAsking) else { return .terminateCancel }
+    // pictures still being written are put in first, so that what is saved has their links
+    let writing = controllers.filter(\.isWritingPictures)
+    if !writing.isEmpty {
+      var left = writing.count
+      for controller in writing {
+        controller.whenPicturesWritten { [weak self] in
+          left -= 1
+          guard left == 0, let self else { return }
+          switch self.applicationShouldTerminate(sender) {
+          case .terminateNow: self.replyToQuit(true)
+          case .terminateCancel: self.replyToQuit(false)
+          default: break   // asking: the questions reply
+          }
+        }
+      }
+      return .terminateLater
+    }
     // the windows as they are before the questions close any: those saved to a file in answer come back too
     let atQuit = windowsBackToFront
     var waiting = controllers.filter { !$0.saveWithoutAsking() }
