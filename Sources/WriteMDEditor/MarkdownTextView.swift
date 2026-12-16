@@ -520,8 +520,8 @@ open class MarkdownTextView: VimTextView {
     // input method's syllable (Korean: the syllable is marked until the next key).
     if selection.length == 0, location < text.length, text.character(at: location) == unit,
        typedPairs.contains(where: { $0.close == location }) {
-      setSelectedRange(NSRange(location: location + 1, length: 0))
       caretSteppedOver(to: location + 1)
+      setSelectedRange(NSRange(location: location + 1, length: 0))
       return true
     }
     // a key pressed while text was marked is part of that composition: nothing it opens is paired
@@ -614,15 +614,24 @@ open class MarkdownTextView: VimTextView {
       return ([selection], at)
     }
     var parts: [NSRange] = []
-    for value in selectedRanges {
-      let range = value.rangeValue
-      guard range.length > 0 else { continue }
+    let ranges = selectedRanges.map(\.rangeValue).filter { $0.length > 0 }
+    // a selection of several lines: lines that are not text (code, a table) are left as they are
+    let severalLines = ranges.count > 1 || ranges.contains { range in
+      var end = NSMaxRange(range)
+      while end > range.location, MarkdownHighlighter.isLineBreak(text.character(at: end - 1)) { end -= 1 }
+      return text.rangeOfCharacter(from: .newlines, range: NSRange(location: range.location, length: end - range.location)).location != NSNotFound
+    }
+    for range in ranges {
       var at = range.location
       while at < NSMaxRange(range) {
         let line = text.lineRange(for: NSRange(location: at, length: 0))
         var end = NSMaxRange(line)
         while end > line.location, MarkdownHighlighter.isLineBreak(text.character(at: end - 1)) { end -= 1 }
         var part = NSIntersectionRange(range, NSRange(location: line.location, length: end - line.location))
+        if let kind = lineKind(at: line.location), !Self.isFormattable(kind, severalLines: severalLines, part: text.substring(with: part)) {
+          at = NSMaxRange(line)
+          continue
+        }
         if range.location == part.location || part.length > 0 {
           let contentStart = line.location + markLength(ofLine: text.substring(with: NSRange(location: line.location, length: end - line.location)))
           if part.location < contentStart { part = NSIntersectionRange(part, NSRange(location: contentStart, length: max(0, end - contentStart))) }
@@ -637,6 +646,18 @@ open class MarkdownTextView: VimTextView {
   }
 
   private static func isSpace(_ unit: unichar) -> Bool { unit == 0x20 || unit == 0x09 }
+
+  /// Whether a line of this kind takes a format's marks. A fence, a table's delimiter row, a thematic break or a setext
+  /// heading's underline never does: marks would make them something else. Code, HTML, a link reference and a table's
+  /// row do not when several lines are selected; a table's row does when what is chosen is inside one cell.
+  private static func isFormattable(_ kind: MarkdownLineKind, severalLines: Bool, part: String) -> Bool {
+    switch kind {
+    case .fenceOpen, .fenceClose, .tableDelimiter, .thematicBreak, .setextUnderline: return false
+    case .fencedCode, .indentedCode, .html, .linkReference: return !severalLines
+    case .tableRow: return !severalLines && !part.contains("|")
+    default: return true
+    }
+  }
 
   /// How long a line's list, quote and heading marks are, with the spaces after them.
   private func markLength(ofLine line: String) -> Int {
@@ -684,7 +705,15 @@ open class MarkdownTextView: VimTextView {
     /// The span of this format that a part is already in, with its marks at the part's ends or around it.
     func existing(_ part: NSRange) -> MarkdownHighlighter.Span? {
       let found = spans(at: part.location)
-      if let exact = found.first(where: { $0.open.location == part.location && NSMaxRange($0.close) == NSMaxRange(part) }) { return exact }
+      // marks at the part's own ends, or with only other marks between them and its ends (`***x***` is bold in italic)
+      func onlyMarks(_ range: NSRange) -> Bool {
+        range.length >= 0 && (text.substring(with: range) as String).allSatisfy { "*_~`".contains($0) }
+      }
+      if let exact = found.filter({
+        $0.open.location >= part.location && NSMaxRange($0.close) <= NSMaxRange(part)
+          && onlyMarks(NSRange(location: part.location, length: $0.open.location - part.location))
+          && onlyMarks(NSRange(location: NSMaxRange($0.close), length: NSMaxRange(part) - NSMaxRange($0.close)))
+      }).max(by: { NSUnionRange($0.open, $0.close).length < NSUnionRange($1.open, $1.close).length }) { return exact }
       return found.filter { $0.content.location <= part.location && NSMaxRange(part) <= NSMaxRange($0.content) }
         .min { $0.content.length < $1.content.length }
     }
@@ -759,14 +788,22 @@ open class MarkdownTextView: VimTextView {
     if #available(macOS 15.4, *), Self.asksBeforeReading(pasteboard) {
       // the pasteboard is only asked, not changed, from here and from the main thread
       nonisolated(unsafe) let board = pasteboard
+      // what is to become the link is taken now, when ⌘K is pressed; if the text changes before the clipboard
+      // answers, nothing is done
+      guard let target = linkTarget() else { return }
+      let edits = editCount
       Task { @MainActor [weak self] in
         let found = (try? await board.detectedPatterns(for: [\NSPasteboard.DetectedValues.probableWebURL])) ?? []
-        self?.makeLink(address: found.contains(\NSPasteboard.DetectedValues.probableWebURL) ? Self.webAddress(on: board) : nil)
+        guard let self, self.editCount == edits else { return }
+        self.makeLink(target, address: found.contains(\NSPasteboard.DetectedValues.probableWebURL) ? Self.webAddress(on: board) : nil)
       }
-    } else {
-      makeLink(address: Self.webAddress(on: pasteboard))
+    } else if let target = linkTarget() {
+      makeLink(target, address: Self.webAddress(on: pasteboard))
     }
   }
+
+  /// How many changes the text has had: a change made while the clipboard is asked stops a link.
+  private var editCount = 0
 
   /// Whether the clipboard is asked what it holds before it is read: unless the person let the app read it always. The
   /// tests ask it always.
@@ -775,9 +812,14 @@ open class MarkdownTextView: VimTextView {
     return false
   }
 
-  private func makeLink(address: String?) {
-    guard isEditable, let (parts, _) = formattingTarget() else { return }
-    let range = NSUnionRange(parts.first!, parts.last!)
+  /// The text a link is made of: the selection, or the word under the caret, or the caret.
+  private func linkTarget() -> NSRange? {
+    guard isEditable, let (parts, _) = formattingTarget() else { return nil }
+    return NSUnionRange(parts.first!, parts.last!)
+  }
+
+  private func makeLink(_ range: NSRange, address: String?) {
+    guard isEditable, NSMaxRange(range) <= (string as NSString).length else { return }
     let label = (string as NSString).substring(with: range)
     let length = (label as NSString).length
     if let address {
@@ -1088,6 +1130,7 @@ open class MarkdownTextView: VimTextView {
     guard editedMask.contains(.editedCharacters) else { return }
     remapCorrections(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     remapTypedPairs(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
+    editCount += 1
     // what was stale before this change, moved with the text
     if var stale = staleStyles {
       let oldEnd = editedRange.location + editedRange.length - delta
