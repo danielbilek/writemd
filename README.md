@@ -131,6 +131,7 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Toggle preview | `⌘P` |
 | Toggle Vim mode | `⌘⇧V` |
 | Toggle corrections | `⌘⇧C` |
+| Show or hide the outline | `⌃⌘O` |
 | Zoom in | `⌘+` or `⌘=` |
 | Zoom out | `⌘-` |
 | Actual size | `⌘0` |
