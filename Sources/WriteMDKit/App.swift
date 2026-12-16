@@ -1,6 +1,7 @@
 /* The app: its windows and its menu bar, as the Electron app's main process (src/main/index.ts, menu.ts). */
 import AppKit
 import UniformTypeIdentifiers
+import WriteMDEditor
 
 public final class WriteMDApp: NSObject, NSApplicationDelegate {
   public let store: SettingsStore
@@ -383,6 +384,16 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         find("Use Selection for Find", .setSearchString, "e"),
         item("Jump to Selection", #selector(NSTextView.centerSelectionInVisibleArea(_:)), "j"),
       ]),
+    ])
+
+    // sent to the text that has the keys: the editor marks its selection, or the word at its caret
+    _ = add("Format", [
+      item("Bold", #selector(MarkdownTextView.formatBold(_:)), "b"),
+      item("Italic", #selector(MarkdownTextView.formatItalic(_:)), "i"),
+      item("Strikethrough", #selector(MarkdownTextView.formatStrikethrough(_:)), "x", [.command, .shift]),
+      item("Inline Code", #selector(MarkdownTextView.formatInlineCode(_:)), "k", [.command, .shift]),
+      .separator(),
+      item("Link", #selector(MarkdownTextView.formatLink(_:)), "k"),
     ])
 
     _ = add("View", [

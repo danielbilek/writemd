@@ -136,6 +136,11 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Find previous | `⌘⇧G` |
 | Use selection for find | `⌘E` |
 | Jump to selection | `⌘J` |
+| Bold | `⌘B` |
+| Italic | `⌘I` |
+| Strikethrough | `⌘⇧X` |
+| Inline code | `⌘⇧K` |
+| Link | `⌘K` |
 
 ## Privacy and ownership
 

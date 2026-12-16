@@ -414,10 +414,17 @@ open class MarkdownTextView: VimTextView {
     }
   }
 
-  /// Backspace straight after a list's mark or a quote's takes the mark away, not one space of it.
+  /// Backspace straight after a list's mark or a quote's takes the mark away, not one space of it. Straight after an
+  /// opening bracket or quote, with its partner just after the caret, it takes both.
   open override func deleteBackward(_ sender: Any?) {
     let selection = selectedRange()
     let text = string as NSString
+    if selection.length == 0, selection.location > 0, selection.location < text.length, !hasMarkedText(), !hasVim || isInserting,
+       let partner = Self.pairs[text.character(at: selection.location - 1)], partner == text.character(at: selection.location),
+       !Self.isQuote(partner) || !isInCode(at: selection.location) {
+      insertText("", replacementRange: NSRange(location: selection.location - 1, length: 2))
+      return
+    }
     if selection.length == 0, selection.location > 0, !hasMarkedText(), lineKind(at: selection.location) != .fencedCode {
       let lineRange = text.lineRange(for: NSRange(location: selection.location, length: 0))
       let line = text.substring(with: NSRange(location: lineRange.location, length: selection.location - lineRange.location))
@@ -434,6 +441,217 @@ open class MarkdownTextView: VimTextView {
   private func lineKind(at location: Int) -> MarkdownLineKind? {
     guard !lines.isEmpty else { return nil }
     return lines[lineIndex(at: location, in: lines)].kind
+  }
+
+  // MARK: pairs as they are typed
+
+  /// What typing an opening bracket or quote puts after the caret.
+  static let pairs: [unichar: unichar] = [0x28: 0x29, 0x5B: 0x5D, 0x7B: 0x7D, 0x22: 0x22, 0x27: 0x27]   // () [] {} "" ''
+  /// Typed over a selection, these Markdown marks go on both sides of it. Typed alone, they are only themselves.
+  static let wrappingMarks: Set<unichar> = [0x2A, 0x5F, 0x60, 0x7E, 0x3D]   // * _ ` ~ =
+  static func isQuote(_ unit: unichar) -> Bool { unit == 0x22 || unit == 0x27 }
+  static func isClosingBracket(_ unit: unichar) -> Bool { unit == 0x29 || unit == 0x5D || unit == 0x7D }
+
+  static func isWordCharacter(_ unit: unichar) -> Bool {
+    guard let scalar = Unicode.Scalar(unit) else { return false }
+    return CharacterSet.alphanumerics.contains(scalar) || CharacterSet.nonBaseCharacters.contains(scalar)
+  }
+
+  /// Whether a place is in code: a line of a fenced code block, or after an odd number of backticks on its line, which
+  /// is inside inline code, closed or still being typed.
+  private func isInCode(at location: Int) -> Bool {
+    if lineKind(at: location) == .fencedCode { return true }
+    let text = string as NSString
+    let line = text.lineRange(for: NSRange(location: location, length: 0))
+    var ticks = 0
+    for index in line.location..<min(location, text.length) where text.character(at: index) == 0x60 { ticks += 1 }
+    return ticks % 2 == 1
+  }
+
+  /// Whether the key being handled was pressed while text was marked.
+  private var keyStartedComposed = false
+
+  open override func insertText(_ string: Any, replacementRange: NSRange) {
+    let typed = (string as? NSAttributedString)?.string ?? (string as? String) ?? ""
+    if typePair(typed, replacementRange: replacementRange) { return }
+    super.insertText(string, replacementRange: replacementRange)
+  }
+
+  /// A character typed with a key (never an input method's text, nor text put in any other way): an opening bracket or
+  /// quote with its partner, a closing one stepped over, a Markdown mark around the selection. False when it is to be
+  /// put in as it is.
+  private func typePair(_ typed: String, replacementRange: NSRange) -> Bool {
+    guard isHandlingKey, !keyStartedComposed, !hasMarkedText(), !hasVim || isInserting, isEditable, selectedRanges.count == 1,
+          typed.utf16.count == 1, let unit = typed.utf16.first else { return false }
+    let selection = selectedRange()
+    guard replacementRange.location == NSNotFound || replacementRange == selection else { return false }
+    let text = self.string as NSString
+    if selection.length > 0 {
+      guard Self.wrappingMarks.contains(unit) else { return false }
+      super.insertText(typed + text.substring(with: selection) + typed, replacementRange: selection)
+      setSelectedRange(NSRange(location: selection.location + 1, length: selection.length))
+      return true
+    }
+    let location = selection.location
+    let next: unichar? = location < text.length ? text.character(at: location) : nil
+    let quoteInCode = Self.isQuote(unit) && isInCode(at: location)
+    if next == unit, Self.isClosingBracket(unit) || Self.isQuote(unit), !quoteInCode {
+      setSelectedRange(NSRange(location: location + 1, length: 0))
+      caretMovedByTyping(to: location + 1)
+      return true
+    }
+    guard let partner = Self.pairs[unit], !quoteInCode else { return false }
+    // only where nothing would be closed off by it: before a space, the line's end or a closing bracket
+    if let next, !Self.isClosingBracket(next), !(Unicode.Scalar(next).map(CharacterSet.whitespacesAndNewlines.contains) ?? false) {
+      return false
+    }
+    // an apostrophe in a word ("don't") is only itself
+    if unit == 0x27, location > 0, Self.isWordCharacter(text.character(at: location - 1)) { return false }
+    super.insertText(typed + String(utf16CodeUnits: [partner], count: 1), replacementRange: selection)
+    setSelectedRange(NSRange(location: location + 1, length: 0))
+    return true
+  }
+
+  // MARK: the Format menu
+
+  /// A mark the Format menu puts around text.
+  enum InlineFormat {
+    case bold, italic, strikethrough, code
+
+    var mark: String {
+      switch self {
+      case .bold: "**"
+      case .italic: "*"
+      case .strikethrough: "~~"
+      case .code: "`"
+      }
+    }
+
+    /// The characters the mark can be written with: emphasis with * or _.
+    func isMarkCharacter(_ unit: unichar) -> Bool {
+      switch self {
+      case .bold, .italic: unit == 0x2A || unit == 0x5F
+      case .strikethrough: unit == 0x7E
+      case .code: unit == 0x60
+      }
+    }
+
+    /// Given runs of a mark's character `before` and `after` the text, how many on each side are this format's own, or
+    /// nil when it is not there. `***` is bold and italic both, so bold takes two of three and italic one.
+    func marks(before: Int, after: Int) -> Int? {
+      switch self {
+      case .bold, .strikethrough: before >= 2 && after >= 2 ? 2 : nil
+      case .italic: before % 2 == 1 && after % 2 == 1 ? 1 : nil
+      case .code: before == after && before > 0 ? before : nil
+      }
+    }
+  }
+
+  @objc open func formatBold(_ sender: Any?) { toggle(.bold) }
+  @objc open func formatItalic(_ sender: Any?) { toggle(.italic) }
+  @objc open func formatStrikethrough(_ sender: Any?) { toggle(.strikethrough) }
+  @objc open func formatInlineCode(_ sender: Any?) { toggle(.code) }
+
+  /// The text a command of the Format menu acts on, and where the caret is in it when it is the word under the caret
+  /// (nil when it is a selection). With vim in visual mode it is vim's selection, and in normal mode the word under
+  /// its cursor, or nothing when the cursor is not on a word.
+  private func formattingTarget() -> (range: NSRange, caret: Int?)? {
+    let text = string as NSString
+    let selection = selectedRange()
+    if hasVim, !isInserting {
+      if mode.isVisual {
+        var range = selection
+        while range.length > 0, MarkdownHighlighter.isLineBreak(text.character(at: NSMaxRange(range) - 1)) { range.length -= 1 }
+        return range.length > 0 ? (range, nil) : nil
+      }
+      let cursor = blockCursorOffset ?? selection.location
+      guard cursor < text.length, Self.isWordCharacter(text.character(at: cursor)) else { return nil }
+      return (word(around: cursor), cursor)
+    }
+    if selection.length > 0 { return (selection, nil) }
+    let at = selection.location
+    if at > 0, at < text.length, Self.isWordCharacter(text.character(at: at - 1)), Self.isWordCharacter(text.character(at: at)) {
+      return (word(around: at), at)
+    }
+    return (selection, nil)
+  }
+
+  /// The word with the character at `location` or just before it in it. An apostrophe between letters is part of it.
+  private func word(around location: Int) -> NSRange {
+    let text = string as NSString
+    func isWord(_ index: Int) -> Bool {
+      guard index >= 0, index < text.length else { return false }
+      let unit = text.character(at: index)
+      if unit == 0x27 || unit == 0x2019 { return isWord(index - 1) && index + 1 < text.length && Self.isWordCharacter(text.character(at: index + 1)) }
+      return Self.isWordCharacter(unit)
+    }
+    var start = location, end = location
+    while isWord(start - 1) { start -= 1 }
+    while isWord(end) { end += 1 }
+    return NSRange(location: start, length: end - start)
+  }
+
+  /// Puts a format's marks around the target, or takes them off when they are there already: inside a selection at
+  /// its ends, or just outside it. The same text stays selected, and the caret stays on its letter in a word.
+  private func toggle(_ format: InlineFormat) {
+    guard isEditable, let (range, caret) = formattingTarget() else { return }
+    let text = string as NSString
+    let content = text.substring(with: range) as NSString
+    // marks inside the selection, at its ends
+    if content.length > 1, format.isMarkCharacter(content.character(at: 0)), content.character(at: content.length - 1) == content.character(at: 0) {
+      let unit = content.character(at: 0)
+      var before = 0, after = 0
+      while before < content.length, content.character(at: before) == unit { before += 1 }
+      while after < content.length, content.character(at: content.length - 1 - after) == unit { after += 1 }
+      if before < content.length, let count = format.marks(before: before, after: after) {
+        let inner = content.substring(with: NSRange(location: count, length: content.length - 2 * count))
+        replaceAsCommand(range, with: inner, selecting: NSRange(location: range.location, length: (inner as NSString).length))
+        return
+      }
+    }
+    // marks just outside it
+    if range.location > 0, format.isMarkCharacter(text.character(at: range.location - 1)) {
+      let unit = text.character(at: range.location - 1)
+      var before = 0, after = 0
+      while range.location - 1 - before >= 0, text.character(at: range.location - 1 - before) == unit { before += 1 }
+      while NSMaxRange(range) + after < text.length, text.character(at: NSMaxRange(range) + after) == unit { after += 1 }
+      if let count = format.marks(before: before, after: after) {
+        let whole = NSRange(location: range.location - count, length: range.length + 2 * count)
+        let selected = caret.map { NSRange(location: $0 - count, length: 0) } ?? NSRange(location: range.location - count, length: range.length)
+        replaceAsCommand(whole, with: content as String, selecting: selected)
+        return
+      }
+    }
+    let mark = format.mark, length = mark.utf16.count
+    let selected = caret.map { NSRange(location: $0 + length, length: 0) } ?? NSRange(location: range.location + length, length: range.length)
+    replaceAsCommand(range, with: mark + (content as String) + mark, selecting: selected)
+  }
+
+  /// The selected text, or the word under the caret, as a link's text: `[text](|)` with the caret in the parentheses,
+  /// or with the web address on the clipboard as the link's target, `[text](address)` with the text selected. With
+  /// nothing selected, the caret goes between the brackets when there is an address and between the parentheses when
+  /// there is none.
+  @objc open func formatLink(_ sender: Any?) {
+    guard isEditable, let (range, _) = formattingTarget() else { return }
+    let label = (string as NSString).substring(with: range)
+    let length = (label as NSString).length
+    if let address = Self.webAddress(on: VimTextView.pasteboard) {
+      replaceAsCommand(range, with: "[\(label)](\(address))", selecting: NSRange(location: range.location + 1, length: length))
+    } else {
+      replaceAsCommand(range, with: "[\(label)]()", selecting: NSRange(location: range.location + length + 3, length: 0))
+    }
+  }
+
+  /// The clipboard's text when it is one web or mail address and nothing else.
+  static func webAddress(on pasteboard: NSPasteboard) -> String? {
+    guard let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+          text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, let url = URL(string: text),
+          let scheme = url.scheme?.lowercased() else { return nil }
+    switch scheme {
+    case "http", "https", "ftp": return url.host?.isEmpty == false ? text : nil
+    case "mailto": return text.count > 7 ? text : nil
+    default: return nil
+    }
   }
 
   open override func mouseDown(with event: NSEvent) {
@@ -469,6 +687,10 @@ open class MarkdownTextView: VimTextView {
   }
 
   open override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    if [#selector(formatBold(_:)), #selector(formatItalic(_:)), #selector(formatStrikethrough(_:)), #selector(formatInlineCode(_:)),
+        #selector(formatLink(_:))].contains(item.action) {
+      return isEditable
+    }
     if item.action == #selector(performTextFinderAction(_:)), let findHandler {
       guard let action = FindActions.action(of: item) else { return false }
       return findHandler.canPerformFind(action, for: self)
@@ -767,6 +989,11 @@ open class MarkdownTextView: VimTextView {
   }
 
   open override func keyDown(with event: NSEvent) {
+    // a key pressed while an input method or a dead key has text marked is part of that composition, even once AppKit
+    // has ended it: nothing it puts in is paired
+    let wasComposing = keyStartedComposed
+    keyStartedComposed = hasMarkedText()
+    defer { keyStartedComposed = wasComposing }
     super.keyDown(with: event)
     flushStyles()
   }

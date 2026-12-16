@@ -85,7 +85,7 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
   /// Another engine in place of the Swift one, for views attaching vim from now on.
   static var makeDriver: ((VimTextView, [String: Any]) -> VimDriver)?
   static var setDriverOption: ((String, Bool) -> Void)?
-  /// What vim's + register reads and writes.
+  /// What vim's + register reads and writes. Write.md: and where the Format menu's Link looks for a web address.
   public static var pasteboard = NSPasteboard.general
   /// An option that is on or off, for every view, as `:set` would set it. The only one is `pcre`, on by default: when
   /// it is off, a search pattern is read as a Vim regular expression rather than a JavaScript one.
@@ -203,6 +203,38 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
     vimUndo.cut()
     insertText(text, replacementRange: range)
     vimUndo.cut()
+  }
+
+  // Write.md: a change made by one of the app's own commands (the Format menu), a step of undo of its own, with
+  // `selection` selected after it. Vim in visual mode goes back to normal mode first, as after an operator, and in
+  // normal mode its cursor is put at the start of `selection`; in insert mode, and with vim off, it is a change like
+  // typing, reported as typing.
+  public func replaceAsCommand(_ range: NSRange, with text: String, selecting selection: NSRange) {
+    inEvent += 1
+    if let driver, mode.isVisual {
+      _ = driver.handleKey(["key": "Escape", "code": "Escape", "ctrlKey": false, "altKey": false, "metaKey": false, "shiftKey": false])
+    }
+    vimUndo.cut()
+    if driver != nil, !isInserting {
+      engineReplace(range.location, NSMaxRange(range), text)
+      setSelectedRange(NSRange(location: selection.location, length: 0))
+    } else {
+      insertText(text, replacementRange: range)
+      setSelectedRange(selection)
+    }
+    vimUndo.cut()
+    inEvent -= 1
+    flush()
+  }
+
+  /// Write.md: true while a key is being handled, by vim or by AppKit: what is inserted now was typed.
+  public var isHandlingKey: Bool { inKey > 0 }
+
+  /// Write.md: the caret was moved on to `location` as part of typing, over a closing bracket the editor put in. The next
+  /// key typed there is in the same step of undo as the typing before it.
+  public func caretMovedByTyping(to location: Int) {
+    guard let last = lastTyped else { return }
+    lastTyped = (last.from, max(last.to, location), last.at)
   }
 
   @objc open func undo(_ sender: Any?) { menuUndo(redo: false) }
