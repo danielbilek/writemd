@@ -138,3 +138,19 @@ import Testing
     #expect(!isMark(at("TOC")))
   }
 }
+
+/// Finding where front matter ends goes over the text once: a long text whose first line is a `---` that nothing closes,
+/// with `...` in many lines, is not searched again from each of them.
+struct FrontMatterSearchTests {
+  @Test func anUnclosedFrontMatterInALongTextIsFoundQuickly() {
+    let line = "Then we walked on... and on, for hours... until the hut.\n"
+    let text = "---\n" + String(repeating: line, count: 40_000) as NSString
+    let start = ProcessInfo.processInfo.systemUptime
+    #expect(MarkdownHighlighter.frontMatterEnd(text) == nil)
+    let took = ProcessInfo.processInfo.systemUptime - start
+    #expect(took < 0.25, "the search took \(took) s")
+    // and one that is closed at the end is found
+    let closed = text.appending("...\n") as NSString
+    #expect(MarkdownHighlighter.frontMatterEnd(closed) == closed.length - 4)
+  }
+}

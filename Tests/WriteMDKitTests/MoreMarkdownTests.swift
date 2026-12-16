@@ -34,6 +34,14 @@ import WriteMDEditor
   }
   /// Where `text` is first after where `anchor` is.
   func place(_ text: String, after anchor: String) -> Int? { place(anchor).flatMap { place(text, from: $0) } }
+  /// Where the anchor `name`, a place the preview's own links scroll to, starts in the page; nil when there is none.
+  func anchor(_ name: String) -> Int? {
+    var found: Int?
+    page.enumerateAttribute(.previewAnchor, in: NSRange(location: 0, length: page.length)) { value, range, stop in
+      if value as? String == name { found = range.location; stop.pointee = true }
+    }
+    return found
+  }
   func count(_ text: String) -> Int { shown.components(separatedBy: text).count - 1 }
   func font(_ at: Int) -> NSFont? { page.attribute(.font, at: at, effectiveRange: nil) as? NSFont }
   func color(_ at: Int) -> NSColor? { page.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor }
@@ -330,6 +338,65 @@ import WriteMDEditor
     #expect(isBold(font(summary)))
     #expect(place("Hidden text.") != nil)
   }
+
+  // MARK: found in review
+
+  @Test func headingsInsideFootnoteNotesAreNotTheDocumentsHeadings() async throws {
+    await open("note-heading.md", "# Top\n\nText.[^1]\n\n## Second\n\n[^1]: # Inside the note\n")
+    var lines: [Int] = []
+    page.enumerateAttribute(.previewHeading, in: NSRange(location: 0, length: page.length)) { value, _, _ in
+      if let line = value as? NSNumber { lines.append(line.intValue) }
+    }
+    let inside = try #require(place("Inside the note"))
+    #expect(page.attribute(.previewHeading, at: inside, effectiveRange: nil) == nil, "a note's heading is marked as the document's")
+    #expect(lines == [1, 5], "the outline's lines: \(lines)")
+  }
+
+  @Test func aReferenceScrollsToItsOwnNoteWhenAnEarlierNoteHasAList() async throws {
+    controller.window.setContentSize(NSSize(width: 1000, height: 600))
+    let filler = (1...40).map { "Paragraph \($0) of words." }.joined(separator: "\n\n")
+    await open("note-list.md", "One.[^a] Two.[^b]\n\n\(filler)\n\n[^a]: A note with a list:\n\n    - first item\n    - second item\n    - third item\n\n[^b]: The second note.\n")
+    let second = try #require(place("The second note."))
+    // each anchor is at its note's line, its number included: the second's after the first note's list
+    let third = try #require(place("third item")), first = try #require(place("A note with a list:"))
+    let fn2 = try #require(anchor("fn-2")), fn1 = try #require(anchor("fn-1"))
+    #expect(fn2 > third && fn2 <= second && second - fn2 < 5, "fn-2 is at \(fn2), the second note at \(second)")
+    #expect(fn1 <= first && first - fn1 < 5 && fn1 < third, "fn-1 is at \(fn1), the first note at \(first)")
+    let reference = try #require(place("2", after: "Two."))
+    await click(at: reference)
+    _ = await window.wait(2) { seen(second) != nil }
+    #expect(seen(second) != nil)
+  }
+
+  @Test func everyBackArrowHasAPlaceToGoTo() async throws {
+    // a note first referred to from inside another note
+    await open("nested.md", "Text.[^a]\n\n[^a]: See also[^b].\n[^b]: The other note.\n")
+    #expect(count("↩") == 2)
+    #expect(anchor("fnref-1") != nil && anchor("fnref-2") != nil, "fnref-1 \(String(describing: anchor("fnref-1"))) fnref-2 \(String(describing: anchor("fnref-2")))")
+    #expect(anchor("fnref-2") ?? 0 > place("See also") ?? .max, "the second note's arrow goes to its reference in the first note")
+    // a first reference in a heading of a document with [toc]
+    await open("heading-ref.md", "[toc]\n\n# Title[^1]\n\nText.\n\n[^1]: The note.\n")
+    let number = try #require(place("1", after: "Title"))
+    #expect(anchor("fnref-1") == number, "fnref-1 is at \(String(describing: anchor("fnref-1"))), the number at \(number)")
+    #expect(anchor("h-0") != nil)
+  }
+
+  @Test func aSelfClosingBreakInAnHTMLBlockIsALineBreak() async throws {
+    await open("br.md", "<details>\n<summary>First<br />second<br/>third</summary>\n\nBody.\n\n</details>\n")
+    #expect(place("<br") == nil, "shown as written: \(shown)")
+    #expect(place("First\u{2028}second\u{2028}third") != nil)
+  }
+
+  @Test func windowsLineEndingsAreLineEndings() async throws {
+    await open("crlf.md", "---\r\ntitle: x\r\ndate: y\r\n---\r\n\r\n# Body\r\n\r\n<details>\r\n<summary>More</summary>\r\n\r\nHidden.\r\n\r\n</details>\r\n")
+    let title = try #require(place("title: x"))
+    // the front matter's lines, and no blank line after them in its box
+    #expect(place("title: x\ndate: y\n") == title, "front matter shown as \(shown.substring(from: title).prefix(30).debugDescription)")
+    #expect(place("date: y\n\n") == nil && place("\r") == nil)
+    let more = try #require(place("More"))
+    #expect(isBold(font(more)))
+    #expect(place("<details>") == nil && place("<summary>") == nil)
+  }
 }
 
 extension RGB {
@@ -350,6 +417,7 @@ extension RGB {
     // let go of what earlier tests read
     table.idleSeconds = 0.05
     _ = table.emoji(named: "smile")
+    table.keep()
     _ = await window.wait(2) { !table.isLoaded }
     #expect(!table.isLoaded)
     table.idleSeconds = kept
@@ -362,5 +430,16 @@ extension RGB {
     _ = await window.wait(2) { window.controller.preview.rendered.string.contains("👋") }
     #expect(table.isLoaded)
     #expect(window.controller.preview.rendered.string.contains("👋"))
+  }
+
+  /// One timer to let the table go for each rendering, not one for each `:x:` in it: a log of times has thousands.
+  @Test func oneUnloadTimerForARendering() {
+    let table = EmojiTable.shared
+    let text = (1...2000).map { "12:30:\(String(format: "%02d", $0 % 60)) a step :tada:" }.joined(separator: "\n\n")
+    let palette = PreviewFixesTests().controller.palette
+    let before = table.unloadsScheduled
+    let page = PreviewRenderer(palette: palette, images: PreviewImages()).render(text)
+    #expect(page.string.contains("🎉"))
+    #expect(table.unloadsScheduled - before == 1, "\(table.unloadsScheduled - before) timers for one rendering")
   }
 }
