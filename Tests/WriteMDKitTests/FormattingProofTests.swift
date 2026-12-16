@@ -85,6 +85,13 @@ import Testing
     #expect(controller.textView.string.contains("plan *today* and"))
     try await shot("12-star-after.png")
 
+    // ( typed over a selection wraps it the same way
+    await reset(selecting: "today")
+    try await shot("14-paren-wrap-before.png")
+    await format.type("(")
+    #expect(controller.textView.string.contains("plan (today) and"))
+    try await shot("15-paren-wrap-after.png")
+
     try FindProofTests.writePNG(Self.menuPicture(format.app.makeMenu()), scale: 2, to: out.appendingPathComponent("13-format-menu.png"))
     // a word selected, ⌘B, ⌘B again, ⌘I: a loop of a second and a half a picture
     try FindProofTests.writeGIF(frames, scale: 1, delay: 1.5, to: out.appendingPathComponent("bold-toggle-italic.gif"))
