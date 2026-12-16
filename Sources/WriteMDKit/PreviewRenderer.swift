@@ -55,16 +55,12 @@ struct PreviewRenderer {
     var image: URL?
     var title: String?
     /// Where the piece starts and ends in the Markdown text: lines and columns in bytes, all counted from 1, the end's
-    /// column the last byte of the piece's last character.
-    var line = 0, column = 0, endLine = 0, endColumn = 0
-    /// What the extras make of it: highlighted, a key, raised, and so on.
-    var decoration: PreviewDecoration = []
-    /// Its own colour: a callout's title.
-    var color: NSColor?
-    /// The name of an SF Symbol drawn in its place, in its colour.
-    var symbol: String?
-    /// A place the preview's own links scroll to: a footnote's first reference.
-    var anchor: String?
+    /// column the last byte of the piece's last character. Four bytes each, as a long document has hundreds of
+    /// thousands of pieces.
+    var line: Int32 = 0, column: Int32 = 0, endLine: Int32 = 0, endColumn: Int32 = 0
+    /// What the extras make of it (PreviewExtras.swift); nil for nearly every piece, which keeps a piece as small as it
+    /// was: a long document has hundreds of thousands.
+    var extra: PieceExtra?
   }
 
   enum Kind: Equatable {
@@ -81,10 +77,6 @@ struct PreviewRenderer {
     /// What the block is in, outermost first.
     var parents: [PresentationIntent.IntentType]
     var pieces: [Piece]
-    /// A place the preview's own links scroll to: a heading, a footnote's note.
-    var anchor: String?
-    /// A block of the footnotes' notes: its task boxes are not the document's.
-    var inNotes = false
   }
 
   private func blocks(of markdown: String, source: PreviewSource) -> [Block] {
@@ -101,8 +93,8 @@ struct PreviewRenderer {
       let position = run.markdownSourcePosition
       let piece = Piece(text: String(parsed[run.range].characters), inline: run.inlinePresentationIntent ?? [],
                         link: run.link, image: run.imageURL.map(fileURL(for:)), title: run.alternateDescription,
-                        line: position?.startLine ?? 0, column: position?.startColumn ?? 0,
-                        endLine: position?.endLine ?? 0, endColumn: position?.endColumn ?? 0)
+                        line: Int32(clamping: position?.startLine ?? 0), column: Int32(clamping: position?.startColumn ?? 0),
+                        endLine: Int32(clamping: position?.endLine ?? 0), endColumn: Int32(clamping: position?.endColumn ?? 0))
       guard let intent = run.presentationIntent, let leaf = intent.components.first else {
         // HTML written as a block is shown as its text
         if blocks.last?.kind == .html { blocks[blocks.count - 1].pieces.append(piece) } else {
@@ -151,7 +143,7 @@ struct PreviewRenderer {
   /// be shown by the text it was read from: the matches there and in the piece are the same ones, in the same order.
   private func loosePictures(in piece: Piece, source: PreviewSource) -> [Piece] {
     guard piece.inline.isDisjoint(with: [.code]), piece.link == nil, piece.image == nil, piece.text.contains("!["),
-          let written = source.range(fromLine: piece.line, column: piece.column, toLine: piece.endLine, column: piece.endColumn)
+          let written = source.range(of: piece)
     else { return [piece] }
     let text = piece.text as NSString
     let matches = Self.loosePicture.matches(in: piece.text, range: NSRange(location: 0, length: text.length))
@@ -232,15 +224,17 @@ struct PreviewRenderer {
     // the front matter and the footnotes' notes taken out for the reader, as blank lines
     let prepared = PreviewPrepared(markdown)
     extras.notes = prepared.notes
-    var blocks = decorate(blocks(of: prepared.text, source: source), source: source)
+    var blocks = blocks(of: prepared.text, source: source)
+    decorate(&blocks, source: source)
     if let front = prepared.frontMatter {
       blocks.insert(Block(kind: .frontMatter, identity: extras.identity(), parents: [], pieces: [Piece(text: front)]), at: 0)
     }
-    set(blocks, into: out, source: source)
+    set(blocks, into: out, source: source, anchors: extras.anchors)
     // the notes of the footnotes referred to, at the end under a rule, in the order of their first reference
     if !extras.used.isEmpty {
       let notes = noteBlocks()
-      set([Block(kind: .rule, identity: extras.identity(), parents: [], pieces: [])] + notes.blocks, into: out, source: notes.source)
+      set([Block(kind: .rule, identity: extras.identity(), parents: [], pieces: [])] + notes.blocks, into: out, source: notes.source,
+          anchors: notes.anchors, notes: true)
     }
     // the last block's own space below it, which nothing follows to hold
     if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
@@ -249,7 +243,7 @@ struct PreviewRenderer {
 
   /// The footnotes' notes as a numbered list, each ending with an arrow back to its first reference. A note can refer
   /// to one not referred to before: the notes are read again until no new one comes.
-  private func noteBlocks() -> (blocks: [Block], source: PreviewSource) {
+  private func noteBlocks() -> (blocks: [Block], source: PreviewSource, anchors: [Int: String]) {
     var made: [Block] = [], source = PreviewSource("")
     var count = 0, rounds = 0
     while count < extras.used.count, rounds < 5 {
@@ -266,21 +260,23 @@ struct PreviewRenderer {
       }
       source = PreviewSource(markdown)
       extras.callouts = [:]
-      made = decorate(blocks(of: markdown, source: source), source: source, notes: true)
+      made = blocks(of: markdown, source: source)
+      decorate(&made, source: source, notes: true)
     }
-    var items = Set<Int>()
-    for index in made.indices {
-      made[index].inNotes = true
-      // the note's first paragraph is where a reference scrolls to
-      for parent in made[index].parents {
-        if case .listItem(let ordinal) = parent.kind, items.insert(parent.identity).inserted { made[index].anchor = "fn-\(ordinal)" }
+    // each note's first paragraph is where its references scroll to
+    var items = Set<Int>(), anchors: [Int: String] = [:]
+    for block in made {
+      for parent in block.parents {
+        if case .listItem(let ordinal) = parent.kind, items.insert(parent.identity).inserted { anchors[block.identity] = "fn-\(ordinal)" }
       }
     }
-    return (made, source)
+    return (made, source, anchors)
   }
 
-  /// Sets `blocks` after what `out` holds.
-  private func set(_ blocks: [Block], into out: NSMutableAttributedString, source: PreviewSource) {
+  /// Sets `blocks` after what `out` holds. `anchors` are the places the preview's own links scroll to, by the identity
+  /// of their block; `notes` for the footnotes' notes, whose task boxes are not the document's.
+  private func set(_ blocks: [Block], into out: NSMutableAttributedString, source: PreviewSource, anchors: [Int: String],
+                   notes: Bool = false) {
     guard !blocks.isEmpty else { return }
     // the space between two blocks is the larger of what each asks for, with what they are in counted
     var tops: [CGFloat] = [], bottoms: [CGFloat] = []
@@ -308,8 +304,8 @@ struct PreviewRenderer {
         index = max(end, index + 1)
         continue
       }
-      let made = set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source)
-      if let anchor = block.anchor, made.length > 0 {
+      let made = set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source, notes: notes)
+      if let anchor = anchors[block.identity], made.length > 0 {
         made.addAttribute(.previewAnchor, value: anchor, range: NSRange(location: 0, length: made.length))
       }
       out.append(made)
@@ -344,15 +340,17 @@ struct PreviewRenderer {
   }
 
   /// Sets the letters of `range` on `baseline`, and the raised and lowered ones that far above or below it.
-  private static func setBaseline(_ baseline: CGFloat, in out: NSMutableAttributedString, range: NSRange) {
+  private func setBaseline(_ baseline: CGFloat, in out: NSMutableAttributedString, range: NSRange) {
     out.addAttribute(.baselineOffset, value: baseline, range: range)
+    guard extras.shifted else { return }
     out.enumerateAttribute(.previewShift, in: range) { value, run, _ in
       guard let shift = value as? NSNumber else { return }
       out.addAttribute(.baselineOffset, value: baseline + CGFloat(shift.doubleValue), range: run)
     }
   }
 
-  private func set(_ block: Block, spaceBefore: CGFloat, seenItems: inout Set<Int>, source: PreviewSource) -> NSMutableAttributedString {
+  private func set(_ block: Block, spaceBefore: CGFloat, seenItems: inout Set<Int>, source: PreviewSource,
+                   notes: Bool) -> NSMutableAttributedString {
     let (x, bars, listDepth, bulletDepth) = indent(block)
     let quoted = !bars.isEmpty
     let colors = barColors(block)
@@ -364,7 +362,7 @@ struct PreviewRenderer {
 
     func finish(_ style: NSMutableParagraphStyle, baseline: CGFloat) {
       out.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: out.length))
-      Self.setBaseline(baseline, in: out, range: NSRange(location: 0, length: out.length))
+      setBaseline(baseline, in: out, range: NSRange(location: 0, length: out.length))
       if quoted { out.addAttribute(.previewQuoteBars, value: bars.map { NSNumber(value: Double($0)) }, range: NSRange(location: 0, length: out.length)) }
       if let colors { out.addAttribute(.previewQuoteColors, value: colors, range: NSRange(location: 0, length: out.length)) }
     }
@@ -466,7 +464,7 @@ struct PreviewRenderer {
             attachment.bounds = NSRect(x: 0, y: -1, width: side, height: side)
             let made = NSMutableAttributedString(attachment: attachment)
             // a click on it ticks the box in the text, at the place the item's brackets are
-            if !block.inNotes, let place = source.task(line: first.line, column: first.column) {
+            if !notes, let place = source.task(line: Int(first.line), column: Int(first.column)) {
               made.addAttributes([.previewTask: NSNumber(value: place), .cursor: NSCursor.pointingHand],
                                  range: NSRange(location: 0, length: made.length))
             }
@@ -561,8 +559,8 @@ struct PreviewRenderer {
       if key { attributes[.previewKey] = true }
       if decoration.contains(.highlight) { attributes[.previewHighlight] = true }
       if decoration.contains(.underline) { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
-      if decoration.contains(.superscript) { attributes[.previewShift] = 0.35 * size }
-      if decoration.contains(.subscript) { attributes[.previewShift] = -0.2 * size }
+      if decoration.contains(.superscript) { attributes[.previewShift] = 0.35 * size; extras.shifted = true }
+      if decoration.contains(.subscript) { attributes[.previewShift] = -0.2 * size; extras.shifted = true }
       if let anchor = piece.anchor { attributes[.previewAnchor] = anchor }
       if piece.inline.contains(.strikethrough) {
         attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
@@ -656,7 +654,7 @@ struct PreviewRenderer {
       appendInline(cell.pieces, to: text, size: size, weight: header ? .semibold : .regular, color: palette.text, kern: 0)
       text.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
       text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-      Self.setBaseline(baseline, in: text, range: NSRange(location: 0, length: text.length))
+      setBaseline(baseline, in: text, range: NSRange(location: 0, length: text.length))
       out.append(text)
     }
     return out
@@ -721,6 +719,14 @@ final class PreviewSource {
     }
     return start + (String(decoding: bytes[..<count], as: UTF8.self) as NSString).length
   }
+
+  /// Where a piece the reader gave is written in the text.
+  func range(of piece: PreviewRenderer.Piece) -> NSRange? {
+    range(fromLine: Int(piece.line), column: Int(piece.column), toLine: Int(piece.endLine), column: Int(piece.endColumn))
+  }
+
+  /// Where a piece the reader gave starts in the text.
+  func start(of piece: PreviewRenderer.Piece) -> Int? { place(line: Int(piece.line), column: Int(piece.column)) }
 
   /// The text from one place the reader gives to another, the last character included.
   func range(fromLine: Int, column: Int, toLine: Int, column endColumn: Int) -> NSRange? {

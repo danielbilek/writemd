@@ -48,6 +48,51 @@ struct PreviewDecoration: OptionSet, Equatable {
   ]
 }
 
+/// What the extras make of a piece of text. Never changed once made: a piece changed is given a new one.
+final class PieceExtra {
+  let decoration: PreviewDecoration
+  /// Its own colour: a callout's title.
+  let color: NSColor?
+  /// The name of an SF Symbol drawn in its place, in its colour.
+  let symbol: String?
+  /// A place the preview's own links scroll to: a footnote's first reference.
+  let anchor: String?
+
+  init(decoration: PreviewDecoration, color: NSColor?, symbol: String?, anchor: String?) {
+    self.decoration = decoration; self.color = color; self.symbol = symbol; self.anchor = anchor
+  }
+
+  /// Nil when there is nothing to keep.
+  static func made(_ decoration: PreviewDecoration, _ color: NSColor?, _ symbol: String?, _ anchor: String?) -> PieceExtra? {
+    decoration.isEmpty && color == nil && symbol == nil && anchor == nil ? nil
+      : PieceExtra(decoration: decoration, color: color, symbol: symbol, anchor: anchor)
+  }
+}
+
+extension PreviewRenderer.Piece {
+  var decoration: PreviewDecoration {
+    get { extra?.decoration ?? [] }
+    set { extra = .made(newValue, color, symbol, anchor) }
+  }
+  var color: NSColor? {
+    get { extra?.color }
+    set { extra = .made(decoration, newValue, symbol, anchor) }
+  }
+  var symbol: String? {
+    get { extra?.symbol }
+    set { extra = .made(decoration, color, newValue, anchor) }
+  }
+  var anchor: String? {
+    get { extra?.anchor }
+    set { extra = .made(decoration, color, symbol, newValue) }
+  }
+
+  /// A piece the extras made, with no place in the text.
+  static func made(_ text: String, decoration: PreviewDecoration = [], color: NSColor? = nil, symbol: String? = nil) -> Self {
+    Self(text: text, extra: .made(decoration, color, symbol, nil))
+  }
+}
+
 /// GitHub's callouts: `> [!NOTE]` and the others on a quote's first line.
 enum CalloutKind: String, CaseIterable {
   case note, tip, important, warning, caution
@@ -91,6 +136,10 @@ final class PreviewExtras {
   /// The callouts, by the identity of their quote.
   var callouts: [Int: CalloutKind] = [:]
   var headings: [(level: Int, text: String, anchor: String)] = []
+  /// Whether any text was raised or lowered: only then are the baselines gone over for it.
+  var shifted = false
+  /// The places the preview's own links scroll to, by the identity of their block: the headings, for `[toc]`.
+  var anchors: [Int: String] = [:]
   private var lastIdentity = -1_000_000
 
   /// A footnote's number, and whether this is its first reference.
@@ -116,6 +165,9 @@ struct PreviewPrepared {
 
   init(_ markdown: String) {
     text = markdown
+    // most documents have neither: told from their bytes, without making the text another kind of string
+    let dashes = markdown.utf8.starts(with: [0x2D, 0x2D, 0x2D]), caret = Self.contains(markdown, 0x5B, 0x5E)
+    guard dashes || caret else { return }
     let ns = markdown as NSString
     var blanked: [NSRange] = []
     var start = 0
@@ -133,8 +185,18 @@ struct PreviewPrepared {
       }
       start = NSMaxRange(range)
     }
-    if ns.range(of: "[^", options: .literal).location != NSNotFound { findNotes(ns, from: start, blanking: &blanked) }
+    if caret { findNotes(ns, from: start, blanking: &blanked) }
     if !blanked.isEmpty { text = Self.blank(ns, blanked) }
+  }
+
+  /// Whether the text has the byte `first` followed by `second`.
+  private static func contains(_ text: String, _ first: UInt8, _ second: UInt8) -> Bool {
+    var previous: UInt8 = 0
+    for byte in text.utf8 {
+      if byte == second, previous == first { return true }
+      previous = byte
+    }
+    return false
   }
 
   /// The text with the lines `ranges` emptied, their line breaks kept.
@@ -271,54 +333,62 @@ extension PreviewRenderer {
   // MARK: going over the reader's blocks
 
   /// The blocks with what the reader left as text made what it is: callouts, `[toc]`, the inline extras, the HTML
-  /// blocks of `<details>`. `notes` for the footnotes' own blocks, whose headings are not in `[toc]`.
-  func decorate(_ blocks: [Block], source: PreviewSource, notes: Bool = false) -> [Block] {
-    var out: [Block] = []
-    out.reserveCapacity(blocks.count)
+  /// blocks of `<details>`. Changed in place: a document with none of these is not copied. `notes` for the footnotes'
+  /// own blocks, whose headings are not in `[toc]`.
+  func decorate(_ blocks: inout [Block], source: PreviewSource, notes: Bool = false) {
     var seenQuotes = Set<Int>()
-    for var block in blocks {
+    var headings: [Int] = [], toc = false, emptied = false
+    for index in blocks.indices {
       var firstInQuote = false
-      for parent in block.parents {
+      for parent in blocks[index].parents {
         if case .blockQuote = parent.kind {
           let new = seenQuotes.insert(parent.identity).inserted
-          firstInQuote = new && parent.identity == block.parents.last?.identity
+          firstInQuote = new && parent.identity == blocks[index].parents.last?.identity
         }
       }
-      switch block.kind {
+      switch blocks[index].kind {
       case .code, .rule, .frontMatter, .toc:
-        out.append(block)
         continue
       case .html:
-        guard let made = htmlBlock(block) else { out.append(block); continue }
-        if !made.pieces.isEmpty { out.append(made) }
+        if let made = htmlBlock(blocks[index]) {
+          blocks[index] = made
+          emptied = emptied || made.pieces.isEmpty
+        }
         continue
+      case .heading:
+        if !notes { headings.append(index) }
       default:
         break
       }
-      if Self.mayHaveExtras(block.pieces) { block.pieces = inlineExtras(block.pieces, source: source) }
-      if case .paragraph = block.kind {
-        if firstInQuote, let quote = block.parents.last, let kind = calloutMarker(block, source: source) {
-          extras.callouts[quote.identity] = kind
-          let color = kind.color(palette)
-          var title = [Piece(text: "", color: color, symbol: kind.symbol), Piece(text: " " + kind.title, decoration: .bold, color: color)]
-          let rest = Array(block.pieces.dropFirst(block.pieces.count > 1 ? 2 : 1))
-          if !rest.isEmpty { title.append(Piece(text: "\u{2028}")) }
-          block.pieces = title + rest
-        } else if !notes, block.parents.isEmpty, isTOC(block, source: source) {
-          block.kind = .toc
-        }
+      if Self.mayHaveExtras(blocks[index].pieces) { blocks[index].pieces = inlineExtras(blocks[index].pieces, source: source) }
+      guard case .paragraph = blocks[index].kind else { continue }
+      if firstInQuote, let quote = blocks[index].parents.last, let kind = calloutMarker(blocks[index], source: source) {
+        extras.callouts[quote.identity] = kind
+        let color = kind.color(palette)
+        var title = [Piece.made("", color: color, symbol: kind.symbol), Piece.made(" " + kind.title, decoration: .bold, color: color)]
+        let pieces = blocks[index].pieces
+        let rest = Array(pieces.dropFirst(pieces.count > 1 ? 2 : 1))
+        if !rest.isEmpty { title.append(Piece(text: "\u{2028}")) }
+        blocks[index].pieces = title + rest
+      } else if !notes, blocks[index].parents.isEmpty, isTOC(blocks[index], source: source) {
+        blocks[index].kind = .toc
+        toc = true
       }
-      if case .heading(let level) = block.kind, !notes {
+    }
+    // the headings, with a place for each to be scrolled to, only for a document that lists them
+    if toc {
+      for index in headings {
+        guard case .heading(let level) = blocks[index].kind else { continue }
         let anchor = "h-\(extras.headings.count)"
-        block.anchor = anchor
+        extras.anchors[blocks[index].identity] = anchor
         // its words, not the numbers of its footnotes
-        let words = block.pieces.filter { $0.link.flatMap(PreviewAnchor.name(of:)) == nil }
+        let words = blocks[index].pieces.filter { $0.link.flatMap(PreviewAnchor.name(of:)) == nil }
           .map(\.text).joined().trimmingCharacters(in: .whitespaces)
         extras.headings.append((level, words, anchor))
       }
-      out.append(block)
     }
-    return out
+    // an HTML block left with nothing to show, `</details>`, takes no room
+    if emptied { blocks.removeAll { $0.kind == .html && $0.pieces.isEmpty } }
   }
 
   /// Whether a block's pieces may hold any of the inline extras: an HTML tag, `==`, `[^` or `:`. Most do not, and are
@@ -453,7 +523,7 @@ extension PreviewRenderer {
   private func unescaped(_ pattern: NSRegularExpression, in piece: Piece, source: PreviewSource) -> [NSRange] {
     let found = pattern.matches(in: piece.text, range: NSRange(location: 0, length: (piece.text as NSString).length))
     guard !found.isEmpty,
-          let written = source.range(fromLine: piece.line, column: piece.column, toLine: piece.endLine, column: piece.endColumn)
+          let written = source.range(of: piece)
     else { return [] }
     let writtenFound = pattern.matches(in: source.text as String, range: written)
     guard writtenFound.count == found.count else { return [] }
@@ -517,7 +587,7 @@ extension PreviewRenderer {
     if block.pieces.count > 1, block.pieces[1].inline.isDisjoint(with: [.softBreak, .lineBreak]) { return nil }
     let text = first.text.trimmingCharacters(in: .whitespaces).lowercased()
     guard text.hasPrefix("[!"), text.hasSuffix("]"), let kind = CalloutKind(rawValue: String(text.dropFirst(2).dropLast())),
-          let place = source.place(line: first.line, column: first.column), place < source.text.length,
+          let place = source.start(of: first), place < source.text.length,
           source.text.character(at: place) == 0x5B else { return nil }
     return kind
   }
@@ -525,7 +595,7 @@ extension PreviewRenderer {
   private func isTOC(_ block: Block, source: PreviewSource) -> Bool {
     guard block.pieces.count == 1, let piece = block.pieces.first, Self.isPlain(piece), piece.link == nil,
           piece.text.trimmingCharacters(in: .whitespaces).lowercased() == "[toc]",
-          let place = source.place(line: piece.line, column: piece.column), place < source.text.length else { return false }
+          let place = source.start(of: piece), place < source.text.length else { return false }
     return source.text.character(at: place) == 0x5B
   }
 
