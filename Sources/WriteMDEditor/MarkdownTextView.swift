@@ -9,6 +9,8 @@ extension NSAttributedString.Key {
   nonisolated static let writeMDCode = NSAttributedString.Key("WriteMDCode")
   /// On every line of a code block, its fences and line breaks included: the layout manager draws one box behind all of it.
   nonisolated static let writeMDCodeBlock = NSAttributedString.Key("WriteMDCodeBlock")
+  /// On `==highlighted==` text: the layout manager draws a faint box of the accent behind it.
+  nonisolated static let writeMDHighlight = NSAttributedString.Key("WriteMDHighlight")
   /// On code and web addresses: not words, so the spelling check leaves them alone.
   nonisolated static let writeMDNoSpelling = NSAttributedString.Key("WriteMDNoSpelling")
   /// A temporary attribute: a match of the find panel, with its colour. A key of its own, drawn by the layout managers
@@ -58,6 +60,8 @@ nonisolated public struct EditorCorrection: Equatable, Sendable {
 /// Draws the background of code: a rounded box as tall as the letters, not as the line.
 nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
   nonisolated(unsafe) var codeBackground = NSColor.clear
+  /// Behind `==highlighted==` text.
+  nonisolated(unsafe) var highlightBackground = NSColor.clear
   /// The wavy lines under what the checks found, each with its colour.
   nonisolated(unsafe) var squiggles: [(range: NSRange, color: NSColor)] = []
 
@@ -114,6 +118,8 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
                  roundBottom: NSMaxRange(lineGlyphs) >= NSMaxRange(blockGlyphs)).fill()
       }
     }
+    drawLetterBoxes(.writeMDHighlight, color: highlightBackground, in: shown, origin: origin)
+    codeBackground.setFill()
     storage.enumerateAttribute(.writeMDCode, in: shown) { value, range, _ in
       guard value != nil else { return }
       let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
@@ -140,6 +146,26 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
 }
 
 nonisolated extension CodeBackgroundLayoutManager {
+  /// A rounded box as tall as the letters behind each run of text with `key`, on each line it is on.
+  func drawLetterBoxes(_ key: NSAttributedString.Key, color: NSColor, in shown: NSRange, origin: NSPoint) {
+    guard let storage = textStorage, let container = textContainers.first else { return }
+    color.setFill()
+    storage.enumerateAttribute(key, in: shown) { value, range, _ in
+      guard value != nil else { return }
+      let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      enumerateLineFragments(forGlyphRange: glyphs) { fragment, _, _, lineGlyphs, _ in
+        let part = NSIntersectionRange(glyphs, lineGlyphs)
+        guard part.length > 0 else { return }
+        let box = self.boundingRect(forGlyphRange: part, in: container)
+        let font = storage.attribute(.font, at: self.characterIndexForGlyph(at: part.location), effectiveRange: nil) as? NSFont ?? .systemFont(ofSize: 13)
+        let baseline = fragment.minY + self.location(forGlyphAt: part.location).y
+        let rect = NSRect(x: box.minX - 1 + origin.x, y: baseline - font.ascender - 1 + origin.y,
+                          width: box.width + 2, height: font.ascender - font.descender + 2)
+        NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
+      }
+    }
+  }
+
   /// How far a code block's lines are set in from the sides of its box, which is as wide as the column.
   static let blockInset: CGFloat = 12
 
@@ -664,7 +690,7 @@ open class MarkdownTextView: VimTextView {
   private static func isFormattable(_ kind: MarkdownLineKind, severalLines: Bool, part: String) -> Bool {
     switch kind {
     case .fenceOpen, .fenceClose, .tableDelimiter, .thematicBreak, .setextUnderline: return false
-    case .fencedCode, .indentedCode, .html, .linkReference: return !severalLines
+    case .fencedCode, .indentedCode, .html, .linkReference, .frontMatter: return !severalLines
     case .tableRow: return !severalLines && !part.contains("|")
     default: return true
     }
@@ -1062,6 +1088,14 @@ open class MarkdownTextView: VimTextView {
   }
   public private(set) var lines: [MarkdownLine] = []
 
+  /// Where the front matter at the text's top ends, its closing line's break included, as the lines found it; 0 when
+  /// the text has none. Read from the lines, not from the text: a long text is not gone over for it again.
+  public var frontMatterEnd: Int {
+    guard lines.first?.kind == .frontMatter else { return 0 }
+    for line in lines.dropFirst() where line.kind == .frontMatter && !line.stateAfter.inFrontMatter { return NSMaxRange(line.range) }
+    return 0
+  }
+
   /// Answers the Find menu's items for this text.
   public weak var findHandler: FindActionHandler?
 
@@ -1133,6 +1167,7 @@ open class MarkdownTextView: VimTextView {
 
   private func applyLook() {
     codeLayout.codeBackground = theme.codeBackground
+    codeLayout.highlightBackground = theme.accent.withAlphaComponent(theme.accent.alphaComponent * 0.22)
     blockCursorColor = theme.cursor ?? theme.accent
     barCursorColor = theme.cursor ?? theme.text
     selectedTextAttributes = [.backgroundColor: theme.selection]
@@ -1185,6 +1220,8 @@ open class MarkdownTextView: VimTextView {
     let chosenMark = style.contains(.mark) && !style.contains(.url) ? theme.mark : nil
     let isHeading = level > 0
     var alpha: CGFloat = chosenMark != nil ? 1 : style.contains(.url) ? 0.7 : style.contains(.strikethrough) ? 0.6 : style.contains(.mark) ? 0.35 : 1
+    // the front matter is muted, its `---` lines dimmed as marks are
+    if style.contains(.frontMatter), !style.contains(.mark) { alpha = 0.6 }
     if level == 6, chosenMark == nil { alpha *= Self.headingSixAlpha }
     let color = chosenMark ?? (style.contains(.link) || style.contains(.url) ? theme.link ?? theme.accent
       : isHeading ? theme.heading ?? theme.text : theme.text)
@@ -1207,6 +1244,7 @@ open class MarkdownTextView: VimTextView {
       .baselineOffset: ((lineHeight - natural) / 2).rounded(.down),
     ]
     if style.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+    if style.contains(.highlight) { attributes[.writeMDHighlight] = true }
     if monospace { attributes[inCodeBlock ? .writeMDCodeBlock : .writeMDCode] = true }
     if monospace || style.contains(.url) { attributes[.writeMDNoSpelling] = true }
     return attributes
@@ -1256,7 +1294,7 @@ open class MarkdownTextView: VimTextView {
       let hang = hangingIndent(of: line, in: text)
       var inCodeBlock = false
       switch line.kind {
-      case .fenceOpen, .fenceClose, .fencedCode, .indentedCode: inCodeBlock = true
+      case .fenceOpen, .fenceClose, .fencedCode, .indentedCode, .frontMatter: inCodeBlock = true
       default: break
       }
       var from = line.range.location - range.location

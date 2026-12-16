@@ -115,6 +115,8 @@ public struct Palette: Equatable {
   public var chosenCursor: NSColor?
   /// The status bar's surface as it is seen, which its coloured words are made readable on.
   var seenFooter: RGB
+  /// The background as it is seen behind the text: the colour chosen over the picture or the glass behind it.
+  var seenBackground: RGB
 
   /// `color` as it is, or moved towards black or white until it can be read in the status bar.
   func onFooter(_ color: NSColor) -> NSColor {
@@ -179,6 +181,7 @@ public struct Palette: Equatable {
     let seenFooter = (picture?.bottom ?? plain).mixed(with: regions ? footer : chosenBg, regions ? t.footerBackgroundOpacity : t.backgroundOpacity)
     let seenHeader = (picture?.top ?? plain).mixed(with: regions ? header : chosenBg, regions ? t.headerBackgroundOpacity : t.backgroundOpacity)
     self.seenFooter = seenFooter
+    seenBackground = bg
     let dark = bg.luminance < 0.5
     darkBackground = dark
     let tone = dark ? white : black

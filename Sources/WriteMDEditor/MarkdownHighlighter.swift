@@ -28,6 +28,10 @@ nonisolated public struct MarkdownStyle: OptionSet, Sendable, Hashable {
   public static let heading5 = MarkdownStyle(rawValue: 1 << 11)
   public static let heading6 = MarkdownStyle(rawValue: 1 << 12)
   public static let anyHeading: MarkdownStyle = [.heading1, .heading2, .heading3, .heading4, .heading5, .heading6]
+  /// `==text==`, its marks included.
+  public static let highlight = MarkdownStyle(rawValue: 1 << 13)
+  /// The lines of the front matter at a text's top, its `---` lines included: muted, as code is set.
+  public static let frontMatter = MarkdownStyle(rawValue: 1 << 14)
 
   static func heading(_ level: Int) -> MarkdownStyle {
     switch level {
@@ -64,6 +68,13 @@ nonisolated public enum MarkdownLineKind: Equatable, Sendable {
   case tableDelimiter
   case html
   case linkReference
+  /// A line of the front matter: the `---` at the text's very top, the lines up to the next `---` or `...`, and that
+  /// line.
+  case frontMatter
+  /// `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]` alone on a quote's first line: GitHub's callouts.
+  case calloutMarker
+  /// `[toc]` alone as a paragraph: where the preview lists the headings.
+  case toc
 }
 
 nonisolated public struct MarkdownLine: Equatable, Sendable {
@@ -92,6 +103,8 @@ nonisolated struct MarkdownScanState: Equatable, Sendable {
   var fence: Fence?
   var inList = false, inTable = false, inHTML = false
   var tableLines = 0
+  /// Inside the front matter, which the text's first line opened.
+  var inFrontMatter = false
 }
 
 nonisolated public enum MarkdownHighlighter {
@@ -145,6 +158,10 @@ nonisolated public enum MarkdownHighlighter {
     // line looks at the line under it for a table
     var blank = low - 1
     while blank >= 0, old[blank].kind != .blank { blank -= 1 }
+    // a text whose first line is a `---` with nothing yet to close it: a closing line typed further down makes the
+    // lines from the top front matter. (A change inside the front matter goes back to the top by itself: none of its
+    // lines is blank.)
+    if blank >= 0, old[0].kind != .frontMatter, opensFrontMatter(text), changeMakesFrontMatterClose(text, edited) { blank = -1 }
     let start = blank + 1
     let before = blank >= 0 ? old[blank] : nil
     let from = start < old.count ? old[start].range.location : 0
@@ -219,6 +236,20 @@ nonisolated public enum MarkdownHighlighter {
         continue
       }
 
+      // the front matter: only from the text's first line, and only when a line closes it
+      if state.inFrontMatter || (whole.location == 0 && frontMatterEnd(text) != nil) {
+        line.kind = .frontMatter
+        line.contentStart = whole.location
+        if whole.location == 0 {
+          state.inFrontMatter = true
+          line.marks.append(NSRange(location: whole.location, length: end - whole.location))
+        } else if isFrontMatterFence(text, from: whole.location, to: end, closing: true) {
+          state.inFrontMatter = false
+          line.marks.append(NSRange(location: whole.location, length: end - whole.location))
+        }
+        continue
+      }
+
       // what the line is in: quotes and list items, in any nesting
       var indent = 0, firstIndent = -1, sawPrefix = false
       while true {
@@ -232,6 +263,17 @@ nonisolated public enum MarkdownHighlighter {
           p = q + 1
           if char(p) == 0x20 { p += 1 }
           line.quoteDepth += 1
+          sawPrefix = true
+          continue
+        }
+        // a footnote's definition, `[^id]:`: its note is the text after it and the lines indented under it, as a list
+        // item's are
+        if !sawPrefix, indent <= 3, let marker = footnoteDefinition(text, at: q, end: end) {
+          line.marks.append(NSRange(location: q, length: marker))
+          p = q + marker
+          if char(p) == 0x20 || char(p) == 0x09 { p += 1 }
+          line.startsItem = true
+          state.inList = true
           sawPrefix = true
           continue
         }
@@ -346,6 +388,17 @@ nonisolated public enum MarkdownHighlighter {
         state.inHTML = true
         continue
       }
+      // a callout's marker, on its quote's first line
+      if c == 0x5B, line.quoteDepth > 0, previous == nil || previous!.quoteDepth < line.quoteDepth,
+         isCalloutMarker(text, from: p, to: end) {
+        line.kind = .calloutMarker
+        continue
+      }
+      // `[toc]` as a paragraph of its own
+      if c == 0x5B, !sawPrefix, previous?.kind != .paragraph, isTOC(text, from: p, to: end), endsParagraph(text, after: whole) {
+        line.kind = .toc
+        continue
+      }
       if c == 0x5B, previous?.kind != .paragraph, let reference = linkReference(text, at: p, end: end) {
         line.kind = .linkReference
         line.marks.append(contentsOf: reference.marks)
@@ -360,7 +413,7 @@ nonisolated public enum MarkdownHighlighter {
   private static func endsWithLineBreak(_ text: NSString) -> Bool {
     text.length > 0 && isLineBreak(text.character(at: text.length - 1))
   }
-  static func isLineBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029 || c == 0x85 }
+  public static func isLineBreak(_ c: unichar) -> Bool { c == 0x0A || c == 0x0D || c == 0x2028 || c == 0x2029 || c == 0x85 }
 
   private static func contains(_ text: NSString, _ c: unichar, from: Int, to: Int) -> Bool {
     var i = from
@@ -495,6 +548,129 @@ nonisolated public enum MarkdownHighlighter {
             NSRange(location: u, length: e - u))
   }
 
+  /// `[^id]:` at `at`: its length. The label has no space or bracket in it.
+  private static func footnoteDefinition(_ text: NSString, at: Int, end: Int) -> Int? {
+    guard at + 1 < end, text.character(at: at) == 0x5B, text.character(at: at + 1) == 0x5E else { return nil }
+    var i = at + 2
+    while i < end {
+      let c = text.character(at: i)
+      if c == 0x5D || c == 0x20 || c == 0x09 || c == 0x5B { break }
+      i += 1
+    }
+    guard i > at + 2, i + 1 < end, text.character(at: i) == 0x5D, text.character(at: i + 1) == 0x3A else { return nil }
+    return i + 2 - at
+  }
+
+  /// The kinds of GitHub's callouts, as their markers name them.
+  public static let calloutKinds = ["note", "tip", "important", "warning", "caution"]
+
+  /// `[!NOTE]` and the others, in any case, with nothing after it but spaces.
+  private static func isCalloutMarker(_ text: NSString, from: Int, to: Int) -> Bool {
+    var e = to
+    while e > from, text.character(at: e - 1) == 0x20 || text.character(at: e - 1) == 0x09 { e -= 1 }
+    guard e - from >= 6, e - from <= 13, text.character(at: from + 1) == 0x21, text.character(at: e - 1) == 0x5D else { return false }
+    return calloutKinds.contains(text.substring(with: NSRange(location: from + 2, length: e - from - 3)).lowercased())
+  }
+
+  /// `[toc]`, in any case, with nothing after it but spaces.
+  private static func isTOC(_ text: NSString, from: Int, to: Int) -> Bool {
+    var e = to
+    while e > from, text.character(at: e - 1) == 0x20 || text.character(at: e - 1) == 0x09 { e -= 1 }
+    return e - from == 5 && text.substring(with: NSRange(location: from, length: 5)).lowercased() == "[toc]"
+  }
+
+  /// Whether the paragraph that `line` would start ends with it: the line after it is blank, or a heading, a fence or a
+  /// quote, which a paragraph's line does not go on into, or there is none.
+  private static func endsParagraph(_ text: NSString, after line: NSRange) -> Bool {
+    let start = NSMaxRange(line)
+    guard start < text.length else { return true }
+    let next = text.lineRange(for: NSRange(location: start, length: 0))
+    var i = next.location
+    let end = NSMaxRange(next)
+    while i < end, text.character(at: i) == 0x20 || text.character(at: i) == 0x09 { i += 1 }
+    guard i < end, !isLineBreak(text.character(at: i)) else { return true }
+    let c = text.character(at: i)
+    if c == 0x23 || c == 0x3E { return true }
+    if c == 0x60 || c == 0x7E { return i + 2 < end && text.character(at: i + 1) == c && text.character(at: i + 2) == c }
+    return false
+  }
+
+  // MARK: front matter
+
+  /// Whether the line from `from` to `to` is a front matter's `---`, or with `closing`, its `---` or `...`, spaces
+  /// after it let be.
+  private static func isFrontMatterFence(_ text: NSString, from: Int, to: Int, closing: Bool) -> Bool {
+    var e = to
+    while e > from, text.character(at: e - 1) == 0x20 || text.character(at: e - 1) == 0x09 { e -= 1 }
+    guard e - from == 3 else { return false }
+    let c = text.character(at: from)
+    guard c == 0x2D || (closing && c == 0x2E) else { return false }
+    return text.character(at: from + 1) == c && text.character(at: from + 2) == c
+  }
+
+  /// The end of a line's own text, its line break left out.
+  private static func lineEnd(_ text: NSString, _ line: NSRange) -> Int {
+    var end = NSMaxRange(line)
+    while end > line.location, isLineBreak(text.character(at: end - 1)) { end -= 1 }
+    return end
+  }
+
+  /// Whether the text's first line is a `---`, which front matter starts with.
+  static func opensFrontMatter(_ text: NSString) -> Bool {
+    guard text.length >= 3, text.character(at: 0) == 0x2D else { return false }
+    let first = text.lineRange(for: NSRange(location: 0, length: 0))
+    return isFrontMatterFence(text, from: 0, to: lineEnd(text, first), closing: false)
+  }
+
+  /// Where the line that closes the front matter at the text's top starts: the first `---` or `...` line after its
+  /// first line. Nil when the text has no front matter: its first line is not a `---`, or nothing closes it.
+  static func frontMatterEnd(_ text: NSString) -> Int? {
+    guard opensFrontMatter(text) else { return nil }
+    // the text is gone over once, a piece at a time, and only a line's start is looked at closely: the first line that
+    // is a `---` or `...` closes it. Not by searching for those characters, which can be in most lines (`on... and`).
+    let length = text.length
+    var buffer = [unichar](repeating: 0, count: 65536)
+    var at = NSMaxRange(text.lineRange(for: NSRange(location: 0, length: 0)))
+    var lineStart = true
+    while at < length {
+      let piece = min(buffer.count, length - at)
+      var found: Int?
+      buffer.withUnsafeMutableBufferPointer { units in
+        text.getCharacters(units.baseAddress!, range: NSRange(location: at, length: piece))
+        for index in 0..<piece {
+          let unit = units[index]
+          if isLineBreak(unit) { lineStart = true; continue }
+          if lineStart, unit == 0x2D || unit == 0x2E {
+            let line = text.lineRange(for: NSRange(location: at + index, length: 0))
+            if isFrontMatterFence(text, from: at + index, to: lineEnd(text, line), closing: true) { found = at + index; return }
+          }
+          lineStart = false
+        }
+      }
+      if let found { return found }
+      at += piece
+    }
+    return nil
+  }
+
+  /// The front matter at the text's top, its closing line and that line's break included; nil when it has none.
+  public static func frontMatterRange(_ text: NSString) -> NSRange? {
+    guard let close = frontMatterEnd(text) else { return nil }
+    return NSRange(location: 0, length: NSMaxRange(text.lineRange(for: NSRange(location: close, length: 0))))
+  }
+
+  /// Whether one of the lines a change touched is now a line that can close front matter.
+  private static func changeMakesFrontMatterClose(_ text: NSString, _ edited: NSRange) -> Bool {
+    let from = min(edited.location, text.length), to = min(NSMaxRange(edited), text.length)
+    var at = text.lineRange(for: NSRange(location: from, length: 0)).location
+    repeat {
+      let line = text.lineRange(for: NSRange(location: at, length: 0))
+      if line.location > 0, isFrontMatterFence(text, from: line.location, to: lineEnd(text, line), closing: true) { return true }
+      at = NSMaxRange(line)
+    } while at <= to && at < text.length
+    return false
+  }
+
   static func isASCIILetterOrDigit(_ c: unichar) -> Bool {
     (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x5A) || (c >= 0x61 && c <= 0x7A)
   }
@@ -573,6 +749,12 @@ nonisolated public enum MarkdownHighlighter {
         if line.contentEnd > from { inline(text, segments: [NSRange(location: from, length: line.contentEnd - from)], add: add, span: span) }
       case .linkReference:
         if let url = line.marks.last { add(.url, url) }
+      case .frontMatter:
+        add(.frontMatter, NSRange(location: line.contentStart, length: line.contentEnd - line.contentStart))
+      case .calloutMarker:
+        add([.mark, .strong], NSRange(location: line.contentStart, length: line.contentEnd - line.contentStart))
+      case .toc:
+        add(.mark, NSRange(location: line.contentStart, length: line.contentEnd - line.contentStart))
       case .paragraph:
         // the lines of one paragraph are read together: emphasis and links run over its line breaks
         var segments: [NSRange] = []
@@ -669,15 +851,15 @@ nonisolated public enum MarkdownHighlighter {
           if opener.length > 0, opener.canOpen, opener.char == closer.char {
             let odd = (opener.canClose || closer.canOpen) && (opener.original + closer.original) % 3 == 0
               && !(opener.original % 3 == 0 && closer.original % 3 == 0)
-            if closer.char == 0x7E || !odd { found = oi; break }
+            if closer.char == 0x7E || closer.char == 0x3D || !odd { found = oi; break }
           }
           oi -= 1
         }
         guard found >= 0 else { ci += 1; continue }
         let opener = delimiters[found]
-        let use = closer.char == 0x7E ? 2 : (opener.length >= 2 && closer.length >= 2 ? 2 : 1)
+        let use = closer.char == 0x7E || closer.char == 0x3D ? 2 : (opener.length >= 2 && closer.length >= 2 ? 2 : 1)
         let openStart = opener.start + opener.length - use
-        let style: MarkdownStyle = closer.char == 0x7E ? .strikethrough : (use == 2 ? .strong : .emphasis)
+        let style: MarkdownStyle = closer.char == 0x7E ? .strikethrough : closer.char == 0x3D ? .highlight : (use == 2 ? .strong : .emphasis)
         emit(style, openStart, closer.start + use)
         emit(.mark, openStart, openStart + use)
         emit(.mark, closer.start, closer.start + use)
@@ -764,7 +946,9 @@ nonisolated public enum MarkdownHighlighter {
         resolve(above: open.delimiters)
         delimiters.removeSubrange(open.delimiters...)
         emit(.link, open.position, end)
-        emit(.mark, open.position, textStart)
+        // a footnote's reference, `[^id]`: its caret is a mark too
+        let caret = !open.image && at(textStart) == 0x5E ? 1 : 0
+        emit(.mark, open.position, textStart + caret)
         emit(.mark, i, i + 1)
         for mark in extra { emit(.mark, mark.0, mark.1) }
         if let url, url.1 > url.0 { emit(.url, url.0, url.1) }
@@ -783,7 +967,8 @@ nonisolated public enum MarkdownHighlighter {
         delimiters.append(Delimiter(char: c, start: i, length: run, original: run, canOpen: canOpen, canClose: canClose))
         i += run
 
-      case 0x7E where at(i + 1) == 0x7E && at(i + 2) != 0x7E && at(i - 1) != 0x7E:
+      case 0x3D where at(i + 1) == 0x3D && at(i + 2) != 0x3D && at(i - 1) != 0x3D,
+           0x7E where at(i + 1) == 0x7E && at(i + 2) != 0x7E && at(i - 1) != 0x7E:
         let before = at(i - 1), after = at(i + 2)
         let sBefore = isSpace(before), sAfter = isSpace(after)
         let pBefore = isPunctuation(before), pAfter = isPunctuation(after)

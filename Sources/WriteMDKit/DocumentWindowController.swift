@@ -1056,7 +1056,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   private func updateCounts() {
-    statusBar.wordCount = StatusBarView.wordCount(of: textView.textStorage?.string ?? textView.string)
+    statusBar.wordCount = StatusBarView.wordCount(of: textView.textStorage?.string ?? textView.string, from: textView.frontMatterEnd)
   }
 
   private func updateTitle() {

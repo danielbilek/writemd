@@ -1,6 +1,7 @@
 /* The line at the window's foot: whether the text is saved, its name, its length, and on the right the spelling
    language, what the corrections found and vim's mode. The language is the one thing in it that takes a click. */
 import AppKit
+import WriteMDEditor
 
 public enum VimBadge: String { case normal = "NORMAL", insert = "INSERT", visual = "VISUAL" }
 
@@ -81,13 +82,14 @@ public final class StatusBarView: NSView {
 
   /// As the Electron app counted: pieces between white space, and none in a text that is only white space.
   /// Read in pieces of 64K characters at a time, not one by one: a 5 MB text is counted in a few milliseconds, not 30,
-  /// after each key.
-  public static func wordCount(of text: String) -> Int {
+  /// after each key. The front matter at the top is not the document's words, and is not counted: it ends at `from`
+  /// when that is given, as the editor's lines found it, and is looked for in the text when it is not.
+  public static func wordCount(of text: String, from: Int? = nil) -> Int {
     let string = text as NSString
     let length = string.length
     var count = 0, inWord = false
     var buffer = [unichar](repeating: 0, count: 65536)
-    var at = 0
+    var at = from ?? MarkdownHighlighter.frontMatterRange(string).map(NSMaxRange) ?? 0
     while at < length {
       let piece = min(buffer.count, length - at)
       buffer.withUnsafeMutableBufferPointer { units in
