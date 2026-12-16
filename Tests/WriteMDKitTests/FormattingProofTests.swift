@@ -92,6 +92,14 @@ import Testing
     #expect(controller.textView.string.contains("plan (today) and"))
     try await shot("15-paren-wrap-after.png")
 
+    // two list items selected, ⌘B: each item bold, its bullet outside the marks
+    await format.start("# Notes\n\n- milk\n- bread\n")
+    controller.textView.setSelectedRange(format.range(of: "- milk\n- bread\n"))
+    try await shot("16-list-before.png")
+    await format.bold()
+    #expect(controller.textView.string == "# Notes\n\n- **milk**\n- **bread**\n")
+    try await shot("17-list-after.png")
+
     try FindProofTests.writePNG(Self.menuPicture(format.app.makeMenu()), scale: 2, to: out.appendingPathComponent("13-format-menu.png"))
     // a word selected, ⌘B, ⌘B again, ⌘I: a loop of a second and a half a picture
     try FindProofTests.writeGIF(frames, scale: 1, delay: 1.5, to: out.appendingPathComponent("bold-toggle-italic.gif"))
