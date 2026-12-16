@@ -51,16 +51,29 @@ extension Vim {
     }
   }
 
-  /* as Vim's ". register: a Backspace takes back the letter typed before it, where vim.js writes "[object Object]" */
+  /* as Vim's ". register: the text the insert left, its changes played over an empty line, where vim.js writes
+     "[object Object]" for a key. Write.md: a text put in with the cursor before its end (a typed pair) leaves the
+     cursor there, a step over moves it on, Backspace and Delete take the letter before and after it. */
   private func insertedText(_ changes: InsertChanges) -> String {
-    var text = ""
+    var text: [Character] = [], cursor = 0
     for change in changes.items {
       switch change {
-      case .text(let s), .textAt(let s, _): text += s
-      case .key(let key): if key.keyName.contains("Backspace"), !text.isEmpty { text.removeLast() }
+      case .text(let s):
+        text.insert(contentsOf: s, at: cursor)
+        cursor += s.count
+      case .textAt(let s, let offset):
+        text.insert(contentsOf: s, at: cursor)
+        cursor = min(text.count, max(0, cursor + s.count - (offset ?? 0)))
+      case .key(let key):
+        if key.keyName.contains("Backspace"), cursor > 0 {
+          text.remove(at: cursor - 1)
+          cursor -= 1
+        } else if key.keyName.contains("Delete"), cursor < text.count {
+          text.remove(at: cursor)
+        }
       }
     }
-    return text
+    return String(text)
   }
 
   func _mapCommand(_ command: KeyCommand) {

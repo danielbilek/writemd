@@ -236,15 +236,22 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
 
   /// Write.md: the caret was moved on to `location` as part of typing, over a closing bracket the editor put in. The next
   /// key typed there is in the same step of undo as the typing before it, and vim's `.` repeats it as a step over.
+  /// Called before the caret is moved: what was typed before it (an input method's commit) is recorded first.
   public func caretSteppedOver(to location: Int) {
     if let last = lastTyped { lastTyped = (last.from, max(last.to, location), last.at) }
-    if isInserting { (driver as? SwiftVimDriver)?.recordTyped(.stepOver) }
+    if isInserting, let swift = driver as? SwiftVimDriver {
+      flush()
+      swift.recordTyped(.stepOver)
+    }
   }
 
   /// Write.md: the change about to be made for the key typed is `pair`, an opening character and its partner, with the
   /// caret to go between them: vim's `.` repeats it so.
   public func typingPutsInPair(_ pair: String) {
-    if isInserting { (driver as? SwiftVimDriver)?.recordTyped(.pair(pair)) }
+    if isInserting, let swift = driver as? SwiftVimDriver {
+      flush()
+      swift.recordTyped(.pair(pair))
+    }
   }
 
   /// Write.md: backspace took the partner after the caret with the opening character before it: vim's `.` repeats it.
@@ -344,6 +351,12 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
     if isTyping, !hasMarkedText(), VimTextView.movesCaret(event) { vimUndo.cut() }
     guard let driver, !event.modifierFlags.contains(.command), !hasMarkedText() else {
       super.keyDown(with: event)
+      // Write.md: an input method's commit and what the key did after it reach vim now, in order, and the key ends
+      // here as every other does
+      if let swift = self.driver as? SwiftVimDriver {
+        flush()
+        swift.endTypedKey()
+      }
       return
     }
     inEvent += 1
