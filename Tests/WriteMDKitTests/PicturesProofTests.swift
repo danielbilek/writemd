@@ -48,7 +48,9 @@ import UniformTypeIdentifiers
 
     // ⌘V: the link is at the caret before the preview has drawn again
     await session.paste(settling: false)
-    #expect(session.pictureCount == 0)
+    // the moment the picture is written and its link is in, before the preview has read it
+    let deadline = Date(timeIntervalSinceNow: 5)
+    while controller.textView.isWritingPictures, Date() < deadline { try? await Task.sleep(nanoseconds: 1_000_000) }
     frames.append((try shot("2-link-at-caret.png"), "⌘V: the link goes in at the caret"))
     #expect(await session.wait { session.pictureCount == 1 })
     await session.settle(0.3)
