@@ -3,11 +3,11 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
-@testable import VimMode
 @testable import WriteMDKit
 
 /// Pictures that show Find and Replace working, for the pull request: real windows that are never put on screen, drawn
-/// as MarketingShotsTests draws them, two pixels to a point. Written only when WRITEMD_PROOF_DIR is set.
+/// as MarketingShotsTests draws them, two pixels to a point. The marks on the matches are the panel's own, in the text.
+/// Written only when WRITEMD_PROOF_DIR is set.
 @MainActor struct FindProofTests {
   static let text = """
     # Pets
@@ -28,6 +28,7 @@ import UniformTypeIdentifiers
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
     let find = FindReplaceTests()
     let controller = find.controller
+    let panel = find.panel
     controller.window.setContentSize(NSSize(width: 820, height: 520))
     controller.open(path: find.file("Pets.md", Self.text))
     controller.window.makeFirstResponder(controller.textView)
@@ -35,92 +36,76 @@ import UniformTypeIdentifiers
 
     var frames: [NSImage] = []
     func shot(_ name: String, frame: Bool = false) throws {
+      controller.window.contentView?.layoutSubtreeIfNeeded()
       let picture = MarketingShotsTests.picture(of: controller.window, scale: 2)
       try Self.writePNG(picture, scale: 2, to: out.appendingPathComponent(name))
       if frame { frames.append(picture) }
     }
 
-    // Find: the word typed, every match marked, the count in the field
-    await find.choose("Find and Replace...")
+    // Find: the word typed, every match marked, the first one solid, the count in the field
+    await find.choose("Find...")
     await find.type("cat", into: "Find")
-    searchAsTyped("cat", in: find)
-    await find.settle(0.6)
-    #expect(markMatches(in: find) == 5)
+    #expect(find.count == "1 of 5")
     try shot("1-find.png", frame: true)
 
-    // Replace: the selected match, and on to the next
+    // Replace: the current match, and on to the next
+    await find.choose("Find and Replace...")
     await find.type("dog", into: "Replace")
-    controller.window.makeFirstResponder(find.field("Find"))
-    await find.click("Replace")
-    searchAsTyped("cat", in: find)
-    await find.settle(0.6)
-    #expect(controller.textView.string.components(separatedBy: "dog").count == 2)
-    #expect(markMatches(in: find) == 4)
-    try shot("2-replace.png")
+    await find.click(panel.replaceButton)
+    #expect(find.count == "1 of 4")
+    try shot("2-replace.png", frame: true)
 
     // Replace All: every match left
-    await find.click("All")
-    controller.textView.mark([])
-    await find.settle(0.4)
+    await find.click(panel.replaceAllButton)
     #expect(!controller.textView.string.contains("cat"))
     try shot("3-replace-all.png", frame: true)
 
     // one ⌘Z, in the text: all of Replace All taken back, the one Replace before it kept
     controller.window.makeFirstResponder(controller.textView)
     await find.undo()
+    await find.settle(0.5)
     #expect(controller.textView.string.components(separatedBy: "dog").count == 2)
     try shot("4-undo-replace-all.png", frame: true)
     await find.undo()
+    await find.settle(0.5)
     #expect(controller.textView.string == Self.text)
     try shot("5-undo-replace.png")
 
-    // the bar in other looks: light, and a picture behind a see-through background
-    controller.window.makeFirstResponder(find.field("Find"))
-    searchAsTyped("cat", in: find)
+    // a regular expression, its group used in the replacement
+    await find.click(panel.regexButton)
+    await find.type("a (\\w+) (\\w+)", into: "Find")
+    await find.type("the $2 $1", into: "Replace")
+    try shot("6-regex.png")
+    await find.click(panel.replaceAllButton)
+    try shot("7-regex-replaced.png")
+    await find.click(panel.regexButton)
+    await find.escape()
+    await find.undo()
+
+    // the panel in other looks: light, and a picture behind a see-through background
+    await find.choose("Find and Replace...")
+    await find.type("cat", into: "Find")
+    await find.type("dog", into: "Replace")
     try find.store.mutate(.activeProfileCustomTheme(.light))
     try find.store.mutate(.activeProfileTheme(.light))
-    await find.settle(0.6)
-    markMatches(in: find)
-    try shot("6-light.png")
+    await find.settle(0.5)
+    try shot("8-light.png")
     var pictured = CustomTheme.dark
     pictured.backdropMode = .clear
     pictured.backgroundOpacity = 0.45
+    pictured.accentColor = "#ffb26b"
     pictured.backgroundMedia = BackgroundMedia(id: "dusk", name: "dusk.png", path: try Self.dusk(in: find.folder).path, kind: .image)
     try find.store.mutate(.activeProfileTheme(.dark))
     try find.store.mutate(.activeProfileCustomTheme(pictured))
     await find.settle(0.8)
-    markMatches(in: find)
-    try shot("7-picture.png")
+    try shot("9-picture.png")
 
     // the menu
-    try Self.writePNG(Self.menuPicture(find.app.makeMenu()), scale: 2, to: out.appendingPathComponent("8-menu.png"))
+    try Self.writePNG(Self.menuPicture(find.app.makeMenu()), scale: 2, to: out.appendingPathComponent("10-menu.png"))
 
-    // find, Replace All, undo: a loop of a second and a half a picture
+    // find, Replace, Replace All, undo: a loop of a second and a half a picture
     try Self.writeGIF(frames, scale: 1, delay: 1.5, to: out.appendingPathComponent("find-replace-undo.gif"))
     NSApp.appearance = nil
-  }
-
-  /// The search as it is typed: in a window that is not on screen AppKit does not start it after the typing, so it is
-  /// started here as the bar starts it, which counts the matches in the field. AppKit's own call, not a public one.
-  func searchAsTyped(_ string: String, in find: FindReplaceTests) {
-    let selector = Selector(("_newSearchForString:showFirstMatch:"))
-    guard let control = find.views(in: find.editorBar).compactMap({ $0 as? NSSegmentedControl }).first,
-          let bar = control.target as? NSObject, bar.responds(to: selector),
-          let method = class_getInstanceMethod(type(of: bar), selector) else { return }
-    typealias NewSearch = @convention(c) (AnyObject, Selector, NSString, Bool) -> Void
-    unsafeBitCast(method_getImplementation(method), to: NewSearch.self)(bar, selector, string as NSString, true)
-  }
-
-  /// The matches the bar found, marked in the editor's own colour for them (vim's search marks). The system draws its
-  /// marks in a window of its own laid over the text, which is not drawn when the window under it is not on screen.
-  /// Returns how many there are.
-  @discardableResult
-  func markMatches(in find: FindReplaceTests) -> Int {
-    let textView = find.controller.textView
-    let finder = textView.perform(Selector(("_textViewFinder")))?.takeUnretainedValue() as? NSTextFinder
-    let ranges = finder?.incrementalMatchRanges.map(\.rangeValue) ?? []
-    textView.mark(ranges)
-    return ranges.count
   }
 
   // MARK: pictures
