@@ -683,9 +683,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   /// The outline's edge dragged: this window follows the pointer, between the narrowest and widest the outline is.
+  /// In a narrow window it goes no further than leaves the text its room, so that it does not step aside under the
+  /// pointer.
   private func dragOutlineEdge(to width: CGFloat) {
     let range = SettingsStore.outlineWidthRange
-    draggedOutlineWidth = min(range.upperBound, max(range.lowerBound, width.rounded()))
+    let room = (window.contentView?.bounds.width ?? window.frame.width) - Self.minimumTextWidth
+    draggedOutlineWidth = min(range.upperBound, max(range.lowerBound, room), max(range.lowerBound, width.rounded()))
     applyOutline()
   }
 

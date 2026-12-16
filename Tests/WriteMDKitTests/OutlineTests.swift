@@ -414,6 +414,17 @@ import Testing
     #expect(Self.column(in: next)?.frame.width == 220)
   }
 
+  @Test func inANarrowWindowTheEdgeStopsWhereTheTextKeepsItsRoom() async throws {
+    controller.window.setContentSize(NSSize(width: 600, height: 600))
+    await showOutline()
+    let column = try #require(Self.column(in: controller))
+    await drag(edgeBy: 200)
+    #expect(table != nil)
+    #expect(column.frame.width == 240)
+    let pane = controller.textView.enclosingScrollView!
+    #expect(pane.frame.width >= 360)
+  }
+
   @Test func zoomingTheTextDoesNotScaleTheOutline() async throws {
     controller.open(path: file("trip.md", Self.headings))
     await showOutline()
