@@ -17,6 +17,16 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private lazy var agentTools = AgentTools(app: self)
   /// Tells AppKit whether to quit, after the questions a quit asked were answered. The tests hear it themselves.
   var replyToQuit: @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
+  /// The Mac's own setting, in Desktop & Dock: the windows come back at launch only while "Close windows when quitting
+  /// an application" is off. The tests give their own answer.
+  var keepsWindowsOnQuit: @MainActor () -> Bool = { UserDefaults.standard.bool(forKey: "NSQuitAlwaysKeepsWindows") }
+  /// The file windows closed since the app started, the last closed last, for File > Reopen Closed File.
+  private(set) var closedFiles: [WindowPlace] = []
+  static let keptClosedFiles = 20
+  /// Set once the quit is sure: the windows are kept as they were then, not as the app closes them after.
+  private var quitting = false
+  /// Set while windows are being reopened: the list is kept once they all are, not after each.
+  private var reopening = false
   /// How many agents are connected now.
   public private(set) var agentClients = 0 { didSet { controllers.forEach { $0.statusBar.agentConnected = agentClients > 0 } } }
 
@@ -107,11 +117,21 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       MainActor.assumeIsolated { self?.rebuildMenu(); self?.applyAgentAccess() }
     }
     applyAgentAccess()
-    // the untitled texts the app had when it last ran, kept as drafts because it crashed or was forced to quit
-    let drafts = reopenDrafts()
+    openWindowsAtLaunch(arguments: CommandLine.arguments)
+    NSApp.activate()
+    updater.start()
+  }
+
+  /// The windows the app starts with: those it had when it last quit, as the Mac's setting allows, with the untitled
+  /// texts kept as drafts; then a file opened from Finder or named on the command line, in front of them. A new empty
+  /// window when there is nothing else. `visibly` false is for the tests.
+  @discardableResult
+  func openWindowsAtLaunch(arguments: [String], visibly: Bool = true) -> [DocumentWindowController] {
+    launched = true
+    let restored = reopenWindows(places: keepsWindowsOnQuit() ? store.openWindows : [], visibly: visibly)
     // a file named on the command line: the first argument that is one, if Finder has not handed one over already
     if pendingPaths.isEmpty {
-      for argument in CommandLine.arguments.dropFirst() where !argument.hasPrefix("-") {
+      for argument in arguments.dropFirst() where !argument.hasPrefix("-") {
         let path = URL(fileURLWithPath: argument).standardizedFileURL.path
         var isDirectory: ObjCBool = false
         if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), !isDirectory.boolValue,
@@ -121,10 +141,17 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         }
       }
     }
-    // a new window, for a file opened at launch or for none, unless the drafts have windows and no file is opened
-    if drafts.isEmpty || !pendingPaths.isEmpty { flushPending(into: newWindow()) }
-    NSApp.activate()
-    updater.start()
+    // a file a restored window shows already is brought to the front, not opened a second time
+    let shown = pendingPaths.compactMap { path in restored.first { $0.path == path } }
+    pendingPaths.removeAll { path in restored.contains { $0.path == path } }
+    // a new window, for a file opened at launch or for none, unless windows came back and no file is opened
+    if restored.isEmpty || !pendingPaths.isEmpty {
+      flushPending(into: newWindow(visibly: false), visibly: visibly)
+    } else if visibly, let front = shown.last {
+      front.showWindow()
+    }
+    recordWindows()
+    return controllers
   }
 
   // MARK: windows
@@ -135,7 +162,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// `visibly` false is for the tests, whose windows are never put on screen.
   func newWindow(visibly: Bool) -> DocumentWindowController {
     let controller = DocumentWindowController(store: store)
-    controller.onClose = { [weak self] closed in self?.controllers.removeAll { $0 === closed } }
+    controller.onClose = { [weak self] closed in self?.closed(closed) }
+    controller.onPlaceChange = { [weak self] _ in self?.recordWindows() }
     controllers.append(controller)
     controller.statusBar.agentConnected = agentClients > 0
     if visibly { controller.showWindow() }
@@ -145,12 +173,80 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// Each draft in an untitled window of its own, the one last written in front.
   @discardableResult
   func reopenDrafts(visibly: Bool = true) -> [DocumentWindowController] {
-    Drafts(store: store).all().map { draft in
+    reopenWindows(places: [], visibly: visibly)
+  }
+
+  /// The windows `places` names, in their order, each where it was, the last in front; a file that is gone, and a
+  /// draft that is, are left out. The drafts no place names come first, behind them, the one last written last.
+  @discardableResult
+  func reopenWindows(places: [WindowPlace], visibly: Bool = true) -> [DocumentWindowController] {
+    reopening = true
+    defer {
+      reopening = false
+      recordWindows()
+    }
+    let drafts = Drafts(store: store).all()
+    let named = Set(places.compactMap(\.draft))
+    var made: [DocumentWindowController] = []
+    for draft in drafts where !named.contains(draft.id) {
       let controller = newWindow(visibly: false)
       controller.showDraft(id: draft.id, text: draft.text)
+      made.append(controller)
+    }
+    for place in places {
+      if let path = place.path {
+        guard FileManager.default.isReadableFile(atPath: path) else { continue }
+        let controller = newWindow(visibly: false)
+        guard controller.open(path: path) else { controller.window.close(); continue }
+        controller.restore(place)
+        made.append(controller)
+      } else if let draft = drafts.first(where: { $0.id == place.draft }) {
+        let controller = newWindow(visibly: false)
+        controller.showDraft(id: draft.id, text: draft.text)
+        controller.restore(place)
+        made.append(controller)
+      }
+    }
+    if visibly { made.forEach { $0.showWindow() } }
+    return made
+  }
+
+  /// The windows from the back to the front.
+  var windowsBackToFront: [DocumentWindowController] { controllers.sorted { $0.frontedAt < $1.frontedAt } }
+
+  /// What the next launch reopens: the windows as they are now.
+  func recordWindows() {
+    guard !quitting, !reopening else { return }
+    store.setOpenWindows(windowsBackToFront.compactMap(\.place))
+  }
+
+  private func closed(_ controller: DocumentWindowController) {
+    controllers.removeAll { $0 === controller }
+    guard !quitting else { return }
+    if let place = controller.place, place.path != nil {
+      closedFiles.append(place)
+      if closedFiles.count > Self.keptClosedFiles { closedFiles.removeFirst(closedFiles.count - Self.keptClosedFiles) }
+    }
+    recordWindows()
+  }
+
+  /// ⇧⌘T: the file window closed last, opened again where it was; pressed again, the one closed before it. A file that
+  /// is gone is passed over. Nil when there is none left.
+  @discardableResult
+  func reopenClosedFile(visibly: Bool = true) -> DocumentWindowController? {
+    while let place = closedFiles.popLast() {
+      guard let path = place.path, FileManager.default.isReadableFile(atPath: path) else { continue }
+      let controller = newWindow(visibly: false)
+      guard controller.open(path: path) else { controller.window.close(); continue }
+      controller.restore(place)
       if visibly { controller.showWindow() }
       return controller
     }
+    return nil
+  }
+
+  var canReopenClosedFile: Bool {
+    closedFiles.contains { $0.path.map(FileManager.default.isReadableFile(atPath:)) ?? false }
   }
 
   /// Opens a file in the window given, its own file's changes written first. When that would lose its text (an untitled
@@ -174,12 +270,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     keyController ?? controllers.first ?? newWindow()
   }
 
-  private func flushPending(into controller: DocumentWindowController? = nil) {
-    guard launched, !pendingPaths.isEmpty else { return }
+  private func flushPending(into controller: DocumentWindowController? = nil, visibly: Bool = true) {
+    guard launched, !pendingPaths.isEmpty || controller != nil else { return }
     var target = controller ?? targetForFiles()
     for path in pendingPaths { target = open(path: path, over: target, visibly: false) ?? target }
     pendingPaths = []
-    target.showWindow()
+    if visibly { target.showWindow() }
   }
 
   /// From Finder, the Dock or "Open With".
@@ -203,6 +299,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     guard let controller = keyController, let path = DocumentWindowController.chooseFileToOpen() else { return }
     open(path: path, over: controller)
   }
+  @objc func reopenClosedFileAction(_ sender: Any?) { reopenClosedFile() }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
   @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
@@ -253,10 +350,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     // a window asking already: that question is answered first
     guard !controllers.contains(where: \.isAsking) else { return .terminateCancel }
+    // the windows as they are before the questions close any: those saved to a file in answer come back too
+    let atQuit = windowsBackToFront
     var waiting = controllers.filter { !$0.saveWithoutAsking() }
-    guard !waiting.isEmpty else { return .terminateNow }
+    guard !waiting.isEmpty else { keepWindows(atQuit); return .terminateNow }
     func askNext() {
-      guard !waiting.isEmpty else { replyToQuit(true); return }
+      guard !waiting.isEmpty else { keepWindows(atQuit); replyToQuit(true); return }
       let controller = waiting.removeFirst()
       controller.askBeforeLosingText { [weak self] canClose in
         guard canClose else { self?.replyToQuit(false); return }
@@ -266,6 +365,13 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
     askNext()
     return .terminateLater
+  }
+
+  /// The quit is sure: the windows it began with are kept for the next launch, but for those the person let go.
+  private func keepWindows(_ atQuit: [DocumentWindowController]) {
+    let kept = atQuit.filter { controller in controller.path != nil || controllers.contains { $0 === controller } }
+    store.setOpenWindows(kept.compactMap(\.place))
+    quitting = true
   }
 
   public func applicationWillTerminate(_ notification: Notification) {
@@ -354,6 +460,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       .separator(),
       item("Open...", #selector(openAction(_:)), "o", target: self),
       submenu("Open Recent", recent),
+      item("Reopen Closed File", #selector(reopenClosedFileAction(_:)), "t", [.command, .shift], target: self),
       .separator(),
       item("Close", #selector(NSWindow.performClose(_:)), "w"),   // the window in front, whichever it is
       item("Save", #selector(saveAction(_:)), "s", target: self),
@@ -413,5 +520,13 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     ])
     NSApp.windowsMenu = window
     return main
+  }
+}
+
+extension WriteMDApp: NSMenuItemValidation {
+  /// Reopen Closed File only while there is a file to reopen; the rest of the app's own items always.
+  public func validateMenuItem(_ item: NSMenuItem) -> Bool {
+    if item.action == #selector(reopenClosedFileAction(_:)) { return canReopenClosedFile }
+    return true
   }
 }

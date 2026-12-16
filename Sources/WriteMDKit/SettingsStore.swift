@@ -20,6 +20,8 @@ public final class SettingsStore {
   /// language each paragraph is in.
   private var spellingLanguages: [(path: String, language: String)]
   static let keptSpellingLanguages = 200
+  /// The windows open when the app last quit, or when they last changed, the one in front last (WindowPlaces.swift).
+  private(set) var openWindows: [WindowPlace]
 
   /// The Electron app's file when this is the packaged app that replaces it. Run from a build folder it is a file of
   /// its own, copied from the Electron app's the first time, so that trying a build cannot spoil the real settings.
@@ -59,6 +61,7 @@ public final class SettingsStore {
       guard let item = $0 as? [String: Any], let path = item["path"] as? String, let language = item["language"] as? String else { return nil }
       return (path, language)
     }
+    openWindows = (root["openWindows"] as? [Any] ?? []).compactMap(WindowPlace.init(json:))
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
       if let single = BackgroundMedia(json: stored) {   // the first form: one media, not a table of them
@@ -75,6 +78,7 @@ public final class SettingsStore {
       "recentFiles": recentFiles.map { ["path": $0.path, "name": $0.name] },
       "backgroundMediaAuthorization": mediaAuthorization.mapValues(\.json),
       "spellingLanguages": spellingLanguages.map { ["path": $0.path, "language": $0.language] },
+      "openWindows": openWindows.map(\.json),
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return }
     try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -114,6 +118,13 @@ public final class SettingsStore {
     spellingLanguages.removeAll { $0.path == path }
     if let language { spellingLanguages.insert((path, language), at: 0) }
     if spellingLanguages.count > Self.keptSpellingLanguages { spellingLanguages.removeLast(spellingLanguages.count - Self.keptSpellingLanguages) }
+    save()
+  }
+
+  /// Remembers the windows that are open, for the next launch. Nothing a window shows changes, so none is told.
+  func setOpenWindows(_ places: [WindowPlace]) {
+    guard places != openWindows else { return }
+    openWindows = places
     save()
   }
 

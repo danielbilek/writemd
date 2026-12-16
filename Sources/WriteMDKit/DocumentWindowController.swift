@@ -89,6 +89,18 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var vimMode: Bool
 
   var onClose: ((DocumentWindowController) -> Void)?
+  /// After what the app keeps of this window for its next launch has changed: the file it shows, its draft, or that
+  /// it came to the front.
+  var onPlaceChange: ((DocumentWindowController) -> Void)?
+  /// When the window last came to the front, counted over all the windows: the one with the highest is in front.
+  private(set) var frontedAt = DocumentWindowController.nextFront()
+  private static var frontCount = 0
+  private static func nextFront() -> Int {
+    frontCount += 1
+    return frontCount
+  }
+  /// Whether this window's untitled text has a draft on disk.
+  private var draftKept = false
 
   /// What the person answers when asked whether to keep the changes in a text that would otherwise be lost.
   public enum SaveAnswer { case save, dontSave, cancel }
@@ -656,17 +668,24 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   func keepDraft() {
     autosave?.invalidate()
     guard path == nil else { return }
-    if isDirty { drafts.write(textView.string, id: draftID) } else { forgetDraft() }
+    guard isDirty else { forgetDraft(); return }
+    drafts.write(textView.string, id: draftID)
+    if !draftKept {
+      draftKept = true
+      onPlaceChange?(self)
+    }
   }
 
   private func forgetDraft() {
     if path == nil { autosave?.invalidate() }
     drafts.remove(id: draftID)
+    draftKept = false
   }
 
   /// An untitled text the app had when it last ran, shown again as it was then: untitled, and not saved.
   func showDraft(id: String, text: String) {
     draftID = id
+    draftKept = true
     textView.load(text)
     if vimMode { showVimMode() }
     updateTitle()
@@ -701,6 +720,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateCounts()
     scheduleCorrections()
     updatePreview()
+    onPlaceChange?(self)
   }
 
   /// ⌘O: the file chosen, nil when the panel was cancelled. The app opens it (WriteMDApp.open(path:over:)).
@@ -757,6 +777,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     savedContent = NSString(string: content)
     updateTitle()
     updatePreview()   // its pictures' paths are read from the new folder
+    onPlaceChange?(self)
     return true
   }
 
@@ -835,6 +856,54 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public func showWindow() {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(shownText)
+  }
+
+  public func windowDidBecomeKey(_ notification: Notification) {
+    frontedAt = Self.nextFront()
+    onPlaceChange?(self)
+  }
+
+  // MARK: where the window is
+
+  /// What is kept of this window to put it back: nil for an untitled window with nothing in it, which is not.
+  var place: WindowPlace? {
+    guard path != nil || isDirty else { return nil }
+    return WindowPlace(path: path, draft: path == nil ? draftID : nil, frame: window.frame, selection: textView.selectedRange(), top: topCharacter)
+  }
+
+  /// The first character of the line at the top of what the editor shows.
+  private var topCharacter: Int {
+    guard let layout = textView.layoutManager, let container = textView.textContainer, textView.textStorage?.length ?? 0 > 0 else { return 0 }
+    let y = scrollView.contentView.bounds.minY - textView.textContainerOrigin.y
+    guard y > 0 else { return 0 }
+    let glyph = layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container)
+    var line = NSRange()
+    layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: &line)
+    return layout.characterIndexForGlyph(at: line.location)
+  }
+
+  /// The window where `place` says, unless that is on no screen now; the caret and the scroll where they were, as far
+  /// as the text still reaches.
+  func restore(_ place: WindowPlace) {
+    if NSScreen.screens.contains(where: { $0.visibleFrame.intersects(place.frame) }) {
+      window.setFrame(place.frame, display: false)
+    }
+    let length = (textView.string as NSString).length
+    let start = min(place.selection.location, length)
+    textView.setSelectedRange(NSRange(location: start, length: min(place.selection.length, length - start)))
+    scroll(toCharacter: min(place.top, length))
+  }
+
+  private func scroll(toCharacter character: Int) {
+    guard character > 0, let layout = textView.layoutManager else { return }
+    window.contentView?.layoutSubtreeIfNeeded()
+    let glyph = layout.glyphIndexForCharacter(at: character)
+    layout.ensureLayout(forGlyphRange: NSRange(location: 0, length: glyph + 1))
+    let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+    let clip = scrollView.contentView
+    let room = max(0, textView.frame.height - clip.bounds.height)
+    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: min(room, line.minY + textView.textContainerOrigin.y)))
+    scrollView.reflectScrolledClipView(clip)
   }
 
   public func windowWillClose(_ notification: Notification) {

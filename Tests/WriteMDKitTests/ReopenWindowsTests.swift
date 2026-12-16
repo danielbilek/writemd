@@ -1,0 +1,325 @@
+import AppKit
+import Foundation
+import Testing
+@testable import WriteMDKit
+
+/// Windows come back: a file window closed by mistake with ⇧⌘T, and the windows open at quit at the next launch, as
+/// the Mac's own setting allows. The windows are made as the app makes them and are never put on screen; the app's
+/// settings are in a folder of the test's own, and the Mac's setting is the test's answer, never the real one.
+@MainActor struct ReopenWindowsTests {
+  let folder: URL
+  let store: SettingsStore
+  let app: WriteMDApp
+
+  init() {
+    _ = NSApplication.shared
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    store = SettingsStore(fileURL: folder.appendingPathComponent("settings/config.json"))
+    app = WriteMDApp(store: store)
+  }
+
+  nonisolated func pump() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+  func settle(_ seconds: Double = 0.1) async {
+    let end = Date(timeIntervalSinceNow: seconds)
+    while Date() < end { pump(); try? await Task.sleep(nanoseconds: 5_000_000) }
+  }
+
+  func file(_ name: String, _ content: String) -> String {
+    let url = folder.appendingPathComponent(name)
+    try? content.write(to: url, atomically: true, encoding: .utf8)
+    return url.path
+  }
+
+  /// A window with the file in it, where the person put it.
+  func window(_ path: String, at frame: NSRect? = nil) -> DocumentWindowController {
+    let window = app.newWindow(visibly: false)
+    window.open(path: path)
+    if let frame { window.window.setFrame(frame, display: false) }
+    return window
+  }
+
+  /// A place on the Mac's main screen, `step` windows in from its corner.
+  func frame(_ step: CGFloat, width: CGFloat = 640, height: CGFloat = 480) -> NSRect {
+    let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+    return NSRect(x: screen.minX + 40 + 60 * step, y: screen.minY + 40 + 30 * step, width: width, height: height)
+  }
+
+  /// ⌘W, from the File menu, to the window.
+  func close(_ window: DocumentWindowController) async {
+    _ = NSApp.sendAction(#selector(NSWindow.performClose(_:)), to: window.window, from: nil)
+    await settle()
+  }
+
+  /// The person clicks the window, which comes to the front.
+  func bringToFront(_ window: DocumentWindowController) {
+    (window as NSWindowDelegate).windowDidBecomeKey?(Notification(name: NSWindow.didBecomeKeyNotification, object: window.window))
+  }
+
+  func type(_ text: String, in window: DocumentWindowController) async {
+    let end = (window.textView.string as NSString).length
+    window.textView.insertText(text, replacementRange: NSRange(location: end, length: 0))
+    await settle()
+  }
+
+  /// File > Reopen Closed File, as the menu has it now.
+  func reopenItem() throws -> NSMenuItem {
+    let menu = try #require(app.makeMenu().items.first { $0.submenu?.title == "File" }?.submenu)
+    let item = try #require(menu.items.first { $0.title == "Reopen Closed File" })
+    menu.update()
+    return item
+  }
+
+  /// The app as it starts again, with the same settings, and the Mac's setting as given.
+  func relaunch(keepingWindows: Bool = true, opening finderFiles: [String] = []) -> WriteMDApp {
+    let again = WriteMDApp(store: SettingsStore(fileURL: store.fileURL))
+    again.keepsWindowsOnQuit = { keepingWindows }
+    if !finderFiles.isEmpty { again.application(NSApp, open: finderFiles.map(URL.init(fileURLWithPath:))) }
+    again.openWindowsAtLaunch(arguments: [], visibly: false)
+    return again
+  }
+
+  /// The first character of the line at the top of the editor.
+  func topCharacter(_ window: DocumentWindowController) -> Int {
+    let text = window.textView
+    let layout = text.layoutManager!, container = text.textContainer!
+    let y = max(0, text.visibleRect.minY - text.textContainerOrigin.y)
+    var line = NSRange()
+    layout.lineFragmentRect(forGlyphAt: layout.glyphIndex(for: NSPoint(x: 0, y: y), in: container), effectiveRange: &line)
+    return layout.characterIndexForGlyph(at: line.location)
+  }
+
+  func scroll(_ window: DocumentWindowController, to y: CGFloat) {
+    window.window.contentView?.layoutSubtreeIfNeeded()
+    window.textView.layoutManager?.ensureLayout(for: window.textView.textContainer!)
+    let clip = window.textView.enclosingScrollView!.contentView
+    clip.scroll(to: NSPoint(x: 0, y: y))
+    window.textView.enclosingScrollView!.reflectScrolledClipView(clip)
+  }
+
+  static let longText = (1...400).map { "Line \($0): a sentence long enough to be a line of its own in the editor." }.joined(separator: "\n\n")
+
+  func closeAll(_ apps: [WriteMDApp]) {
+    for app in apps { for controller in app.controllers { controller.window.close() } }
+  }
+
+  // MARK: File > Reopen Closed File
+
+  @Test func reopenClosedFileIsShiftCommandTAndGoesBackOneFileAtATime() async throws {
+    let item = try reopenItem()
+    #expect(item.keyEquivalent == "t")
+    #expect(item.keyEquivalentModifierMask == [.command, .shift])
+    let a = window(file("a.md", "# A\n")), b = window(file("b.md", "# B\n")), c = window(file("c.md", "# C\n"))
+    await close(a)
+    await close(c)
+    await close(b)
+    #expect(app.controllers.isEmpty)
+
+    // the last closed first, then back one at a time
+    #expect(app.reopenClosedFile(visibly: false)?.name == "b.md")
+    #expect(app.reopenClosedFile(visibly: false)?.name == "c.md")
+    #expect(app.reopenClosedFile(visibly: false)?.name == "a.md")
+    #expect(app.reopenClosedFile(visibly: false) == nil)
+    #expect(app.controllers.map(\.name) == ["b.md", "c.md", "a.md"])
+    #expect(app.controllers.allSatisfy { !$0.isDirty })
+    closeAll([app])
+  }
+
+  @Test func reopenClosedFileIsDisabledWithNothingToReopen() async throws {
+    #expect(try reopenItem().isEnabled == false)
+    // an untitled window, even one let go with Don't Save, is not a file to reopen
+    let untitled = app.newWindow(visibly: false)
+    untitled.askToSave = { _, _, answer in answer(.dontSave) }
+    await type("never saved", in: untitled)
+    await close(untitled)
+    #expect(app.controllers.isEmpty)
+    #expect(try reopenItem().isEnabled == false)
+
+    let file = window(file("notes.md", "notes\n"))
+    await close(file)
+    #expect(try reopenItem().isEnabled == true)
+    #expect(app.reopenClosedFile(visibly: false)?.name == "notes.md")
+    #expect(try reopenItem().isEnabled == false)
+    closeAll([app])
+  }
+
+  @Test func aClosedFileThatIsGoneIsPassedOver() async throws {
+    let kept = window(file("kept.md", "kept\n"))
+    let gone = window(file("gone.md", "gone\n"))
+    await close(kept)
+    await close(gone)
+    try FileManager.default.removeItem(atPath: try #require(gone.path))
+    #expect(try reopenItem().isEnabled == true)
+    #expect(app.reopenClosedFile(visibly: false)?.name == "kept.md")
+    #expect(try reopenItem().isEnabled == false)
+
+    // with only gone files left, there is nothing to reopen
+    let alsoGone = window(file("also-gone.md", "x\n"))
+    await close(alsoGone)
+    try FileManager.default.removeItem(atPath: try #require(alsoGone.path))
+    #expect(try reopenItem().isEnabled == false)
+    closeAll([app])
+  }
+
+  @Test func aReopenedFileIsWhereItWasWithItsCaretAndScroll() async throws {
+    let place = frame(2, width: 700, height: 520)
+    let window = window(file("long.md", Self.longText), at: place)
+    window.textView.setSelectedRange(NSRange(location: 1234, length: 5))
+    scroll(window, to: 2400)
+    let top = topCharacter(window)
+    #expect(top > 0)
+    await close(window)
+
+    let back = try #require(app.reopenClosedFile(visibly: false))
+    #expect(back.window.frame == place)
+    #expect(back.textView.selectedRange() == NSRange(location: 1234, length: 5))
+    #expect(topCharacter(back) == top)
+    closeAll([app])
+  }
+
+  @Test func onlyTheLastTwentyClosedFilesAreKept() async throws {
+    for index in 1...22 { await close(window(file("f\(index).md", "\(index)\n"))) }
+    var reopened: [String] = []
+    while let window = app.reopenClosedFile(visibly: false) { reopened.append(window.name) }
+    #expect(reopened.count == 20)
+    #expect(reopened.first == "f22.md" && reopened.last == "f3.md")
+    closeAll([app])
+  }
+
+  // MARK: the next launch
+
+  @Test func theWindowsOpenAtQuitComeBackWhereTheyWereTheFrontOneInFront() async throws {
+    let a = window(file("a.md", Self.longText), at: frame(0))
+    let b = window(file("b.md", "# B\n\nsecond\n"), at: frame(1, width: 560, height: 420))
+    let c = window(file("c.md", "# C\n"), at: frame(2))
+    a.textView.setSelectedRange(NSRange(location: 500, length: 0))
+    scroll(a, to: 1800)
+    let aTop = topCharacter(a)
+    // clicked in turn: c, then a, then b, which is in front at quit
+    bringToFront(c); bringToFront(a); bringToFront(b)
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+
+    let again = relaunch()
+    #expect(again.controllers.map(\.name) == ["c.md", "a.md", "b.md"])   // the back first, the front last
+    #expect(again.controllers.map(\.window.frame) == [frame(2), frame(0), frame(1, width: 560, height: 420)])
+    let aBack = try #require(again.controllers.first { $0.name == "a.md" })
+    #expect(aBack.textView.selectedRange() == NSRange(location: 500, length: 0))
+    #expect(topCharacter(aBack) == aTop)
+    #expect(again.controllers.allSatisfy { !$0.isDirty })
+    closeAll([app, again])
+  }
+
+  @Test func filesAndUntitledDraftsComeBackTogetherInTheirOrderAfterACrash() async throws {
+    let a = window(file("a.md", "# A\n"), at: frame(0))
+    let untitled = app.newWindow(visibly: false)
+    untitled.window.setFrame(frame(1), display: false)
+    await type("an idea, not saved yet", in: untitled)
+    _ = app.newWindow(visibly: false)   // empty: nothing to come back with
+    let b = window(file("b.md", "# B\n"), at: frame(2))
+    bringToFront(a); bringToFront(untitled); bringToFront(b)
+    await settle(1.3)   // the untitled text is kept as a draft a moment after the typing stops
+    // no quit: the app crashed, or was forced to quit
+
+    let again = relaunch()
+    #expect(again.controllers.map(\.name) == ["a.md", "Untitled.md", "b.md"])
+    #expect(again.controllers.map(\.window.frame) == [frame(0), frame(1), frame(2)])
+    let draft = try #require(again.controllers.first { $0.name == "Untitled.md" })
+    #expect(draft.textView.string == "an idea, not saved yet")
+    #expect(draft.path == nil)
+    closeAll([app, again])
+  }
+
+  @Test func aTextSavedInAnswerToTheQuitQuestionComesBackAsItsFile() async throws {
+    let a = window(file("a.md", "# A\n"), at: frame(0))
+    let untitled = app.newWindow(visibly: false)
+    untitled.window.setFrame(frame(1), display: false)
+    let dropped = app.newWindow(visibly: false)
+    await type("saved at quit", in: untitled)
+    await type("let go at quit", in: dropped)
+    bringToFront(a); bringToFront(dropped); bringToFront(untitled)
+    let saveTo = folder.appendingPathComponent("saved.md")
+    var answers: [DocumentWindowController.SaveAnswer] = [.save, .dontSave]
+    for window in [untitled, dropped] {
+      window.askToSave = { _, _, answer in answer(answers.removeFirst()) }
+      window.chooseSaveLocation = { saveTo }
+    }
+    var replies: [Bool] = []
+    app.replyToQuit = { replies.append($0) }
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateLater)
+    await settle()
+    #expect(replies == [true])
+
+    let again = relaunch()
+    #expect(again.controllers.map(\.name) == ["a.md", "saved.md"])
+    #expect(again.controllers.map(\.window.frame) == [frame(0), frame(1)])
+    #expect(again.controllers.last?.textView.string == "saved at quit")
+    closeAll([app, again])
+  }
+
+  @Test func aFileThatIsGoneIsLeftOutAtLaunch() async throws {
+    let a = window(file("a.md", "# A\n"), at: frame(0))
+    let gone = window(file("gone.md", "# gone\n"), at: frame(1))
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    try FileManager.default.removeItem(atPath: try #require(gone.path))
+    let again = relaunch()
+    #expect(again.controllers.map(\.name) == ["a.md"])
+    #expect(a.path == again.controllers.first?.path)
+    closeAll([app, again])
+  }
+
+  @Test func withTheMacSetToCloseWindowsOnQuitNoFileComesBack() async throws {
+    _ = window(file("a.md", "# A\n"), at: frame(0))
+    _ = window(file("b.md", "# B\n"), at: frame(1))
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    let again = relaunch(keepingWindows: false)
+    // one new empty window, as before
+    #expect(again.controllers.count == 1)
+    #expect(again.controllers.first?.path == nil)
+    #expect(again.controllers.first?.textView.string == "")
+    closeAll([app, again])
+  }
+
+  @Test func withNothingToRestoreThereIsOneEmptyWindow() async throws {
+    let again = relaunch()
+    #expect(again.controllers.count == 1)
+    #expect(again.controllers.first?.path == nil)
+    closeAll([again])
+  }
+
+  @Test func aFileOpenedFromFinderAtLaunchOpensInFrontOfTheRestoredWindows() async throws {
+    _ = window(file("a.md", "# A\n"), at: frame(0))
+    let b = window(file("b.md", "# B\n"), at: frame(1))
+    bringToFront(b)
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    let finder = file("from-finder.md", "# From Finder\n")
+
+    let again = relaunch(opening: [finder])
+    #expect(again.controllers.map(\.name) == ["a.md", "b.md", "from-finder.md"])
+    #expect(again.controllers.map(\.window.frame).prefix(2) == [frame(0), frame(1)])
+    #expect(again.controllers.last?.textView.string == "# From Finder\n")
+    closeAll([app, again])
+  }
+
+  @Test func aFileFromFinderThatARestoredWindowShowsIsNotOpenedTwice() async throws {
+    let a = window(file("a.md", "# A\n"), at: frame(0))
+    _ = window(file("b.md", "# B\n"), at: frame(1))
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    let again = relaunch(opening: [try #require(a.path)])
+    #expect(again.controllers.map(\.name) == ["a.md", "b.md"])
+    closeAll([app, again])
+  }
+
+  @Test func theListOfWindowsIsKeptBesideTheSettingsWithoutChangingThem() async throws {
+    try store.mutate(.correctionsEnabled(false))
+    _ = window(file("a.md", "# A\n"), at: frame(0))
+    #expect((app as NSApplicationDelegate).applicationShouldTerminate?(NSApp) == .terminateNow)
+    let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: store.fileURL)) as? [String: Any])
+    let windows = try #require(root["openWindows"] as? [[String: Any]])
+    #expect(windows.count == 1)
+    #expect(windows.first?["path"] as? String == folder.appendingPathComponent("a.md").path)
+    // the Electron app's keys are as they were
+    #expect((root["settings"] as? [String: Any])?["correctionsEnabled"] as? Bool == false)
+    #expect(root["recentFiles"] is [Any])
+    closeAll([app])
+  }
+}
