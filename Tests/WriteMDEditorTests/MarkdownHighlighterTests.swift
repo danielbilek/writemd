@@ -3,7 +3,7 @@ import Testing
 @testable import WriteMDEditor
 
 /// The style of each character, as one letter each, so a case reads at a glance:
-/// `.` none, `m` mark, `e` emphasis, `s` strong, `x` strikethrough, `c` code, `l` link, `u` URL, `1` `2` `3` headings.
+/// `.` none, `m` mark, `e` emphasis, `s` strong, `x` strikethrough, `c` code, `l` link, `u` URL, `1` to `6` headings.
 /// Where styles meet, the letters are joined in that order inside brackets.
 @MainActor private func picture(_ text: String) -> String {
   let ns = text as NSString
@@ -11,7 +11,7 @@ import Testing
   let styles = MarkdownHighlighter.styles(ns, lines: lines, lineRange: 0..<lines.count).styles
   let names: [(MarkdownStyle, String)] = [
     (.mark, "m"), (.emphasis, "e"), (.strong, "s"), (.strikethrough, "x"), (.monospace, "c"), (.link, "l"), (.url, "u"),
-    (.heading1, "1"), (.heading2, "2"), (.heading3, "3"),
+    (.heading1, "1"), (.heading2, "2"), (.heading3, "3"), (.heading4, "4"), (.heading5, "5"), (.heading6, "6"),
   ]
   var out = ""
   for (i, style) in styles.enumerated() {
@@ -93,7 +93,10 @@ import Testing
     #expect(picture("# A") == "[m1]11")
     #expect(picture("## A") == "[m2][m2]22")
     #expect(picture("### A") == "[m3][m3][m3]33")
-    #expect(picture("#### A") == "mmmm..")
+    #expect(picture("#### A") == "[m4][m4][m4][m4]44")
+    #expect(picture("##### A") == "[m5][m5][m5][m5][m5]55")
+    #expect(picture("###### A") == "[m6][m6][m6][m6][m6][m6]66")
+    #expect(picture("####### A") == ".........")
     #expect(picture("#A") == "..")
   }
 

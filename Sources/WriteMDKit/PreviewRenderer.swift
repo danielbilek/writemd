@@ -180,7 +180,8 @@ struct PreviewRenderer {
     }
   }
 
-  private func headingSize(_ level: Int) -> CGFloat { size * (level == 1 ? 2 : level == 2 ? 1.5 : level == 3 ? 1.25 : 1) }
+  /// The editor's scale (MarkdownTextView.headingScale): four is a little larger than the body, five and six its size.
+  private func headingSize(_ level: Int) -> CGFloat { size * MarkdownTextView.headingScale(level) }
 
   private func paragraphStyle(fontSize: CGFloat, lineFactor: CGFloat) -> (style: NSMutableParagraphStyle, baseline: CGFloat) {
     let style = NSMutableParagraphStyle()
@@ -314,7 +315,10 @@ struct PreviewRenderer {
       let (style, baseline) = paragraphStyle(fontSize: fontSize, lineFactor: level == 1 ? 1.3 : factor)
       style.paragraphSpacingBefore = spaceBefore
       style.firstLineHeadIndent = x; style.headIndent = x
-      appendInline(block.pieces, to: out, size: fontSize, weight: level == 1 ? .bold : .semibold, color: quoted ? textColor : palette.heading,
+      // six is told from five by its colour, faded as in the editor
+      var color = quoted ? textColor : palette.heading
+      if level >= 6 { color = color.withAlphaComponent(color.alphaComponent * MarkdownTextView.headingSixAlpha) }
+      appendInline(block.pieces, to: out, size: fontSize, weight: level == 1 ? .bold : .semibold, color: color,
                    kern: level == 1 ? -0.02 * fontSize : level == 2 ? -0.01 * fontSize : 0)
       out.append(NSAttributedString(string: "\n", attributes: [.font: font(fontSize)]))
       finish(style, baseline: baseline)

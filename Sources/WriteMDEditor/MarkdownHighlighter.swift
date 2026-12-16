@@ -2,7 +2,8 @@
    never hides or replaces any of it, so this is all its Markdown: no tree is kept and nothing is rendered.
 
    The kinds follow the ones the Electron app's editor (CodeMirror with @lezer/markdown, GFM) gave its styles to:
-   the syntax marks themselves, emphasis, strong, strikethrough, code, links, URLs and the three heading sizes.
+   the syntax marks themselves, emphasis, strong, strikethrough, code, links, URLs and the heading sizes; levels 4 to 6,
+   which it set as body text, have a look of their own here.
    Two of its habits are kept on purpose: any `[words]` is a link whether or not a `(target)` follows, and a style
    reaches everything inside it, marks included. */
 import Foundation
@@ -23,14 +24,26 @@ nonisolated public struct MarkdownStyle: OptionSet, Sendable, Hashable {
   public static let heading1 = MarkdownStyle(rawValue: 1 << 7)
   public static let heading2 = MarkdownStyle(rawValue: 1 << 8)
   public static let heading3 = MarkdownStyle(rawValue: 1 << 9)
+  public static let heading4 = MarkdownStyle(rawValue: 1 << 10)
+  public static let heading5 = MarkdownStyle(rawValue: 1 << 11)
+  public static let heading6 = MarkdownStyle(rawValue: 1 << 12)
+  public static let anyHeading: MarkdownStyle = [.heading1, .heading2, .heading3, .heading4, .heading5, .heading6]
 
   static func heading(_ level: Int) -> MarkdownStyle {
     switch level {
     case 1: return .heading1
     case 2: return .heading2
     case 3: return .heading3
-    default: return []   // levels 4 to 6 have no style of their own
+    case 4: return .heading4
+    case 5: return .heading5
+    case 6: return .heading6
+    default: return []
     }
+  }
+
+  /// The heading's level, 1 to 6; 0 for text that is not a heading.
+  public var headingLevel: Int {
+    [MarkdownStyle.heading1, .heading2, .heading3, .heading4, .heading5, .heading6].firstIndex { contains($0) }.map { $0 + 1 } ?? 0
   }
 }
 

@@ -567,17 +567,18 @@ open class MarkdownTextView: VimTextView {
   private func attributes(for style: MarkdownStyle, lineHeight: CGFloat, lineFont: NSFont, hangingIndent: CGFloat = 0,
                           inCodeBlock: Bool = false) -> [NSAttributedString.Key: Any] {
     let style = inCodeBlock ? style.union(.monospace) : style
-    let scale: CGFloat = style.contains(.heading1) ? 2 : style.contains(.heading2) ? 1.5 : style.contains(.heading3) ? 1.25 : 1
+    let level = style.headingLevel
+    let scale = Self.headingScale(level)
     let monospace = style.contains(.monospace)
-    let weight: EditorTheme.Weight = style.contains(.strong) || style.contains(.heading1) ? .bold
-      : style.contains(.heading2) || style.contains(.heading3) ? .semibold : .regular
+    let weight: EditorTheme.Weight = style.contains(.strong) || level == 1 ? .bold : level > 1 ? .semibold : .regular
     let font = theme.font(size: theme.fontSize * scale * (monospace ? 0.9 : 1), weight: weight,
                           italic: style.contains(.emphasis), monospace: monospace)
     // as the app's CSS, where the rule written last decides: a URL's 0.7, then strikethrough's 0.6, then a mark's 0.35
     // a mark with a colour chosen for it is that colour whole, whatever it is a mark of
     let chosenMark = style.contains(.mark) && !style.contains(.url) ? theme.mark : nil
-    let isHeading = style.contains(.heading1) || style.contains(.heading2) || style.contains(.heading3)
-    let alpha: CGFloat = chosenMark != nil ? 1 : style.contains(.url) ? 0.7 : style.contains(.strikethrough) ? 0.6 : style.contains(.mark) ? 0.35 : 1
+    let isHeading = level > 0
+    var alpha: CGFloat = chosenMark != nil ? 1 : style.contains(.url) ? 0.7 : style.contains(.strikethrough) ? 0.6 : style.contains(.mark) ? 0.35 : 1
+    if level == 6, chosenMark == nil { alpha *= Self.headingSixAlpha }
     let color = chosenMark ?? (style.contains(.link) || style.contains(.url) ? theme.link ?? theme.accent
       : isHeading ? theme.heading ?? theme.text : theme.text)
     let paragraph = NSMutableParagraphStyle()
@@ -604,6 +605,20 @@ open class MarkdownTextView: VimTextView {
     return attributes
   }
 
+  /// How much larger than the body each heading level is, the preview's too: 4 a little, 5 and 6 not at all, set apart
+  /// by their weight, and 6 by a fainter colour as well.
+  public static func headingScale(_ level: Int) -> CGFloat {
+    switch level {
+    case 1: return 2
+    case 2: return 1.5
+    case 3: return 1.25
+    case 4: return 1.125
+    default: return 1
+    }
+  }
+  /// How much of its colour a heading of level 6 keeps.
+  public static let headingSixAlpha: CGFloat = 0.7
+
   /// A heading's line is as tall as its own size asks: 1.3 for the largest, the body's multiple for the others.
   private func metrics(for line: MarkdownLine) -> (lineHeight: CGFloat, font: NSFont) {
     var level = line.setextLevel
@@ -613,9 +628,11 @@ open class MarkdownTextView: VimTextView {
     case 1:
       let size = theme.fontSize * 2
       return ((1.3 * size).rounded(), theme.font(size: size, weight: .bold, italic: false, monospace: false))
-    case 2, 3:
-      let size = theme.fontSize * (level == 2 ? 1.5 : 1.25)
+    case 2, 3, 4:
+      let size = theme.fontSize * Self.headingScale(level)
       return ((theme.lineHeight * size).rounded(), theme.font(size: size, weight: .semibold, italic: false, monospace: false))
+    case 5, 6:
+      return (bodyLineHeight, theme.font(size: theme.fontSize, weight: .semibold, italic: false, monospace: false))
     default:
       return (bodyLineHeight, bodyFont)
     }
