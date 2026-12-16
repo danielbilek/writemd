@@ -26,6 +26,9 @@ struct PreviewRenderer {
   let palette: Palette
   /// Pictures that have been fetched, and the addresses that could not be.
   let images: PreviewImages
+  /// The folder of the document's file, which the paths of its pictures are read from; nil for an untitled text,
+  /// whose relative paths lead nowhere.
+  var folder: URL? = nil
 
   private var theme: CustomTheme { palette.theme }
   private var size: CGFloat { theme.fontSize }
@@ -60,16 +63,17 @@ struct PreviewRenderer {
   }
 
   private func blocks(of markdown: String) -> [Block] {
-    let options = AttributedString.MarkdownParsingOptions(
+    var options = AttributedString.MarkdownParsingOptions(
       allowsExtendedAttributes: true, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
-    guard let parsed = try? AttributedString(markdown: markdown, options: options) else {
+    // a picture's relative path is read from the document's folder, as a browser reads it from the page's
+    guard let parsed = try? AttributedString(markdown: markdown, options: options, baseURL: folder) else {
       return [Block(kind: .paragraph, identity: -1, parents: [], pieces: [Piece(text: markdown)])]
     }
     var blocks: [Block] = []
     var html = -2
     for run in parsed.runs {
-      let piece = Piece(text: String(parsed[run.range].characters), inline: run.inlinePresentationIntent ?? [],
-                        link: run.link, image: run.imageURL, title: run.alternateDescription)
+      var piece = Piece(text: String(parsed[run.range].characters), inline: run.inlinePresentationIntent ?? [],
+                        link: run.link, image: run.imageURL.map(fileURL(for:)), title: run.alternateDescription)
       guard let intent = run.presentationIntent, let leaf = intent.components.first else {
         // HTML written as a block is shown as its text
         if blocks.last?.kind == .html { blocks[blocks.count - 1].pieces.append(piece) } else {
@@ -78,8 +82,10 @@ struct PreviewRenderer {
         }
         continue
       }
+      let pieces = loosePictures(in: piece)
+      piece = pieces[0]
       if let last = blocks.last, last.identity == leaf.identity, last.kind != .html {
-        blocks[blocks.count - 1].pieces.append(piece)
+        blocks[blocks.count - 1].pieces.append(contentsOf: pieces)
         continue
       }
       let kind: Kind
@@ -90,9 +96,52 @@ struct PreviewRenderer {
       case .tableCell(let column): kind = .cell(column)
       default: kind = .paragraph
       }
-      blocks.append(Block(kind: kind, identity: leaf.identity, parents: intent.components.dropFirst().reversed().map { $0 }, pieces: [piece]))
+      blocks.append(Block(kind: kind, identity: leaf.identity, parents: intent.components.dropFirst().reversed().map { $0 }, pieces: pieces))
     }
     return blocks
+  }
+
+  /// A picture's address as the reader gave it, or, for a whole path on the disk written as it is, that file: the
+  /// reader makes a file of it only when it has a folder to read paths from.
+  private func fileURL(for url: URL) -> URL {
+    guard url.scheme == nil, url.baseURL == nil else { return url }
+    let path = url.path(percentEncoded: false)
+    return path.hasPrefix("/") ? URL(fileURLWithPath: path) : url
+  }
+
+  /// `![words](my picture.png)`: a path with spaces in it, which Markdown does not take for a picture's path without
+  /// `<` `>` around it, but which people write, and other Markdown editors show. Only a path to a file of a picture's
+  /// kind is taken, so that the brackets of a sentence stay words.
+  private static let loosePicture = try! NSRegularExpression(
+    pattern: #"!\[([^\]\n]*)\]\(([^()<>"\n]* [^()<>"\n]*\.(?:png|jpe?g|gif|webp|heic|heif|tiff?|bmp|svg|avif))\)"#,
+    options: [.caseInsensitive])
+
+  /// A piece of plain text with such pictures in it, cut into its words and its pictures.
+  private func loosePictures(in piece: Piece) -> [Piece] {
+    guard piece.inline.isDisjoint(with: [.code]), piece.link == nil, piece.image == nil, piece.text.contains("![") else { return [piece] }
+    let text = piece.text as NSString
+    var pieces: [Piece] = [], from = 0
+    for match in Self.loosePicture.matches(in: piece.text, range: NSRange(location: 0, length: text.length)) {
+      let path = text.substring(with: match.range(at: 2))
+      guard !path.contains("://") else { continue }
+      let url: URL
+      if path.hasPrefix("/") { url = URL(fileURLWithPath: path) }
+      else if let folder { url = URL(fileURLWithPath: path, relativeTo: folder).standardizedFileURL }
+      else { continue }
+      var before = piece
+      before.text = text.substring(with: NSRange(location: from, length: match.range.location - from))
+      if !before.text.isEmpty { pieces.append(before) }
+      var picture = piece
+      picture.text = text.substring(with: match.range(at: 1))
+      picture.image = url
+      pieces.append(picture)
+      from = NSMaxRange(match.range)
+    }
+    guard !pieces.isEmpty else { return [piece] }
+    var after = piece
+    after.text = text.substring(from: from)
+    if !after.text.isEmpty { pieces.append(after) }
+    return pieces
   }
 
   // MARK: setting
@@ -310,7 +359,15 @@ struct PreviewRenderer {
       }
       appendInline(pieces, to: out, size: size, weight: .regular, color: textColor, kern: 0, literal: block.kind == .html)
       if !out.string.hasSuffix("\n") { out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)])) }
+      // a line with a picture is as tall as the picture, which stands on the line and is not lifted as the letters
+      // are; held to the letters' height, the picture would be drawn up over the lines above it
+      var pictures: [NSRange] = []
+      out.enumerateAttribute(.attachment, in: NSRange(location: 0, length: out.length)) { value, range, _ in
+        if (value as? NSTextAttachment)?.attachmentCell is PreviewImageCell { pictures.append(range) }
+      }
+      if !pictures.isEmpty { style.maximumLineHeight = 0 }
       finish(style, baseline: baseline)
+      for picture in pictures { out.addAttribute(.baselineOffset, value: 0, range: picture) }
       return out
     }
   }
@@ -479,40 +536,157 @@ final class PreviewImageCell: NSTextAttachmentCell {
   }
 }
 
-/// The pictures of a preview: fetched once, kept while the window is open.
+/// The pictures of a preview. Each is read once, away from the main thread; a file's is read again when the file
+/// changes, or when it was missing and is there now. What the text no longer shows is let go after the rendering that
+/// left it out. A picture is decoded by the system when it is first drawn, into memory the system can take back, as
+/// the app did before; one the camera turned is turned upright now, and made no wider than the column needs.
 final class PreviewImages {
   enum State { case loading, loaded(NSImage), failed }
 
-  private var states: [URL: State] = [:]
-  var onChange: () -> Void = {}
+  /// When a file was last changed and how long it is, to tell that it is another now; nil when it is not there.
+  nonisolated struct Signature: Equatable, Sendable {
+    var seconds: Int, nanoseconds: Int, size: Int64
+  }
 
-  /// What the Electron app's page was let load a picture from: https, a file by its whole path, or data in the text.
+  private struct Entry {
+    var state: State
+    /// The file's, when it was read.
+    var signature: Signature?
+    /// How wide the picture is, in pixels, and how wide it was decoded.
+    var sourceWidth: CGFloat = 0, decodedWidth: CGFloat = 0
+  }
+
+  private var entries: [URL: Entry] = [:]
+  /// Being read now.
+  private var reading = Set<URL>()
+  /// Asked for since the rendering began.
+  private var used = Set<URL>()
+  var onChange: () -> Void = {}
+  /// For the tests: how many times a picture was read, and how many are kept.
+  private(set) var reads = 0
+  var keptForTests: Int { entries.count }
+
+  /// What the Electron app's page was let load a picture from: https, data in the text, or a file on this Mac by its
+  /// whole path. A file's address naming another machine is not let through.
   static func allowed(_ url: URL) -> Bool {
     switch url.scheme?.lowercased() {
     case "https", "data": return true
-    case "file": return url.path.hasPrefix("/")
+    case "file":
+      let host = url.host(percentEncoded: false)?.lowercased() ?? ""
+      return url.path.hasPrefix("/") && (host.isEmpty || host == "localhost")
     default: return false
     }
   }
 
+  /// The width, in pixels, a picture is decoded to at most: the column's, two pixels to a point, or more on a sharper
+  /// screen. A Retina screen plugged in later then needs no new decoding.
+  static var neededWidth: CGFloat {
+    (PreviewImageCell.maxWidth * max(2, NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)).rounded(.up)
+  }
+
+  /// Before a rendering: what it asks for is what is kept after it.
+  func beginRendering() { used.removeAll(keepingCapacity: true) }
+
+  /// After a rendering: the pictures it did not ask for are let go.
+  func endRendering() {
+    guard entries.count > used.count else { return }
+    entries = entries.filter { used.contains($0.key) }
+  }
+
   func state(of url: URL) -> State {
-    if let known = states[url] { return known }
-    guard Self.allowed(url) else { states[url] = .failed; return .failed }
-    states[url] = .loading
-    if url.isFileURL {
-      let state: State = NSImage(contentsOf: url).map { .loaded($0) } ?? .failed
-      states[url] = state
-      return state
+    used.insert(url)
+    if let entry = entries[url] {
+      if !reading.contains(url), url.isFileURL {
+        // read again when the file is another now, or when the column has grown well past what it was decoded for
+        let signature = Self.signature(of: url)
+        let narrow = entry.decodedWidth < entry.sourceWidth && entry.decodedWidth < 0.9 * Self.neededWidth
+        if signature != entry.signature || narrow { read(url, signature: signature) }
+      }
+      return entry.state
     }
-    let task = URLSession.shared.dataTask(with: url) { [weak self] data, _, _ in
-      let image = data.flatMap { NSImage(data: $0) }
+    guard Self.allowed(url) else { entries[url] = Entry(state: .failed); return .failed }
+    entries[url] = Entry(state: .loading)
+    read(url, signature: url.isFileURL ? Self.signature(of: url) : nil)
+    return .loading
+  }
+
+  /// What is shown until the new reading is done is what was there before it.
+  private func read(_ url: URL, signature: Signature?) {
+    reads += 1
+    reading.insert(url)
+    let width = Self.neededWidth
+    let done: @Sendable (Decoded?) -> Void = { [weak self] decoded in
       DispatchQueue.main.async {
         guard let self else { return }
-        self.states[url] = image.map { .loaded($0) } ?? .failed
+        self.reading.remove(url)
+        guard self.entries[url] != nil else { return }   // let go while it was read
+        let image = decoded.map { decoded -> NSImage in
+          if let picture = decoded.picture { return NSImage(cgImage: picture, size: decoded.size) }
+          return decoded.whole ?? NSImage()
+        }
+        self.entries[url] = Entry(state: image.map { .loaded($0) } ?? .failed, signature: signature,
+                                  sourceWidth: decoded?.sourceWidth ?? 0, decodedWidth: decoded?.decodedWidth ?? 0)
         self.onChange()
       }
     }
-    task.resume()
-    return .loading
+    if url.isFileURL {
+      // read from the file when it is drawn, not held in memory as its bytes
+      Self.decoding.async { done(Self.decode(CGImageSourceCreateWithURL(url as CFURL, nil), fallback: { NSImage(contentsOf: url) }, maxWidth: width)) }
+      return
+    }
+    URLSession.shared.dataTask(with: url) { data, _, _ in
+      guard let data else { done(nil); return }
+      Self.decoding.async { done(Self.decode(CGImageSourceCreateWithData(data as CFData, nil), fallback: { NSImage(data: data) }, maxWidth: width)) }
+    }.resume()
+  }
+
+  /// One picture read at a time: one turned upright is held whole while it is made smaller, and five at once would
+  /// hold five.
+  private static let decoding = DispatchQueue(label: "app.writemd.preview-pictures", qos: .userInitiated)
+
+  private static func signature(of url: URL) -> Signature? {
+    var info = stat()
+    guard stat(url.path, &info) == 0 else { return nil }
+    return Signature(seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec, size: info.st_size)
+  }
+
+  /// A picture read: as the system's picture of it, decoded when it is drawn, or for a kind the system draws and does
+  /// not decode (PDF, SVG), as its image of it.
+  nonisolated struct Decoded: @unchecked Sendable {
+    var picture: CGImage?
+    var whole: NSImage?
+    /// Its size in points, as the system's image of the file would have it.
+    var size: NSSize
+    var sourceWidth: CGFloat, decodedWidth: CGFloat
+  }
+
+  /// The picture as it is, or, when the camera says it was held turned, turned upright and no wider than `maxWidth`
+  /// pixels: turning it decodes it, and a decoded picture is held whole, so it is held no larger than it is shown.
+  nonisolated static func decode(_ source: CGImageSource?, fallback: () -> NSImage?, maxWidth: CGFloat) -> Decoded? {
+    guard let source, CGImageSourceGetCount(source) > 0,
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+          var width = (properties[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
+          var height = (properties[kCGImagePropertyPixelHeight] as? NSNumber)?.doubleValue, width > 0, height > 0 else {
+      guard let image = fallback(), image.size.width > 0 else { return nil }
+      return Decoded(whole: image, size: image.size, sourceWidth: 0, decodedWidth: 0)
+    }
+    let orientation = (properties[kCGImagePropertyOrientation] as? NSNumber)?.intValue ?? 1
+    if (5...8).contains(orientation) { swap(&width, &height) }   // the orientations that turn it on its side
+    let dpiX = (properties[kCGImagePropertyDPIWidth] as? NSNumber)?.doubleValue ?? 72
+    let dpiY = (properties[kCGImagePropertyDPIHeight] as? NSNumber)?.doubleValue ?? 72
+    let size = NSSize(width: width * 72 / (dpiX > 0 ? dpiX : 72), height: height * 72 / (dpiY > 0 ? dpiY : 72))
+    guard orientation != 1 else {
+      guard let picture = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
+      return Decoded(picture: picture, size: size, sourceWidth: width, decodedWidth: width)
+    }
+    let scale = min(1, maxWidth / width)
+    let options: [CFString: Any] = [
+      kCGImageSourceCreateThumbnailFromImageAlways: true,
+      kCGImageSourceCreateThumbnailWithTransform: true,
+      kCGImageSourceShouldCacheImmediately: true,
+      kCGImageSourceThumbnailMaxPixelSize: max(1, (max(width, height) * scale).rounded(.up)),
+    ]
+    guard let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+    return Decoded(picture: picture, size: size, sourceWidth: width, decodedWidth: CGFloat(picture.width))
   }
 }

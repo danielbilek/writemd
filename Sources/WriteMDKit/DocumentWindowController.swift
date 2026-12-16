@@ -318,7 +318,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   private func updatePreview() {
     guard viewMode != .unified else { return }
-    preview.show(textView.string, palette: palette)
+    preview.show(textView.string, palette: palette, folder: path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
   }
 
   /// Vim's line is there only while it has a command being typed or something to say: the Electron app showed vim's
@@ -743,6 +743,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     name = url.lastPathComponent
     savedContent = NSString(string: content)
     updateTitle()
+    updatePreview()   // its pictures' paths are read from the new folder
     return true
   }
 

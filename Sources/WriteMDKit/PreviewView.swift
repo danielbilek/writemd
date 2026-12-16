@@ -128,6 +128,7 @@ public final class PreviewView: NSView, NSTextViewDelegate {
   private let images = PreviewImages()
   private var markdown = ""
   private var palette: Palette?
+  private var folder: URL?
   private var pending = false
 
   public override init(frame: NSRect) {
@@ -170,10 +171,12 @@ public final class PreviewView: NSView, NSTextViewDelegate {
   }
   public required init?(coder: NSCoder) { fatalError() }
 
-  public func show(_ markdown: String, palette: Palette) {
-    guard markdown != self.markdown || palette != self.palette else { return }
+  /// `folder` is the one the document's file is in, which the paths of its pictures are read from; nil while it has none.
+  public func show(_ markdown: String, palette: Palette, folder: URL? = nil) {
+    guard markdown != self.markdown || palette != self.palette || folder != self.folder else { return }
     self.markdown = markdown
     self.palette = palette
+    self.folder = folder
     setNeedsRender()
   }
 
@@ -193,7 +196,9 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     textView.linkTextAttributes = [.foregroundColor: palette.link, .cursor: NSCursor.pointingHand]
     textView.selectedTextAttributes = [.backgroundColor: palette.selection]
     let offset = scrollView.contentView.bounds.origin
-    storage.setAttributedString(PreviewRenderer(palette: palette, images: images).render(markdown))
+    images.beginRendering()
+    storage.setAttributedString(PreviewRenderer(palette: palette, images: images, folder: folder).render(markdown))
+    images.endRendering()
     scrollView.contentView.scroll(to: offset)
     scrollView.reflectScrolledClipView(scrollView.contentView)
   }
@@ -205,6 +210,7 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     return true
   }
 
-  /// For tests: the page as it is set.
+  /// For tests: the page as it is set, and its pictures.
   var rendered: NSAttributedString { storage }
+  var imagesForTests: PreviewImages { images }
 }
