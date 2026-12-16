@@ -40,7 +40,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public let store: SettingsStore
   public let textView: MarkdownTextView
   public let statusBar = StatusBarView()
+  /// The active profile's colours and sizes, its text and column scaled by the app's zoom.
   public private(set) var palette: Palette
+  /// The zoom the text is drawn at now; nil before it first is.
+  private var appliedZoom: Int?
 
   private let scrollView: NSScrollView
   private let glass = NSVisualEffectView()
@@ -382,8 +385,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let settings = store.settings
     Self.applyAppAppearance(settings.activeProfile.theme)
     let before = palette
-    palette = Palette(settings: settings, systemIsDark: Self.systemIsDark)
+    palette = Self.zoomed(Palette(settings: settings, systemIsDark: Self.systemIsDark), store.textZoom)
     if palette != before { closeCorrectionPopup() }
+    if let applied = appliedZoom, applied != store.textZoom { statusBar.showZoom(store.textZoom) }
+    appliedZoom = store.textZoom
     let theme = palette.theme
     let regions = theme.backgroundMode == .regions
 
@@ -423,6 +428,20 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     textView.blockCursorLetterColor = palette.cursorForeground
     scheduleCorrections()
     updatePreview()
+  }
+
+  /// The palette with its text `percent` as big, and its column with it, so that a line holds as many words: the
+  /// padding at the column's sides stays as it is. The status bar, the strip at the top and the find panel do not
+  /// take their sizes from it.
+  static func zoomed(_ palette: Palette, _ percent: Int) -> Palette {
+    guard percent != 100 else { return palette }
+    let scale = Double(percent) / 100
+    let width = palette.theme.contentWidth
+    let text = Double(MarkdownTextView.column(contentWidth: width, available: .greatestFiniteMagnitude).width)
+    var zoomed = palette
+    zoomed.theme.fontSize = palette.theme.fontSize * scale
+    zoomed.theme.contentWidth = text * scale + (width - text)
+    return zoomed
   }
 
   static func editorFont(_ id: String) -> EditorFontFamily {

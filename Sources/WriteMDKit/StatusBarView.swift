@@ -41,6 +41,8 @@ public final class StatusBarView: NSView {
   private let language = NSTextField(labelWithString: "")
   private let separator3 = NSTextField(labelWithString: "·")
   private let agent = NSTextField(labelWithString: "agent")
+  private let zoom = NSTextField(labelWithString: "")
+  private var zoomTimer: Timer?
   private let badge = BadgeView()
   private var palette: Palette?
 
@@ -63,6 +65,19 @@ public final class StatusBarView: NSView {
   public var agentConnected = false { didSet { agent.isHidden = !agentConnected; restyle() } }
   /// nil while vim is off: no badge.
   public var vim: VimBadge? { didSet { showBadge() } }
+  /// The zoom while it is shown, for the tests.
+  var shownZoom: String? { zoom.isHidden ? nil : zoom.stringValue }
+
+  /// The text's zoom, as "120%", for a moment after it changed.
+  public func showZoom(_ percent: Int) {
+    zoom.stringValue = "\(percent)%"
+    zoom.isHidden = false
+    restyle()
+    zoomTimer?.invalidate()
+    zoomTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.zoom.isHidden = true }
+    }
+  }
 
   /// As the Electron app counted: pieces between white space, and none in a text that is only white space.
   /// Read in pieces of 64K characters at a time, not one by one: a 5 MB text is counted in a few milliseconds, not 30,
@@ -98,9 +113,10 @@ public final class StatusBarView: NSView {
     wordCount = 0
     let left = NSStackView(views: [words, separator2, reading])
     agent.isHidden = true
+    zoom.isHidden = true
     language.stringValue = languageName
     language.toolTip = "Spelling language"
-    let right = NSStackView(views: [agent, language, separator3, corrections, badge])
+    let right = NSStackView(views: [zoom, agent, language, separator3, corrections, badge])
     for stack in [left, right] {
       stack.orientation = .horizontal
       stack.spacing = 8
@@ -156,6 +172,7 @@ public final class StatusBarView: NSView {
     set(separator2, p.footerTextMuted, alpha: 0.5)
     set(words, p.footerTextSecondary)
     set(agent, p.onFooter(p.accent))
+    set(zoom, p.onFooter(p.accent))
     set(reading, p.footerTextSecondary)
     set(language, p.footerTextSecondary)
     set(separator3, p.footerTextMuted, alpha: 0.5)

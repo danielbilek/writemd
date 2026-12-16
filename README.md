@@ -131,6 +131,9 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Toggle preview | `⌘P` |
 | Toggle Vim mode | `⌘⇧V` |
 | Toggle corrections | `⌘⇧C` |
+| Zoom in | `⌘+` or `⌘=` |
+| Zoom out | `⌘-` |
+| Actual size | `⌘0` |
 | Find | `⌘F` |
 | Find and replace | `⌘⌥F` |
 | Find next | `⌘G` |

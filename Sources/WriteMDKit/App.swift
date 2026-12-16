@@ -305,6 +305,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
   @objc func togglePreviewAction(_ sender: Any?) { keyController?.togglePreview() }
   @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
+  @objc func zoomInAction(_ sender: Any?) { store.setTextZoom(store.textZoom + SettingsStore.textZoomStep) }
+  @objc func zoomOutAction(_ sender: Any?) { store.setTextZoom(store.textZoom - SettingsStore.textZoomStep) }
+  @objc func actualSizeAction(_ sender: Any?) { store.setTextZoom(100) }
   @objc func toggleCorrectionsAction(_ sender: Any?) {
     guard keyController != nil else { return }
     try? store.mutate(.correctionsEnabled(!store.settings.correctionsEnabled))
@@ -503,11 +506,21 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Link", #selector(MarkdownTextView.formatLink(_:)), "k"),
     ])
 
+    // ⌘= zooms in too: the key that has + on it, without Shift
+    let zoomInWithoutShift = item("Zoom In", #selector(zoomInAction(_:)), "=", target: self)
+    zoomInWithoutShift.isHidden = true
+    zoomInWithoutShift.allowsKeyEquivalentWhenHidden = true
     _ = add("View", [
       item("Toggle Split View", #selector(toggleSplitAction(_:)), "/", target: self),
       item("Toggle Preview", #selector(togglePreviewAction(_:)), "p", target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
+      .separator(),
+      // Zoom In, Zoom Out and Actual Size, as in Safari: the Window menu's Zoom sizes the window, these the text
+      item("Zoom In", #selector(zoomInAction(_:)), "+", target: self),
+      zoomInWithoutShift,
+      item("Zoom Out", #selector(zoomOutAction(_:)), "-", target: self),
+      item("Actual Size", #selector(actualSizeAction(_:)), "0", target: self),
       .separator(),
       item("Toggle Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
     ])
@@ -524,9 +537,15 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 }
 
 extension WriteMDApp: NSMenuItemValidation {
-  /// Reopen Closed File only while there is a file to reopen; the rest of the app's own items always.
+  /// Reopen Closed File only while there is a file to reopen, the zoom's items while they would change it; the rest of
+  /// the app's own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
-    if item.action == #selector(reopenClosedFileAction(_:)) { return canReopenClosedFile }
-    return true
+    switch item.action {
+    case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
+    case #selector(zoomInAction(_:)): return store.textZoom < SettingsStore.textZoomRange.upperBound
+    case #selector(zoomOutAction(_:)): return store.textZoom > SettingsStore.textZoomRange.lowerBound
+    case #selector(actualSizeAction(_:)): return store.textZoom != 100
+    default: return true
+    }
   }
 }
