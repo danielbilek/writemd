@@ -1,0 +1,509 @@
+import AppKit
+import Foundation
+import Testing
+@testable import VimMode
+@testable import WriteMDKit
+
+/// The Format menu and the pairs typing puts in, as a person uses them: keys typed into a window that is never put on
+/// screen, and the menu's items sent where AppKit sends them, along the window's responder chain.
+@MainActor struct FormattingTests {
+  let folder: URL
+  let store: SettingsStore
+  let app: WriteMDApp
+  let controller: DocumentWindowController
+  /// The clipboard Link reads, one of the tests' own, not the Mac's.
+  static let clipboard = NSPasteboard(name: NSPasteboard.Name("WriteMDFormattingTests"))
+
+  init() {
+    _ = NSApplication.shared
+    folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)")
+    try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    store = SettingsStore(fileURL: folder.appendingPathComponent("config.json"))
+    app = WriteMDApp(store: store)
+    controller = app.newWindow(visibly: false)
+    controller.window.makeFirstResponder(controller.textView)
+    VimTextView.pasteboard = Self.clipboard
+    Self.clipboard.clearContents()
+  }
+
+  func file(_ name: String, _ content: String) -> String {
+    let url = folder.appendingPathComponent(name)
+    try? content.write(to: url, atomically: true, encoding: .utf8)
+    return url.path
+  }
+
+  /// Timers and the main queue's next turn, which the editor waits for. Never longer than `seconds`.
+  nonisolated func pump() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
+
+  func settle(_ seconds: Double = 0.05) async {
+    let end = Date(timeIntervalSinceNow: seconds)
+    while Date() < end {
+      pump()
+      try? await Task.sleep(nanoseconds: 2_000_000)
+    }
+  }
+
+  var view: NSTextView { controller.textView }
+  var text: String { controller.textView.string }
+  var selection: NSRange { controller.textView.selectedRange() }
+
+  /// A text in the editor, with `selected` selected, as a drag of the mouse leaves it.
+  func start(_ content: String, selecting selected: NSRange? = nil) async {
+    controller.textView.load(content)
+    controller.window.makeFirstResponder(controller.textView)
+    if let selected { controller.textView.setSelectedRange(selected) }
+    await settle()
+  }
+
+  /// The range of the first `needle` in the text.
+  func range(of needle: String) -> NSRange { (text as NSString).range(of: needle) }
+
+  // MARK: the menu
+
+  var formatMenu: NSMenu? { app.makeMenu().items.first { $0.submenu?.title == "Format" }?.submenu }
+
+  /// Where AppKit would send a menu item's action: the first responder that takes it, along the chain.
+  func target(for item: NSMenuItem) -> NSResponder? {
+    guard let action = item.action else { return nil }
+    var responder = controller.window.firstResponder
+    while let current = responder {
+      if current.responds(to: action) { return current }
+      responder = current.nextResponder
+    }
+    return nil
+  }
+
+  func isEnabled(_ item: NSMenuItem) -> Bool {
+    guard let target = target(for: item) else { return false }
+    if let validator = target as? NSMenuItemValidation { return validator.validateMenuItem(item) }
+    if let validator = target as? NSUserInterfaceValidations { return validator.validateUserInterfaceItem(item) }
+    return true
+  }
+
+  /// The Format item with this shortcut, chosen as pressing the shortcut chooses it.
+  func press(_ key: String, _ modifiers: NSEvent.ModifierFlags = [.command]) async {
+    guard let item = formatMenu?.items.first(where: { $0.keyEquivalent == key && $0.keyEquivalentModifierMask == modifiers }) else {
+      Issue.record("no Format item has the shortcut \(modifiers.contains(.shift) ? "⇧" : "")⌘\(key.uppercased())")
+      return
+    }
+    #expect(isEnabled(item), "\(item.title) is disabled")
+    _ = target(for: item)?.tryToPerform(item.action!, with: item)
+    await settle()
+  }
+  func bold() async { await press("b") }
+  func italic() async { await press("i") }
+  func strikethrough() async { await press("x", [.command, .shift]) }
+  func inlineCode() async { await press("k", [.command, .shift]) }
+  func link() async { await press("k") }
+
+  func undo() async {
+    let item = app.makeMenu().items.first { $0.submenu?.title == "Edit" }!.submenu!.items.first { $0.title == "Undo" }!
+    _ = target(for: item)?.tryToPerform(item.action!, with: item)
+    await settle()
+  }
+
+  // MARK: keys
+
+  static let codes: [Character: UInt16] = ["a": 0, "b": 11, "d": 2, "e": 14, "h": 4, "i": 34, "l": 37, "n": 45, "o": 31,
+                                           "t": 17, "u": 32, "0": 29, "A": 0, "v": 9, "w": 13, "x": 7, "y": 16, " ": 49, "(": 25, ")": 29,
+                                           "[": 33, "]": 30, "{": 33, "}": 30, "\"": 39, "'": 39, "*": 28, "_": 27,
+                                           "`": 50, "~": 50, "=": 24, "\r": 36, "\u{1B}": 53, "\u{7F}": 51]
+
+  /// Each character typed as a key, where the keys are.
+  func type(_ keys: String) async {
+    for key in keys {
+      let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                   windowNumber: controller.window.windowNumber, context: nil, characters: String(key),
+                                   charactersIgnoringModifiers: String(key), isARepeat: false, keyCode: Self.codes[key] ?? 0)!
+      controller.window.sendEvent(event)
+      await settle(0.01)
+    }
+  }
+  func backspace() async { await type("\u{7F}") }
+  func escape() async { await type("\u{1B}") }
+
+  func isBold(_ at: Int) -> Bool {
+    let font = controller.textView.textStorage!.attribute(.font, at: at, effectiveRange: nil) as? NSFont
+    return font?.fontDescriptor.symbolicTraits.contains(.bold) ?? false
+  }
+
+  // MARK: the menu
+
+  @Test func theFormatMenuSitsBetweenEditAndViewWithItsShortcuts() throws {
+    let menu = app.makeMenu()
+    #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "Format", "View", "Window"])
+    let format = try #require(formatMenu)
+    #expect(format.items.map { $0.isSeparatorItem ? "-" : $0.title } == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])
+    func shortcut(_ title: String) -> String {
+      guard let item = format.items.first(where: { $0.title == title }) else { return "" }
+      let mask = item.keyEquivalentModifierMask
+      return (mask.contains(.shift) ? "⇧" : "") + (mask.contains(.command) ? "⌘" : "") + item.keyEquivalent.uppercased()
+    }
+    #expect(["Bold", "Italic", "Strikethrough", "Inline Code", "Link"].map(shortcut) == ["⌘B", "⌘I", "⇧⌘X", "⇧⌘K", "⌘K"])
+  }
+
+  @Test func theFormatItemsAreOnInTheEditorAndOffInThePreview() async throws {
+    await start("some text")
+    let item = try #require(formatMenu?.items.first { $0.title == "Bold" })
+    #expect(isEnabled(item))
+    controller.togglePreview()
+    await settle()
+    controller.window.makeFirstResponder(controller.preview.textView)
+    #expect(!isEnabled(item))
+  }
+
+  // MARK: with a selection
+
+  @Test func boldWrapsTheSelectionKeepsItSelectedAndIsAnEditLikeTyping() async throws {
+    let path = file("note.md", "a word here")
+    controller.open(path: path)
+    controller.window.makeFirstResponder(controller.textView)
+    controller.textView.setSelectedRange(NSRange(location: 2, length: 4))
+    await bold()
+    #expect(text == "a **word** here")
+    #expect(selection == NSRange(location: 4, length: 4))
+    #expect(isBold(4))
+    #expect(controller.isDirty)
+    // saved a second later, as typing is
+    await settle(1.3)
+    #expect(try String(contentsOfFile: path, encoding: .utf8) == "a **word** here")
+    #expect(!controller.isDirty)
+    // the word count follows the text
+    controller.textView.setSelectedRange(NSRange(location: 11, length: 4))
+    await type("more words")
+    #expect(controller.statusBar.wordCount == 4)
+  }
+
+  @Test func eachMarkWrapsTheSelectionAndTakesItOffAgain() async {
+    let cases: [(String, () async -> Void)] = [("**", bold), ("*", italic), ("~~", strikethrough), ("`", inlineCode)]
+    for (mark, action) in cases {
+      await start("a word here", selecting: NSRange(location: 2, length: 4))
+      await action()
+      #expect(text == "a \(mark)word\(mark) here", "\(mark) on")
+      let inside = NSRange(location: 2 + mark.utf16.count, length: 4)
+      #expect(selection == inside, "\(mark) on")
+      await action()
+      #expect(text == "a word here", "\(mark) off")
+      #expect(selection == NSRange(location: 2, length: 4), "\(mark) off")
+    }
+  }
+
+  @Test func aSelectionWithItsMarksInsideItLosesThemAndKeepsTheText() async {
+    await start("a **word** here", selecting: NSRange(location: 2, length: 8))
+    await bold()
+    #expect(text == "a word here")
+    #expect(selection == NSRange(location: 2, length: 4))
+    await start("a ~~word~~ here", selecting: NSRange(location: 2, length: 8))
+    await strikethrough()
+    #expect(text == "a word here")
+    #expect(selection == NSRange(location: 2, length: 4))
+  }
+
+  @Test func boldAndItalicTogetherAndEachComesOffAlone() async {
+    await start("a word here", selecting: NSRange(location: 2, length: 4))
+    await bold()
+    await italic()
+    #expect(text == "a ***word*** here")
+    #expect(selection == NSRange(location: 5, length: 4))
+    await bold()
+    #expect(text == "a *word* here")
+    #expect(selection == NSRange(location: 3, length: 4))
+  }
+
+  // MARK: with no selection
+
+  @Test func withNoSelectionThePairGoesInWithTheCaretBetween() async {
+    await start("a ", selecting: NSRange(location: 2, length: 0))
+    await bold()
+    #expect(text == "a ****")
+    #expect(selection == NSRange(location: 4, length: 0))
+    await type("x")
+    #expect(text == "a **x**")
+    // pressed again between an empty pair, the pair goes
+    await start("a ", selecting: NSRange(location: 2, length: 0))
+    await inlineCode()
+    #expect(text == "a ``")
+    await inlineCode()
+    #expect(text == "a ")
+    #expect(selection == NSRange(location: 2, length: 0))
+  }
+
+  @Test func theWordUnderTheCaretIsFormattedAndTheCaretStaysInIt() async {
+    await start("one two three", selecting: NSRange(location: 5, length: 0))
+    await italic()
+    #expect(text == "one *two* three")
+    #expect(selection == NSRange(location: 6, length: 0))
+    await italic()
+    #expect(text == "one two three")
+    #expect(selection == NSRange(location: 5, length: 0))
+    await start("one **two** three", selecting: NSRange(location: 7, length: 0))
+    await bold()
+    #expect(text == "one two three")
+    #expect(selection == NSRange(location: 5, length: 0))
+  }
+
+  // MARK: links
+
+  @Test func aLinkWithoutAWebAddressPutsTheCaretBetweenTheParentheses() async {
+    await start("see the site now", selecting: NSRange(location: 8, length: 4))
+    await link()
+    #expect(text == "see the [site]() now")
+    #expect(selection == NSRange(location: 15, length: 0))
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await link()
+    #expect(text == "[]()")
+    #expect(selection == NSRange(location: 3, length: 0))
+    // text on the clipboard that is not a web address is not used
+    Self.clipboard.clearContents()
+    Self.clipboard.setString("not a link", forType: .string)
+    await start("site", selecting: NSRange(location: 0, length: 4))
+    await link()
+    #expect(text == "[site]()")
+  }
+
+  @Test func aLinkTakesTheWebAddressOnTheClipboardAndSelectsTheText() async {
+    Self.clipboard.clearContents()
+    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    await start("see the site now", selecting: NSRange(location: 8, length: 4))
+    await link()
+    #expect(text == "see the [site](https://writemd.app/) now")
+    #expect(selection == NSRange(location: 9, length: 4))
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await link()
+    #expect(text == "[](https://writemd.app/)")
+    #expect(selection == NSRange(location: 1, length: 0))
+  }
+
+  // MARK: undo
+
+  @Test func eachFormattingIsOneStepOfUndo() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("hello world")
+    controller.textView.setSelectedRange(NSRange(location: 6, length: 5))
+    await bold()
+    #expect(text == "hello **world**")
+    await undo()
+    #expect(text == "hello world")
+    await undo()
+    #expect(text == "")
+    Self.clipboard.clearContents()
+    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    await start("a **word**", selecting: NSRange(location: 4, length: 4))
+    await bold()
+    await link()
+    #expect(text == "a [word](https://writemd.app/)")
+    await undo()
+    #expect(text == "a word")
+    await undo()
+    #expect(text == "a **word**")
+  }
+
+  // MARK: pairs as they are typed
+
+  @Test func bracketsAndQuotesPairBeforeASpaceTheLinesEndOrAClosingBracket() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("(")
+    #expect(text == "()")
+    #expect(selection == NSRange(location: 1, length: 0))
+    await type("[{\"")
+    #expect(text == "([{\"\"}])")
+    #expect(selection == NSRange(location: 4, length: 0))
+    await start("a  b\nc", selecting: NSRange(location: 2, length: 0))
+    await type("(")
+    #expect(text == "a () b\nc")
+    await start("a\nc", selecting: NSRange(location: 1, length: 0))
+    await type("[")
+    #expect(text == "a[]\nc")
+    // not before a word
+    await start("word", selecting: NSRange(location: 0, length: 0))
+    await type("(\"")
+    #expect(text == "(\"word")
+    await start("\u{1F600}", selecting: NSRange(location: 0, length: 0))
+    await type("[")
+    #expect(text == "[\u{1F600}")
+  }
+
+  @Test func anApostropheAfterALetterIsJustItself() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("don't")
+    #expect(text == "don't")
+    await type(" '")
+    #expect(text == "don't ''")
+    #expect(selection == NSRange(location: 7, length: 0))
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("90's")
+    #expect(text == "90's")
+  }
+
+  @Test func typingTheClosingCharacterStepsOverIt() async {
+    await start("()", selecting: NSRange(location: 1, length: 0))
+    await type(")")
+    #expect(text == "()")
+    #expect(selection == NSRange(location: 2, length: 0))
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("(a) [b] {c} \"d\" 'e'")
+    #expect(text == "(a) [b] {c} \"d\" 'e'")
+    #expect(selection == NSRange(location: 19, length: 0))
+  }
+
+  @Test func backspaceAfterAnOpeningCharacterTakesItsPartnerToo() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("(")
+    await backspace()
+    #expect(text == "")
+    await type("x \"")
+    #expect(text == "x \"\"")
+    await backspace()
+    #expect(text == "x ")
+    // a partner with text between is left alone
+    await type("[a")
+    await backspace()
+    #expect(text == "x []")
+    await backspace()
+    #expect(text == "x ")
+  }
+
+  @Test func marksTypedOnTheirOwnAreJustThemselves() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("* one\r")
+    #expect(text == "* one\n* ")
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("**b** _i_ `c` ~~s~~ ==m==")
+    #expect(text == "**b** _i_ `c` ~~s~~ ==m==")
+  }
+
+  @Test func aMarkTypedOverASelectionWrapsItAndKeepsItSelected() async {
+    for mark in ["*", "_", "`", "~", "="] {
+      await start("a word here", selecting: NSRange(location: 2, length: 4))
+      await type(mark)
+      #expect(text == "a \(mark)word\(mark) here")
+      #expect(selection == NSRange(location: 3, length: 4))
+      await type(mark)
+      #expect(text == "a \(mark)\(mark)word\(mark)\(mark) here")
+      #expect(selection == NSRange(location: 4, length: 4))
+    }
+    // a bracket typed over a selection replaces it, as before
+    await start("a word here", selecting: NSRange(location: 2, length: 4))
+    await type("(")
+    #expect(text == "a ( here")
+  }
+
+  @Test func quotesDoNotPairInCodeButBracketsDo() async {
+    await start("```\nx = \n```\n", selecting: NSRange(location: 8, length: 0))
+    await type("\"")
+    #expect(text == "```\nx = \"\n```\n")
+    await type(" '")
+    #expect(text == "```\nx = \" '\n```\n")
+    await type(" (")
+    #expect(text == "```\nx = \" ' ()\n```\n")
+    // inline code, closed and not yet closed
+    await start("a `b  c` d", selecting: NSRange(location: 5, length: 0))
+    await type("\"")
+    #expect(text == "a `b \" c` d")
+    await start("a `b ", selecting: NSRange(location: 5, length: 0))
+    await type("'")
+    #expect(text == "a `b '")
+    // after inline code is closed, quotes pair again
+    await start("a `b` ", selecting: NSRange(location: 6, length: 0))
+    await type("\"")
+    #expect(text == "a `b` \"\"")
+  }
+
+  @Test func theTypedPairIsOneStepOfUndoWithTheTypingAroundIt() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("say (")
+    #expect(text == "say ()")
+    await type("hi) now")
+    #expect(text == "say (hi) now")
+    await undo()
+    #expect(text == "")
+  }
+
+  @Test func markedTextIsNeverPaired() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    // a dead key's mark, as Option-E or the Czech háček shows it, then a key typed while it is shown
+    controller.textView.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(controller.textView.hasMarkedText())
+    await type("(")
+    #expect(!text.contains(")"))
+    await start("", selecting: NSRange(location: 0, length: 0))
+    controller.textView.setMarkedText("ˇ", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    await type("\"")
+    #expect(text.filter { $0 == "\"" }.count == 1)
+    // and an accent finished as usual
+    await start("", selecting: NSRange(location: 0, length: 0))
+    controller.textView.setMarkedText("ˇ", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+    controller.textView.insertText("č", replacementRange: NSRange(location: NSNotFound, length: 0))
+    #expect(text == "č")
+    #expect(!controller.textView.hasMarkedText())
+  }
+
+  // MARK: Vim
+
+  @Test func inVimPairsGoInOnlyInInsertMode() async {
+    await start("one two\n", selecting: NSRange(location: 0, length: 0))
+    controller.toggleVim()
+    await settle()
+    #expect(controller.textView.mode == .normal)
+    await type("(")
+    #expect(text == "one two\n")
+    await type("A (")
+    #expect(controller.textView.mode == .insert)
+    #expect(text == "one two ()\n")
+    await type("x)")
+    #expect(text == "one two (x)\n")
+    await escape()
+    #expect(controller.textView.mode == .normal)
+    await type("u")
+    #expect(text == "one two\n")
+  }
+
+  @Test func inVimNormalModeFormattingTakesTheWordUnderTheCursor() async {
+    await start("one two three\n", selecting: NSRange(location: 0, length: 0))
+    controller.toggleVim()
+    await settle()
+    await type("w")
+    #expect(selection.location == 4)
+    await bold()
+    #expect(text == "one **two** three\n")
+    #expect(controller.textView.mode == .normal)
+    // vim's keys still work, and u takes the change back
+    await type("u")
+    #expect(text == "one two three\n")
+    #expect(controller.textView.mode == .normal)
+    await type("x")
+    #expect(text.hasPrefix("one "))
+    #expect(text.count == 13)
+  }
+
+  @Test func inVimVisualModeFormattingTakesTheSelectionAndLeavesNormalMode() async {
+    await start("one two three\n", selecting: NSRange(location: 0, length: 0))
+    controller.toggleVim()
+    await settle()
+    await type("wwve")
+    #expect(controller.textView.mode == .visual)
+    await italic()
+    #expect(text == "one two *three*\n")
+    #expect(controller.textView.mode == .normal)
+    await type("0iA ")
+    #expect(controller.textView.mode == .insert)
+    #expect(text == "A one two *three*\n")
+    await escape()
+    await type("u")
+    #expect(text == "one two *three*\n")
+    await type("u")
+    #expect(text == "one two three\n")
+  }
+
+  @Test func inVimInsertModeFormattingIsAsWithoutVim() async {
+    await start("one two\n", selecting: NSRange(location: 0, length: 0))
+    controller.toggleVim()
+    await settle()
+    await type("A ")
+    await strikethrough()
+    #expect(text == "one two ~~~~\n")
+    #expect(controller.textView.mode == .insert)
+    await type("s")
+    #expect(text == "one two ~~s~~\n")
+  }
+}

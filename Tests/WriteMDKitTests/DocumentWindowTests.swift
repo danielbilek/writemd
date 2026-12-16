@@ -357,21 +357,22 @@ import VimMode
     let app = WriteMDApp(store: store)
     store.addRecentFile(path: "/tmp/a.md")
     let menu = app.makeMenu()
-    #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "View", "Window"])
+    #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "Format", "View", "Window"])
     func titles(_ index: Int) -> [String] { menu.items[index].submenu!.items.map { $0.isSeparatorItem ? "-" : $0.title } }
     #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
     #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "-", "Close", "Save", "Save As..."])
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
-    #expect(titles(3) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "-", "Toggle Full Screen"])
-    #expect(titles(4) == ["Minimize", "Zoom", "-", "Bring All to Front"])
+    #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
+    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "-", "Toggle Full Screen"])
+    #expect(titles(5) == ["Minimize", "Zoom", "-", "Bring All to Front"])
     let recent = menu.items[1].submenu!.items[3].submenu!.items
     #expect(menu.items[1].submenu!.items[5].keyEquivalent == "w")
     #expect(recent.map { $0.isSeparatorItem ? "-" : $0.title } == ["1  a.md", "-", "Clear Recent Files"])
     let profiles = menu.items[0].submenu!.items[4].submenu!.items
     #expect(profiles.map(\.title) == ["Default"])
     #expect(profiles[0].state == .on)
-    let view = menu.items[3].submenu!.items
+    let view = menu.items[4].submenu!.items
     #expect(view[0].keyEquivalent == "/")
     #expect(view[1].keyEquivalent == "p")
     #expect(view[2].keyEquivalent == "v" && view[2].keyEquivalentModifierMask == [.command, .shift])
