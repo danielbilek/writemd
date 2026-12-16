@@ -50,6 +50,22 @@ final class SwiftVimDriver: VimDriver, VimHost {
   var followsVim: Bool { true }
   func ex(_ command: String) { Vim.shared.handleEx(editor, command) }
 
+  // Write.md: an editor's typing, recorded for `.` and macros as typed (Vim.recordTyped)
+  enum Typed { case pair(String), stepOver, partnerRemoved }
+  func recordTyped(_ typed: Typed) {
+    switch typed {
+    case .pair(let pair):
+      Vim.shared.recordTyped([.textAt(pair, (pair as NSString).length - 1)], replacingNextChange: true)
+    case .stepOver:
+      // nothing put in, the cursor moved on by one
+      Vim.shared.recordTyped([.textAt("", -1)], replacingNextChange: false)
+    case .partnerRemoved:
+      let delete = KeyEvent(key: "Delete", code: "Delete", ctrlKey: false, altKey: false, metaKey: false, shiftKey: false)
+      Vim.shared.recordTyped([.key(InsertModeKey("Delete", delete))], replacingNextChange: false)
+    }
+  }
+  func endTypedKey() { Vim.shared.endTypedKey() }
+
   // MARK: the engine calls the view
 
   func text() -> String { view.string }

@@ -190,6 +190,12 @@ extension Vim {
             lastChange.changes = InsertChanges()
             lastChange.maybeReset = false
           }
+          // Write.md: a change the editor made for a typed key, recorded as what the key did
+          if let recorded = lastChange.nextChangeRecordedAs, change.origin == "+input" {
+            lastChange.nextChangeRecordedAs = nil
+            recorded.forEach(lastChange.changes.append)
+            text = ""
+          }
           if !text.isEmpty {
             if cm.state.overwrite && !text.includes("\n") {
               lastChange.changes.append(.textAt(text, nil))
@@ -222,6 +228,8 @@ extension Vim {
       let lastChange = macroModeState.lastInsertModeChanges
       if lastChange.expectCursorActivityForChange {
         lastChange.expectCursorActivityForChange = false
+      } else if lastChange.keepThroughMove {
+        lastChange.keepThroughMove = false
       } else {
         lastChange.maybeReset = true
         vim.insertEnd?.clear()
@@ -271,6 +279,30 @@ extension Vim {
       }
       lastChange.changes.append(.key(InsertModeKey(keyName, e)))
     }
+  }
+
+  /// Write.md: what an editor did for a key typed in insert mode beyond the text and the cursor AppKit reports, recorded
+  /// for `.` and macros as the key's own doing. `replacingNextChange` puts `changes` in place of the next typed change
+  /// (a pair put in with the caret between); otherwise they are added now (a closing character stepped over, the
+  /// partner of a pair taken with its opener).
+  func recordTyped(_ changes: [InsertChange], replacingNextChange: Bool) {
+    let macroModeState = vimGlobalState.macroModeState
+    guard !macroModeState.isPlaying else { return }
+    let lastChange = macroModeState.lastInsertModeChanges
+    lastChange.keepThroughMove = true
+    if replacingNextChange { lastChange.nextChangeRecordedAs = changes; return }
+    if lastChange.maybeReset == true {
+      lastChange.changes = InsertChanges()
+      lastChange.maybeReset = false
+    }
+    changes.forEach(lastChange.changes.append)
+  }
+
+  /// Write.md: a typed key is over; what `recordTyped` set up for it is not carried to the next.
+  func endTypedKey() {
+    let lastChange = vimGlobalState.macroModeState.lastInsertModeChanges
+    lastChange.keepThroughMove = false
+    lastChange.nextChangeRecordedAs = nil
   }
 
   /// repeatForInsert: called by exitInsertMode, to repeat an insert made with a count.

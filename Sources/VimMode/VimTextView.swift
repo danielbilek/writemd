@@ -219,22 +219,37 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
       engineReplace(range.location, NSMaxRange(range), text)
       setSelectedRange(NSRange(location: selection.location, length: 0))
     } else {
+      // not typing: vim's `.` does not put it in again as typed text
+      commandChange = true
       insertText(text, replacementRange: range)
+      commandChange = false
       setSelectedRange(selection)
     }
     vimUndo.cut()
     inEvent -= 1
     flush()
   }
+  private var commandChange = false
 
   /// Write.md: true while a key is being handled, by vim or by AppKit: what is inserted now was typed.
   public var isHandlingKey: Bool { inKey > 0 }
 
   /// Write.md: the caret was moved on to `location` as part of typing, over a closing bracket the editor put in. The next
-  /// key typed there is in the same step of undo as the typing before it.
-  public func caretMovedByTyping(to location: Int) {
-    guard let last = lastTyped else { return }
-    lastTyped = (last.from, max(last.to, location), last.at)
+  /// key typed there is in the same step of undo as the typing before it, and vim's `.` repeats it as a step over.
+  public func caretSteppedOver(to location: Int) {
+    if let last = lastTyped { lastTyped = (last.from, max(last.to, location), last.at) }
+    if isInserting { (driver as? SwiftVimDriver)?.recordTyped(.stepOver) }
+  }
+
+  /// Write.md: the change about to be made for the key typed is `pair`, an opening character and its partner, with the
+  /// caret to go between them: vim's `.` repeats it so.
+  public func typingPutsInPair(_ pair: String) {
+    if isInserting { (driver as? SwiftVimDriver)?.recordTyped(.pair(pair)) }
+  }
+
+  /// Write.md: backspace took the partner after the caret with the opening character before it: vim's `.` repeats it.
+  public func typingRemovedPartner() {
+    if isInserting { (driver as? SwiftVimDriver)?.recordTyped(.partnerRemoved) }
   }
 
   @objc open func undo(_ sender: Any?) { menuUndo(redo: false) }
@@ -337,6 +352,7 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
     if !handled && (isInserting || VimTextView.isDeadKey(event)) { super.keyDown(with: event) }
     inEvent -= 1
     flush()
+    (driver as? SwiftVimDriver)?.endTypedKey()
     if !isInserting { vimUndo.cut() }
   }
 
@@ -451,7 +467,7 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
     let text = (textStorage.string as NSString).substring(with: editedRange)
     onEdit?(NSRange(location: editedRange.location, length: editedRange.length - delta), text)
     guard let driver else { return }
-    let origin = engineCall > 0 ? "" : markingText ? "*compose" : "+input"
+    let origin = engineCall > 0 ? "" : markingText ? "*compose" : commandChange ? "+command" : "+input"
     driver.applyChange(editedRange.location, editedRange.length - delta, text, origin)
     if engineCall == 0 { scheduleFlush() }
   }

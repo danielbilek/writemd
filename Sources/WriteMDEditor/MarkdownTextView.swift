@@ -415,13 +415,13 @@ open class MarkdownTextView: VimTextView {
   }
 
   /// Backspace straight after a list's mark or a quote's takes the mark away, not one space of it. Straight after an
-  /// opening bracket or quote, with its partner just after the caret, it takes both.
+  /// opening bracket or quote the editor put in with its partner, the two untouched, it takes both.
   open override func deleteBackward(_ sender: Any?) {
     let selection = selectedRange()
     let text = string as NSString
-    if selection.length == 0, selection.location > 0, selection.location < text.length, !hasMarkedText(), !hasVim || isInserting,
-       let partner = Self.pairs[text.character(at: selection.location - 1)], partner == text.character(at: selection.location),
-       !Self.isQuote(partner) || !isInCode(at: selection.location) {
+    if selection.length == 0, selection.location > 0, !hasMarkedText(), !hasVim || isInserting,
+       typedPairs.contains(where: { $0.open == selection.location - 1 && $0.close == selection.location }) {
+      typingRemovedPartner()
       insertText("", replacementRange: NSRange(location: selection.location - 1, length: 2))
       return
     }
@@ -450,6 +450,8 @@ open class MarkdownTextView: VimTextView {
   /// Typed over a selection, these Markdown marks go on both sides of it, as the brackets and quotes of `pairs` do.
   /// Typed alone, they are only themselves.
   static let wrappingMarks: Set<unichar> = [0x2A, 0x5F, 0x60, 0x7E, 0x3D]   // * _ ` ~ =
+  /// After these a quote ends something, or is in a word ("don't", 5", **Bob**'s): it is put in alone.
+  static let closingBeforeQuote: Set<unichar> = [0x29, 0x5D, 0x7D, 0x2A, 0x5F, 0x7E, 0x60]   // ) ] } * _ ~ `
   static func isQuote(_ unit: unichar) -> Bool { unit == 0x22 || unit == 0x27 }
   static func isClosingBracket(_ unit: unichar) -> Bool { unit == 0x29 || unit == 0x5D || unit == 0x7D }
 
@@ -469,6 +471,32 @@ open class MarkdownTextView: VimTextView {
     return ticks % 2 == 1
   }
 
+  /// The pairs the editor put in as they were typed, the places of the opening character and its partner, followed
+  /// through later changes. Only these are stepped over and taken by backspace, and only while the caret is between
+  /// them: a pair is forgotten once the caret leaves it or either character is changed.
+  private var typedPairs: [(open: Int, close: Int)] = []
+
+  /// Follows the typed pairs through a change of `removed` units at `location` to `inserted` units.
+  private func remapTypedPairs(location: Int, removed: Int, inserted: Int) {
+    guard !typedPairs.isEmpty else { return }
+    func map(_ position: Int) -> Int? {
+      if position < location { return position }
+      if position >= location + removed { return position + inserted - removed }
+      return nil
+    }
+    typedPairs = typedPairs.compactMap { pair in
+      guard let open = map(pair.open), let close = map(pair.close) else { return nil }
+      return (open, close)
+    }
+  }
+
+  open override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+    super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    guard !typedPairs.isEmpty else { return }
+    let selection = selectedRange()
+    typedPairs.removeAll { selection.location <= $0.open || NSMaxRange(selection) > $0.close }
+  }
+
   /// Whether the key being handled was pressed while text was marked.
   private var keyStartedComposed = false
 
@@ -479,39 +507,48 @@ open class MarkdownTextView: VimTextView {
   }
 
   /// A character typed with a key (never an input method's text, nor text put in any other way): an opening bracket or
-  /// quote with its partner, a closing one stepped over, a bracket, quote or Markdown mark around the selection. False
-  /// when it is to be put in as it is.
+  /// quote with its partner, a partner the editor put in stepped over, a bracket, quote or Markdown mark around the
+  /// selection. False when it is to be put in as it is.
   private func typePair(_ typed: String, replacementRange: NSRange) -> Bool {
-    guard isHandlingKey, !keyStartedComposed, !hasMarkedText(), !hasVim || isInserting, isEditable, selectedRanges.count == 1,
+    guard isHandlingKey, !hasMarkedText(), !hasVim || isInserting, isEditable, selectedRanges.count == 1,
           typed.utf16.count == 1, let unit = typed.utf16.first else { return false }
     let selection = selectedRange()
     guard replacementRange.location == NSNotFound || replacementRange == selection else { return false }
     let text = self.string as NSString
+    let location = selection.location
+    // a partner the editor put in, typed next to it: the caret steps over it. This one also for a key that ended an
+    // input method's syllable (Korean: the syllable is marked until the next key).
+    if selection.length == 0, location < text.length, text.character(at: location) == unit,
+       typedPairs.contains(where: { $0.close == location }) {
+      setSelectedRange(NSRange(location: location + 1, length: 0))
+      caretSteppedOver(to: location + 1)
+      return true
+    }
+    // a key pressed while text was marked is part of that composition: nothing it opens is paired
+    guard !keyStartedComposed else { return false }
     if selection.length > 0 {
       // asked for by selecting first, so quotes wrap in code too
       guard Self.wrappingMarks.contains(unit) || Self.pairs[unit] != nil else { return false }
       // a step of undo of its own, as the Format menu's, however the selection was made
       let closing = Self.pairs[unit].map { String(utf16CodeUnits: [$0], count: 1) } ?? typed
       replaceAsCommand(selection, with: typed + text.substring(with: selection) + closing,
-                       selecting: NSRange(location: selection.location + 1, length: selection.length))
+                       selecting: NSRange(location: location + 1, length: selection.length))
       return true
     }
-    let location = selection.location
-    let next: unichar? = location < text.length ? text.character(at: location) : nil
-    let quoteInCode = Self.isQuote(unit) && isInCode(at: location)
-    if next == unit, Self.isClosingBracket(unit) || Self.isQuote(unit), !quoteInCode {
-      setSelectedRange(NSRange(location: location + 1, length: 0))
-      caretMovedByTyping(to: location + 1)
-      return true
-    }
-    guard let partner = Self.pairs[unit], !quoteInCode else { return false }
+    guard let partner = Self.pairs[unit], !(Self.isQuote(unit) && isInCode(at: location)) else { return false }
     // only where nothing would be closed off by it: before a space, the line's end or a closing bracket
+    let next: unichar? = location < text.length ? text.character(at: location) : nil
     if let next, !Self.isClosingBracket(next), !(Unicode.Scalar(next).map(CharacterSet.whitespacesAndNewlines.contains) ?? false) {
       return false
     }
-    // a quote after a letter or digit closes something or is in a word ("don't", 5"): only itself
-    if Self.isQuote(unit), location > 0, Self.isWordCharacter(text.character(at: location - 1)) { return false }
-    super.insertText(typed + String(utf16CodeUnits: [partner], count: 1), replacementRange: selection)
+    if Self.isQuote(unit), location > 0 {
+      let before = text.character(at: location - 1)
+      if Self.isWordCharacter(before) || Self.closingBeforeQuote.contains(before) { return false }
+    }
+    let pair = typed + String(utf16CodeUnits: [partner], count: 1)
+    typingPutsInPair(pair)
+    super.insertText(pair, replacementRange: selection)
+    typedPairs.append((location, location + 1))
     setSelectedRange(NSRange(location: location + 1, length: 0))
     return true
   }
@@ -531,22 +568,25 @@ open class MarkdownTextView: VimTextView {
       }
     }
 
-    /// The characters the mark can be written with: emphasis with * or _.
-    func isMarkCharacter(_ unit: unichar) -> Bool {
+    /// The style of a span of this format, as the highlighter finds it.
+    var style: MarkdownStyle {
       switch self {
-      case .bold, .italic: unit == 0x2A || unit == 0x5F
-      case .strikethrough: unit == 0x7E
-      case .code: unit == 0x60
+      case .bold: .strong
+      case .italic: .emphasis
+      case .strikethrough: .strikethrough
+      case .code: .monospace
       }
     }
 
-    /// Given runs of a mark's character `before` and `after` the text, how many on each side are this format's own, or
-    /// nil when it is not there. `***` is bold and italic both, so bold takes two of three and italic one.
-    func marks(before: Int, after: Int) -> Int? {
+    /// Whether the marks just before and just after an empty place are this format's own, an empty pair: `**|**`.
+    func isEmptyPair(before: String, after: String) -> Bool {
       switch self {
-      case .bold, .strikethrough: before >= 2 && after >= 2 ? 2 : nil
-      case .italic: before % 2 == 1 && after % 2 == 1 ? 1 : nil
-      case .code: before == after && before > 0 ? before : nil
+      case .bold: return (before.hasSuffix("**") && after.hasPrefix("**")) || (before.hasSuffix("__") && after.hasPrefix("__"))
+      case .italic:
+        return (before.hasSuffix("*") && after.hasPrefix("*") && !(before.hasSuffix("**") && after.hasPrefix("**")))
+          || (before.hasSuffix("_") && after.hasPrefix("_") && !(before.hasSuffix("__") && after.hasPrefix("__")))
+      case .strikethrough: return before.hasSuffix("~~") && after.hasPrefix("~~")
+      case .code: return before.hasSuffix("`") && after.hasPrefix("`")
       }
     }
   }
@@ -556,106 +596,214 @@ open class MarkdownTextView: VimTextView {
   @objc open func formatStrikethrough(_ sender: Any?) { toggle(.strikethrough) }
   @objc open func formatInlineCode(_ sender: Any?) { toggle(.code) }
 
-  /// The text a command of the Format menu acts on, and where the caret is in it when it is the word under the caret
-  /// (nil when it is a selection). With vim in visual mode it is vim's selection, and in normal mode the word under
-  /// its cursor, or nothing when the cursor is not on a word.
-  private func formattingTarget() -> (range: NSRange, caret: Int?)? {
+  /// What a command of the Format menu acts on, and the caret's place when it is the word under the caret or the caret
+  /// alone (nil for a selection). A selection is taken line by line, each line's part without its list, quote or
+  /// heading marks, its line break or the spaces at its ends; vim's selection in visual mode likewise, block by block
+  /// line. In vim's normal mode it is the word under the cursor, or nothing when the cursor is not on a word.
+  private func formattingTarget() -> (parts: [NSRange], caret: Int?)? {
     let text = string as NSString
     let selection = selectedRange()
-    if hasVim, !isInserting {
-      if mode.isVisual {
-        var range = selection
-        while range.length > 0, MarkdownHighlighter.isLineBreak(text.character(at: NSMaxRange(range) - 1)) { range.length -= 1 }
-        return range.length > 0 ? (range, nil) : nil
-      }
+    if hasVim, !isInserting, !mode.isVisual {
       let cursor = blockCursorOffset ?? selection.location
-      guard cursor < text.length, Self.isWordCharacter(text.character(at: cursor)) else { return nil }
-      return (word(around: cursor), cursor)
+      guard cursor < text.length, isInWord(cursor) else { return nil }
+      return ([word(around: cursor)], cursor)
     }
-    if selection.length > 0 { return (selection, nil) }
-    let at = selection.location
-    if at > 0, at < text.length, Self.isWordCharacter(text.character(at: at - 1)), Self.isWordCharacter(text.character(at: at)) {
-      return (word(around: at), at)
+    if selection.length == 0, selectedRanges.count == 1 {
+      let at = selection.location
+      if isInWord(at - 1), isInWord(at) { return ([word(around: at)], at) }
+      return ([selection], at)
     }
-    return (selection, nil)
+    var parts: [NSRange] = []
+    for value in selectedRanges {
+      let range = value.rangeValue
+      guard range.length > 0 else { continue }
+      var at = range.location
+      while at < NSMaxRange(range) {
+        let line = text.lineRange(for: NSRange(location: at, length: 0))
+        var end = NSMaxRange(line)
+        while end > line.location, MarkdownHighlighter.isLineBreak(text.character(at: end - 1)) { end -= 1 }
+        var part = NSIntersectionRange(range, NSRange(location: line.location, length: end - line.location))
+        if range.location == part.location || part.length > 0 {
+          let contentStart = line.location + markLength(ofLine: text.substring(with: NSRange(location: line.location, length: end - line.location)))
+          if part.location < contentStart { part = NSIntersectionRange(part, NSRange(location: contentStart, length: max(0, end - contentStart))) }
+        }
+        while part.length > 0, Self.isSpace(text.character(at: part.location)) { part.location += 1; part.length -= 1 }
+        while part.length > 0, Self.isSpace(text.character(at: NSMaxRange(part) - 1)) { part.length -= 1 }
+        if part.length > 0 { parts.append(part) }
+        at = NSMaxRange(line)
+      }
+    }
+    return parts.isEmpty ? nil : (parts, nil)
   }
 
-  /// The word with the character at `location` or just before it in it. An apostrophe between letters is part of it.
-  private func word(around location: Int) -> NSRange {
+  private static func isSpace(_ unit: unichar) -> Bool { unit == 0x20 || unit == 0x09 }
+
+  /// How long a line's list, quote and heading marks are, with the spaces after them.
+  private func markLength(ofLine line: String) -> Int {
+    let prefix = Self.prefix(of: line)?.length ?? 0
+    let rest = (line as NSString).substring(from: prefix)
+    if let heading = rest.prefixMatch(of: /#{1,6}(?:[ \t]+|$)/) { return prefix + String(heading.0).utf16.count }
+    return prefix
+  }
+
+  /// A letter or digit, or an apostrophe or underscore between two, which are part of a word (don't, foo_bar).
+  private func isInWord(_ index: Int) -> Bool {
     let text = string as NSString
-    func isWord(_ index: Int) -> Bool {
-      guard index >= 0, index < text.length else { return false }
-      let unit = text.character(at: index)
-      if unit == 0x27 || unit == 0x2019 { return isWord(index - 1) && index + 1 < text.length && Self.isWordCharacter(text.character(at: index + 1)) }
-      return Self.isWordCharacter(unit)
+    guard index >= 0, index < text.length else { return false }
+    let unit = text.character(at: index)
+    if unit == 0x27 || unit == 0x2019 || unit == 0x5F {
+      return index > 0 && index + 1 < text.length && Self.isWordCharacter(text.character(at: index - 1))
+        && Self.isWordCharacter(text.character(at: index + 1))
     }
+    return Self.isWordCharacter(unit)
+  }
+
+  /// The word with the character at `location` or just before it in it.
+  private func word(around location: Int) -> NSRange {
     var start = location, end = location
-    while isWord(start - 1) { start -= 1 }
-    while isWord(end) { end += 1 }
+    while isInWord(start - 1) { start -= 1 }
+    while isInWord(end) { end += 1 }
     return NSRange(location: start, length: end - start)
   }
 
-  /// Puts a format's marks around the target, or takes them off when they are there already: inside a selection at
-  /// its ends, or just outside it. The same text stays selected, and the caret stays on its letter in a word.
+  /// Puts a format's marks around each part of the target, or takes them off when every part has them already: as
+  /// marks at a selection's ends that pair, or as a span of that format the part is in, as the highlighter reads it.
+  /// The same text stays selected, and the caret stays on its letter. One step of undo.
   private func toggle(_ format: InlineFormat) {
-    guard isEditable, let (range, caret) = formattingTarget() else { return }
+    guard isEditable, let (parts, caret) = formattingTarget() else { return }
     let text = string as NSString
-    let content = text.substring(with: range) as NSString
-    // marks inside the selection, at its ends
-    if content.length > 1, format.isMarkCharacter(content.character(at: 0)), content.character(at: content.length - 1) == content.character(at: 0) {
-      let unit = content.character(at: 0)
-      var before = 0, after = 0
-      while before < content.length, content.character(at: before) == unit { before += 1 }
-      while after < content.length, content.character(at: content.length - 1 - after) == unit { after += 1 }
-      if before < content.length, let count = format.marks(before: before, after: after) {
-        let inner = content.substring(with: NSRange(location: count, length: content.length - 2 * count))
-        replaceAsCommand(range, with: inner, selecting: NSRange(location: range.location, length: (inner as NSString).length))
-        return
+    var spansByLine: [Int: [MarkdownHighlighter.Span]] = [:]
+    func spans(at location: Int) -> [MarkdownHighlighter.Span] {
+      guard !lines.isEmpty else { return [] }
+      let index = lineIndex(at: location, in: lines)
+      if let found = spansByLine[index] { return found }
+      let found = MarkdownHighlighter.spans(text, lines: lines, line: index).filter { $0.style == format.style }
+      spansByLine[index] = found
+      return found
+    }
+    /// The span of this format that a part is already in, with its marks at the part's ends or around it.
+    func existing(_ part: NSRange) -> MarkdownHighlighter.Span? {
+      let found = spans(at: part.location)
+      if let exact = found.first(where: { $0.open.location == part.location && NSMaxRange($0.close) == NSMaxRange(part) }) { return exact }
+      return found.filter { $0.content.location <= part.location && NSMaxRange(part) <= NSMaxRange($0.content) }
+        .min { $0.content.length < $1.content.length }
+    }
+    var edits: [(range: NSRange, text: String)] = []
+    let found = parts.map(existing)
+    if parts.count == 1, parts[0].length == 0, found[0] == nil {
+      // the caret alone: an empty pair there comes out, else one goes in
+      let at = parts[0].location, length = format.mark.utf16.count
+      let before = text.substring(with: NSRange(location: max(0, at - 2), length: min(2, at)))
+      let after = text.substring(with: NSRange(location: at, length: min(2, text.length - at)))
+      if format.isEmptyPair(before: before, after: after) {
+        let mark = format == .italic || format == .code ? 1 : 2
+        replaceAsCommand(NSRange(location: at - mark, length: 2 * mark), with: "", selecting: NSRange(location: at - mark, length: 0))
+      } else {
+        replaceAsCommand(parts[0], with: format.mark + format.mark, selecting: NSRange(location: at + length, length: 0))
+      }
+      return
+    }
+    if found.allSatisfy({ $0 != nil }) {
+      var seen = Set<Int>()
+      for span in found.compactMap({ $0 }) where seen.insert(span.open.location).inserted {
+        edits.append((span.open, ""))
+        edits.append((span.close, ""))
+      }
+    } else {
+      for (part, span) in zip(parts, found) where span == nil {
+        edits.append((NSRange(location: part.location, length: 0), format.mark))
+        edits.append((NSRange(location: NSMaxRange(part), length: 0), format.mark))
       }
     }
-    // marks just outside it
-    if range.location > 0, format.isMarkCharacter(text.character(at: range.location - 1)) {
-      let unit = text.character(at: range.location - 1)
-      var before = 0, after = 0
-      while range.location - 1 - before >= 0, text.character(at: range.location - 1 - before) == unit { before += 1 }
-      while NSMaxRange(range) + after < text.length, text.character(at: NSMaxRange(range) + after) == unit { after += 1 }
-      if let count = format.marks(before: before, after: after) {
-        let whole = NSRange(location: range.location - count, length: range.length + 2 * count)
-        let selected = caret.map { NSRange(location: $0 - count, length: 0) } ?? NSRange(location: range.location - count, length: range.length)
-        replaceAsCommand(whole, with: content as String, selecting: selected)
-        return
-      }
+    edits.sort { $0.range.location < $1.range.location || ($0.range.location == $1.range.location && $0.range.length < $1.range.length) }
+    let from = edits.first!.range.location, to = edits.map { NSMaxRange($0.range) }.max()!
+    var replacement = "", at = from
+    for edit in edits {
+      replacement += text.substring(with: NSRange(location: at, length: edit.range.location - at)) + edit.text
+      at = NSMaxRange(edit.range)
     }
-    let mark = format.mark, length = mark.utf16.count
-    let selected = caret.map { NSRange(location: $0 + length, length: 0) } ?? NSRange(location: range.location + length, length: range.length)
-    replaceAsCommand(range, with: mark + (content as String) + mark, selecting: selected)
+    replacement += text.substring(with: NSRange(location: at, length: to - at))
+    /// A place in the text as it will be. Marks put in at the place itself go before it, unless it is the end of a part.
+    func map(_ position: Int, isEnd: Bool) -> Int {
+      var moved = position
+      for edit in edits {
+        let length = (edit.text as NSString).length
+        if edit.range.length == 0 {
+          if edit.range.location < position || (edit.range.location == position && !isEnd) { moved += length }
+        } else if position >= NSMaxRange(edit.range) {
+          moved -= edit.range.length
+        } else if position > edit.range.location {
+          moved -= position - edit.range.location
+        }
+      }
+      return moved
+    }
+    let selected: NSRange
+    if let caret {
+      selected = NSRange(location: map(caret, isEnd: false), length: 0)
+    } else {
+      let start = map(parts.first!.location, isEnd: false), end = map(NSMaxRange(parts.last!), isEnd: true)
+      selected = NSRange(location: start, length: max(0, end - start))
+    }
+    replaceAsCommand(NSRange(location: from, length: to - from), with: replacement, selecting: selected)
   }
 
   /// The selected text, or the word under the caret, as a link's text: `[text](|)` with the caret in the parentheses,
   /// or with the web address on the clipboard as the link's target, `[text](address)` with the text selected. With
   /// nothing selected, the caret goes between the brackets when there is an address and between the parentheses when
-  /// there is none.
+  /// there is none. The clipboard is only read when the system says it holds a web address, so that asking does not
+  /// show the paste alert for anything else.
   @objc open func formatLink(_ sender: Any?) {
-    guard isEditable, let (range, _) = formattingTarget() else { return }
+    guard isEditable else { return }
+    let pasteboard = VimTextView.pasteboard
+    if #available(macOS 15.4, *), Self.asksBeforeReading(pasteboard) {
+      // the pasteboard is only asked, not changed, from here and from the main thread
+      nonisolated(unsafe) let board = pasteboard
+      Task { @MainActor [weak self] in
+        let found = (try? await board.detectedPatterns(for: [\NSPasteboard.DetectedValues.probableWebURL])) ?? []
+        self?.makeLink(address: found.contains(\NSPasteboard.DetectedValues.probableWebURL) ? Self.webAddress(on: board) : nil)
+      }
+    } else {
+      makeLink(address: Self.webAddress(on: pasteboard))
+    }
+  }
+
+  /// Whether the clipboard is asked what it holds before it is read: unless the person let the app read it always. The
+  /// tests ask it always.
+  static var asksBeforeReading: (NSPasteboard) -> Bool = { pasteboard in
+    if #available(macOS 15.4, *) { return pasteboard.accessBehavior != .alwaysAllow }
+    return false
+  }
+
+  private func makeLink(address: String?) {
+    guard isEditable, let (parts, _) = formattingTarget() else { return }
+    let range = NSUnionRange(parts.first!, parts.last!)
     let label = (string as NSString).substring(with: range)
     let length = (label as NSString).length
-    if let address = Self.webAddress(on: VimTextView.pasteboard) {
+    if let address {
       replaceAsCommand(range, with: "[\(label)](\(address))", selecting: NSRange(location: range.location + 1, length: length))
     } else {
       replaceAsCommand(range, with: "[\(label)]()", selecting: NSRange(location: range.location + length + 3, length: 0))
     }
   }
 
-  /// The clipboard's text when it is one web or mail address and nothing else.
+  /// The clipboard's text when it is one web or mail address and nothing else, ready for a link's parentheses: in angle
+  /// brackets when its own parentheses do not pair, which would end the link early.
   static func webAddress(on pasteboard: NSPasteboard) -> String? {
     guard let text = pasteboard.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
-          text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, let url = URL(string: text),
-          let scheme = url.scheme?.lowercased() else { return nil }
+          text.rangeOfCharacter(from: .whitespacesAndNewlines) == nil, !text.contains("<"), !text.contains(">"),
+          let url = URL(string: text), let scheme = url.scheme?.lowercased() else { return nil }
     switch scheme {
-    case "http", "https", "ftp": return url.host?.isEmpty == false ? text : nil
-    case "mailto": return text.count > 7 ? text : nil
+    case "http", "https", "ftp": guard url.host?.isEmpty == false else { return nil }
+    case "mailto": guard text.count > 7 else { return nil }
     default: return nil
     }
+    var depth = 0, balanced = true
+    for character in text {
+      if character == "(" { depth += 1 }
+      if character == ")" { depth -= 1; if depth < 0 { balanced = false } }
+    }
+    return balanced && depth == 0 ? text : "<\(text)>"
   }
 
   open override func mouseDown(with event: NSEvent) {
@@ -939,6 +1087,7 @@ open class MarkdownTextView: VimTextView {
                           range editedRange: NSRange, changeInLength delta: Int) {
     guard editedMask.contains(.editedCharacters) else { return }
     remapCorrections(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
+    remapTypedPairs(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     // what was stale before this change, moved with the text
     if var stale = staleStyles {
       let oldEnd = editedRange.location + editedRange.length - delta

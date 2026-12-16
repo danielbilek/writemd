@@ -254,6 +254,11 @@ final class InsertModeChanges {
   var maybeReset: Bool?
   var ignoreCount: Int?
   var repeatOverride: Int?
+  /// Write.md: what the next typed change is recorded as, in place of its text (a pair put in with the caret between).
+  var nextChangeRecordedAs: [InsertChange]?
+  /// Write.md: the cursor moved as part of a key typed (a closing character stepped over): not a jump that starts
+  /// the recording again.
+  var keepThroughMove = false
   /// createInsertModeChanges(c): the same list as `c`'s.
   init(_ c: InsertModeChanges? = nil) {
     changes = c?.changes ?? InsertChanges()
