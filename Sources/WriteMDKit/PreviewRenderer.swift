@@ -218,6 +218,11 @@ struct PreviewRenderer {
     return (style, ((height - natural) / 2).rounded(.down))
   }
 
+  /// The pictures a text shows, as its rendering asks for them, found by reading the text without setting it.
+  func pictures(in markdown: String) -> [URL] {
+    blocks(of: markdown, source: PreviewSource(markdown)).flatMap { $0.pieces.compactMap(\.image) }
+  }
+
   func render(_ markdown: String) -> NSAttributedString {
     let out = NSMutableAttributedString()
     let source = PreviewSource(markdown)
@@ -827,6 +832,18 @@ final class PreviewImages {
   /// For the tests: how many times a picture was read, and how many are kept.
   private(set) var reads = 0
   var keptForTests: Int { entries.count }
+  /// How many pictures are being read now, which printing waits for.
+  var readingCount: Int { reading.count }
+
+  /// The pictures `other` has read, shared as they are, decoded: printing starts from what the window shows.
+  func adopt(from other: PreviewImages) {
+    for (url, entry) in other.entries where entries[url] == nil {
+      guard case .loaded = entry.state else { continue }
+      var shared = entry
+      shared.checking = false
+      entries[url] = shared
+    }
+  }
 
   /// What the Electron app's page was let load a picture from: https, data in the text, or a file on this Mac by its
   /// whole path. A file's address naming another machine is not let through.

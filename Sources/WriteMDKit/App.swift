@@ -347,6 +347,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func reopenClosedFileAction(_ sender: Any?) { reopenClosedFile() }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
   @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
+  @objc func pageSetupAction(_ sender: Any?) { NSApp.runPageLayout(sender) }
+  @objc func printAction(_ sender: Any?) { keyController?.printDocument() }
+  @objc func exportPDFAction(_ sender: Any?) { keyController?.exportAsPDF() }
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
   @objc func togglePreviewAction(_ sender: Any?) { keyController?.togglePreview() }
   @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
@@ -532,6 +535,11 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Close", #selector(NSWindow.performClose(_:)), "w"),   // the window in front, whichever it is
       item("Save", #selector(saveAction(_:)), "s", target: self),
       item("Save As...", #selector(saveAsAction(_:)), "s", [.command, .shift], target: self),
+      .separator(),
+      item("Export as PDF...", #selector(exportPDFAction(_:)), target: self),
+      .separator(),
+      item("Page Setup...", #selector(pageSetupAction(_:)), PrintKeys.pageSetup.key, PrintKeys.pageSetup.modifiers, target: self),
+      item("Print...", #selector(printAction(_:)), PrintKeys.print.key, PrintKeys.print.modifiers, target: self),
     ])
 
     // the Mac's own Find items: each is sent to the text that has the keys, which opens the system's find bar over it
@@ -576,7 +584,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     zoomInWithoutShift.allowsKeyEquivalentWhenHidden = true
     _ = add("View", [
       item("Toggle Split View", #selector(toggleSplitAction(_:)), "/", target: self),
-      item("Toggle Preview", #selector(togglePreviewAction(_:)), "p", target: self),
+      item("Toggle Preview", #selector(togglePreviewAction(_:)), PrintKeys.togglePreview.key, PrintKeys.togglePreview.modifiers, target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
       item(store.outlineShown ? "Hide Outline" : "Show Outline", #selector(toggleOutlineAction(_:)), "o", [.command, .control], target: self),
@@ -602,11 +610,21 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 }
 
 extension WriteMDApp: NSMenuItemValidation {
-  /// Reopen Closed File only while there is a file to reopen, the zoom's items while they would change it; the rest of
-  /// the app's own items always.
+  /// Print and Export as PDF need a window, and none of the three while that window prints; Page Setup with no window
+  /// is the app's.
+  static func printingAllowed(_ action: Selector?, front: DocumentWindowController?) -> Bool {
+    guard let front else { return action == #selector(pageSetupAction(_:)) }
+    return !front.printing.busy
+  }
+
+  /// Reopen Closed File only while there is a file to reopen, Print and Export as PDF while a document window has the
+  /// keys and is not printing already (Page Setup too, while it prints), the zoom's items while they would change
+  /// it; the rest of the app's own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
+    case #selector(printAction(_:)), #selector(exportPDFAction(_:)), #selector(pageSetupAction(_:)):
+      return Self.printingAllowed(item.action, front: keyController)
     case #selector(zoomInAction(_:)): return store.textZoom < SettingsStore.textZoomRange.upperBound
     case #selector(zoomOutAction(_:)): return store.textZoom > SettingsStore.textZoomRange.lowerBound
     case #selector(actualSizeAction(_:)): return store.textZoom != 100

@@ -169,6 +169,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panel.allowedContentTypes = [UTType(filenameExtension: "md")].compactMap { $0 }
     return panel.runModal() == .OK ? panel.url : nil
   }
+  /// Print and Export as PDF in this window: one at a time, and its panels, which the tests answer themselves.
+  let printing = PrintSession()
 
   // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
   private var correctionsTimer: Timer?
@@ -588,7 +590,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// ⌘/: the editor beside the preview, or alone.
   public func toggleSplitView() { setViewMode(viewMode == .split ? .unified : .split) }
-  /// ⌘P: the preview alone, or the editor alone.
+  /// ⌥⌘P: the preview alone, or the editor alone.
   public func togglePreview() { setViewMode(viewMode == .preview ? .unified : .preview) }
 
   private func setViewMode(_ mode: ViewMode) {
