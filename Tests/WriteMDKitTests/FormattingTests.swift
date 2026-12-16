@@ -323,6 +323,19 @@ import Testing
     #expect(text == "[\u{1F600}")
   }
 
+  @Test func aDoubleQuoteAfterALetterOrDigitIsJustItself() async {
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("word\"")
+    #expect(text == "word\"")
+    await type(" 5\"")
+    #expect(text == "word\" 5\"")
+    // a quoted word typed from scratch: the first quote pairs, the second steps over its partner
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("say \"hello\"")
+    #expect(text == "say \"hello\"")
+    #expect(selection == NSRange(location: 11, length: 0))
+  }
+
   @Test func anApostropheAfterALetterIsJustItself() async {
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("don't")
@@ -382,10 +395,32 @@ import Testing
       #expect(text == "a \(mark)\(mark)word\(mark)\(mark) here")
       #expect(selection == NSRange(location: 4, length: 4))
     }
-    // a bracket typed over a selection replaces it, as before
-    await start("a word here", selecting: NSRange(location: 2, length: 4))
+  }
+
+  @Test func aBracketOrQuoteTypedOverASelectionWrapsItAndKeepsItSelected() async {
+    for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("'", "'")] {
+      await start("a word here", selecting: NSRange(location: 2, length: 4))
+      await type(open)
+      #expect(text == "a \(open)word\(close) here")
+      #expect(selection == NSRange(location: 3, length: 4))
+    }
+    // wrapping is asked for, so quotes wrap in code too
+    await start("```\nx = word\n```\n", selecting: NSRange(location: 8, length: 4))
+    await type("\"")
+    #expect(text == "```\nx = \"word\"\n```\n")
+    #expect(selection == NSRange(location: 9, length: 4))
+    await start("a `b word` c", selecting: NSRange(location: 5, length: 4))
+    await type("'")
+    #expect(text == "a `b 'word'` c")
+    // one step of undo, apart from the typing before it
+    await start("", selecting: NSRange(location: 0, length: 0))
+    await type("one two")
+    controller.textView.setSelectedRange(NSRange(location: 4, length: 3))
     await type("(")
-    #expect(text == "a ( here")
+    #expect(text == "one (two)")
+    await undo()
+    #expect(text == "one two")
+    #expect(selection == NSRange(location: 4, length: 3))
   }
 
   @Test func quotesDoNotPairInCodeButBracketsDo() async {
