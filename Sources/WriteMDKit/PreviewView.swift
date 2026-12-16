@@ -10,6 +10,7 @@ nonisolated final class PreviewLayoutManager: NSLayoutManager {
 
   override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
     super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    defer { drawFindMarks(forGlyphRange: glyphsToShow, at: origin) }   // over the boxes and the selection
     guard let storage = textStorage, let container = textContainers.first, let palette, glyphsToShow.length > 0 else { return }
     let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
     let width = container.size.width

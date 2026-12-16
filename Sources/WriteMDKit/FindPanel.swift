@@ -241,10 +241,13 @@ final class FindFieldEditor: NSTextView {
   }
 }
 
-/// What a search found: the matches in order, at most `limit` of them, and whether there were more.
+/// What a search found: the matches in order, at most `limit` of them, and whether there are more before the first of
+/// them and after the last. Past the limit the matches kept are a window on all of them, which Find Next and Find
+/// Previous move along.
 nonisolated struct FindResult: Sendable {
   var ranges: [NSRange] = []
-  var truncated = false
+  var moreBefore = false
+  var moreAfter = false
 }
 
 /// The search, the marks and the replacing, for the text the panel is over.
@@ -268,7 +271,8 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   private(set) var query = ""
   private(set) var matches: [NSRange] = []
   private(set) var current: Int?
-  private var truncated = false
+  /// There are matches before the first kept and after the last (FindResult).
+  private var moreBefore = false, moreAfter = false
   private var invalid = false
   /// The matches are of an older text, or of an older search: searched again before they are used.
   private var stale = true
@@ -277,6 +281,9 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   /// The selection when the panel was opened, put back when it closes on no match.
   private var selectionBefore: NSRange?
   private var generation = 0
+  /// Every change to the text's characters counts one: a search's result is used only if the text is still the one it
+  /// read.
+  private var edits = 0
   private var timer: Timer?
   /// What Replace All just did, shown in place of the count until the next search.
   private var note: String?
@@ -371,6 +378,7 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     // text has the keys (a click put them there, then the menu): the caret stays where the person put it.
     let fromPanel = window?.firstResponder === fieldEditor
     timer?.invalidate()
+    generation += 1   // a search still running is not used: its result would select with the panel closed
     panel.isHidden = true
     unpaint()
     guard let target else { return }
@@ -397,6 +405,8 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     observers = []
     target = textView
     stale = true
+    generation += 1
+    panel.canReplace = textView.isEditable   // the preview is not edited
     if let storage = textView.textStorage {
       observers.append(NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: storage, queue: nil) { [weak self] note in
         guard let storage = note.object as? NSTextStorage, storage.editedMask.contains(.editedCharacters) else { return }
@@ -488,17 +498,58 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     return (query, options.union(.anchorsMatchLines))
   }
 
-  /// Every match of `pattern` in `text`, empty ones left out, at most `limit` of them. Off the main thread.
-  nonisolated static func findAll(in text: String, pattern: String, options: NSRegularExpression.Options, limit: Int) -> FindResult {
+  /// The matches of `pattern` in `text`, empty ones left out, at most `limit` of them: the first ones from `start`, or,
+  /// with `end`, the last ones before it. Off the main thread, or on it for a window moved by Find Next.
+  nonisolated static func findAll(in text: String, pattern: String, options: NSRegularExpression.Options, limit: Int,
+                                  from start: Int = 0, upTo end: Int? = nil) -> FindResult {
     guard let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return FindResult() }
+    let length = (text as NSString).length
+    let lo = min(max(0, start), length), hi = min(max(lo, end ?? length), length)
+    // the text around the part searched is seen by the pattern (a line's start, a word's edge), and its ends are not
+    // taken for the text's
+    let bounds: NSRegularExpression.MatchingOptions = [.withTransparentBounds, .withoutAnchoringBounds]
+    func any(_ range: NSRange) -> Bool {
+      range.length > 0 && regex.firstMatch(in: text, options: bounds, range: range).map { $0.range.length > 0 } == true
+    }
     var result = FindResult()
-    let string = text as NSString
-    regex.enumerateMatches(in: text, options: [], range: NSRange(location: 0, length: string.length)) { match, _, stop in
-      guard let range = match?.range, range.length > 0 else { return }
-      if result.ranges.count == limit { result.truncated = true; stop.pointee = true; return }
-      result.ranges.append(range)
+    if end == nil {
+      regex.enumerateMatches(in: text, options: bounds, range: NSRange(location: lo, length: hi - lo)) { match, _, stop in
+        guard let range = match?.range, range.length > 0 else { return }
+        if result.ranges.count == limit { result.moreAfter = true; stop.pointee = true; return }
+        result.ranges.append(range)
+      }
+      result.moreBefore = any(NSRange(location: 0, length: lo))
+    } else {
+      var all: [NSRange] = []
+      regex.enumerateMatches(in: text, options: bounds, range: NSRange(location: lo, length: hi - lo)) { match, _, _ in
+        if let range = match?.range, range.length > 0 { all.append(range) }
+      }
+      result.ranges = Array(all.suffix(limit))
+      result.moreBefore = all.count > limit || any(NSRange(location: 0, length: lo))
+      result.moreAfter = any(NSRange(location: hi, length: length - hi))
     }
     return result
+  }
+
+  /// The matches from `start`, or the last ones before `end`, searched now in the text as it is.
+  private func window(from start: Int = 0, upTo end: Int? = nil) -> FindResult? {
+    guard let target, let (pattern, options) = pattern else { return nil }
+    return Self.findAll(in: target.string, pattern: pattern, options: options, limit: Self.limit, from: start, upTo: end)
+  }
+
+  private func adopt(_ result: FindResult) {
+    matches = result.ranges
+    moreBefore = result.moreBefore
+    moreAfter = result.moreAfter
+  }
+
+  /// The first match at or after `location`, the window moved there when it is past the matches kept; round to the very
+  /// first when there is none after it.
+  private func firstMatch(atOrAfter location: Int) -> Int {
+    if let index = matches.firstIndex(where: { $0.location >= location }) { return index }
+    if moreAfter, let found = window(from: location), !found.ranges.isEmpty { adopt(found); return 0 }
+    if moreBefore, let found = window(from: 0), !found.ranges.isEmpty { adopt(found) }
+    return 0
   }
 
   private func scheduleSearch(after delay: TimeInterval, select: Bool) {
@@ -533,15 +584,19 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
       finish(Self.findAll(in: text, pattern: pattern, options: options, limit: limit), select: select)
       return
     }
-    let generation = generation
+    let generation = generation, edits = edits
     Task.detached(priority: .userInitiated) { [weak self] in
       let found = FindController.findAll(in: text, pattern: pattern, options: options, limit: limit)
-      await self?.finish(found, select: select, generation: generation)
+      await self?.finish(found, select: select, generation: generation, edits: edits)
     }
   }
 
-  private func finish(_ found: FindResult, select: Bool, generation: Int? = nil) {
+  /// Takes in what a search found. A result from off the main thread is dropped when another search was asked for
+  /// since, when the panel closed, or when the text changed after the copy it read: its places would be wrong.
+  private func finish(_ found: FindResult, select: Bool, generation: Int? = nil, edits: Int? = nil) {
     if let generation, generation != self.generation { return }
+    if let edits, edits != self.edits { return }
+    if generation != nil, !isShown { return }
     let started = ProcessInfo.processInfo.systemUptime
     defer {
       let now = ProcessInfo.processInfo.systemUptime
@@ -549,17 +604,14 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
       lastSearchCost.total = now - searchStarted
     }
     let before = current.flatMap { $0 < matches.count ? matches[$0] : nil }
-    matches = found.ranges
-    truncated = found.truncated
+    adopt(found)
     stale = false
     if matches.isEmpty {
       current = nil
     } else if select {
-      current = matches.firstIndex { $0.location >= anchor } ?? 0
-    } else if let before {
-      current = matches.firstIndex { $0.location >= before.location } ?? 0
+      current = firstMatch(atOrAfter: anchor)
     } else {
-      current = matches.firstIndex { $0.location >= anchor } ?? 0
+      current = firstMatch(atOrAfter: before?.location ?? anchor)
     }
     if select, let current { show(current) }
     paint()
@@ -578,15 +630,31 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     freshen()
     guard !matches.isEmpty else { updateCount(); return }
     let selection = textView.selectedRange()
+    let from = current.flatMap { $0 < matches.count && (isShown || matches[$0] == selection) ? $0 : nil }
     var index: Int
-    if let current, current < matches.count, isShown || matches[current] == selection {
-      index = forward ? current + 1 : current - 1
-    } else if forward {
-      index = matches.firstIndex { $0.location > selection.location } ?? 0
+    if forward {
+      let next = from.map { $0 + 1 } ?? matches.firstIndex { $0.location > selection.location }
+      if let next, next < matches.count {
+        index = next
+      } else {
+        // past the matches kept: on from there, or round to the very first
+        index = firstMatch(atOrAfter: (from.map { matches[$0].location } ?? selection.location) + 1)
+      }
     } else {
-      index = matches.lastIndex { $0.location < selection.location } ?? matches.count - 1
+      let previous = from.map { $0 - 1 } ?? matches.lastIndex { $0.location < selection.location }
+      if let previous, previous >= 0 {
+        index = previous
+      } else {
+        let upTo = from.map { matches[$0].location } ?? selection.location
+        // before the matches kept: back from there, or round to the very last
+        if moreBefore, let found = window(upTo: upTo), !found.ranges.isEmpty {
+          adopt(found)
+        } else if moreAfter, let found = window(upTo: target?.textStorage?.length ?? 0), !found.ranges.isEmpty {
+          adopt(found)
+        }
+        index = matches.count - 1
+      }
     }
-    index = (index + matches.count) % matches.count
     current = index
     note = nil
     show(index)
@@ -598,7 +666,7 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   /// left where it was until the panel closes (a selection drawn over the mark would hide it, and would put vim in
   /// visual mode); with the panel closed (Find Next from the menu) it is selected, as in every Mac app.
   private func show(_ index: Int) {
-    guard let target, index < matches.count else { return }
+    guard let target, index < matches.count, NSMaxRange(matches[index]) <= (target.textStorage?.length ?? 0) else { return }
     let range = matches[index]
     if !isShown { target.setSelectedRange(range) }
     reveal(range)
@@ -610,13 +678,14 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   /// expression. Nil when the match is not one any more.
   private func replacement(at range: NSRange, in text: String) -> String? {
     let template = panel.replaceField.stringValue
-    guard panel.usesRegex else { return template }
     guard let (pattern, options) = pattern, let regex = try? NSRegularExpression(pattern: pattern, options: options) else { return nil }
     let string = text as NSString
-    let match = regex.firstMatch(in: text, options: [.withTransparentBounds],
+    guard NSMaxRange(range) <= string.length else { return nil }
+    // the text at the place is still a match, whether the search is a pattern or plain text
+    let match = regex.firstMatch(in: text, options: [.withTransparentBounds, .withoutAnchoringBounds],
                                  range: NSRange(location: range.location, length: string.length - range.location))
     guard let match, match.range == range else { return nil }
-    return regex.replacementString(for: match, in: text, offset: 0, template: template)
+    return panel.usesRegex ? regex.replacementString(for: match, in: text, offset: 0, template: template) : template
   }
 
   /// Replace: the match the panel is on, then on to the next. One step of undo.
@@ -625,7 +694,7 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     freshen()
     guard let current, current < matches.count else { updateCount(); return }
     let range = matches[current]
-    guard let replacement = replacement(at: range, in: target.string) else { return }
+    guard let replacement = replacement(at: range, in: target.string) else { search(select: false); return }
     apply([range], [replacement], in: target)
     anchor = range.location + (replacement as NSString).length
     search(select: true)
@@ -638,7 +707,8 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     let text = target.string
     let template = panel.replaceField.stringValue
     var ranges: [NSRange] = [], strings: [String] = []
-    regex.enumerateMatches(in: text, options: [], range: NSRange(location: 0, length: (text as NSString).length)) { match, _, _ in
+    regex.enumerateMatches(in: text, options: [.withTransparentBounds, .withoutAnchoringBounds],
+                           range: NSRange(location: 0, length: (text as NSString).length)) { match, _, _ in
       guard let match, match.range.length > 0 else { return }
       ranges.append(match.range)
       strings.append(panel.usesRegex ? regex.replacementString(for: match, in: text, offset: 0, template: template) : template)
@@ -682,6 +752,8 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
       painted = shown
     }
     stale = true
+    edits += 1
+    generation += 1   // a search running now read the text before this change
     guard !applying, isShown, !query.isEmpty else { return }
     note = nil
     scheduleSearch(after: Self.editDelay, select: false)
@@ -696,7 +768,9 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     else if let note { text = note }
     else if query.isEmpty { text = "" }
     else if matches.isEmpty { text = "No results" }
-    else { text = "\((current ?? 0) + 1) of \(matches.count.formatted())\(truncated ? "+" : "")" }
+    // past the limit, after the window was moved on: where it is among them all is not known
+    else if moreBefore { text = "\(Self.limit.formatted())+" }
+    else { text = "\((current ?? 0) + 1) of \(matches.count.formatted())\(moreAfter ? "+" : "")" }
     panel.countLabel.stringValue = text
     panel.countLabel.isHidden = text.isEmpty
   }
@@ -707,7 +781,8 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   // MARK: the marks
 
   /// Every match in the accent colour, faint, and the one the panel is on solid, its letters in the colour that reads on
-  /// it. Only those within a screen of what is shown: a mark costs a little, and thousands of them a second.
+  /// it. Only those within a screen of what is shown: a mark costs a little, and thousands of them a second. The marks
+  /// are a temporary attribute of their own, which the layout manager draws (drawFindMarks).
   private func paint() {
     unpaint()
     guard isShown, let target, let layout = target.layoutManager, let palette, !matches.isEmpty else { return }
@@ -722,11 +797,12 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
       let range = matches[index]
       if NSMaxRange(range) <= length {
         if index == current {
-          layout.addTemporaryAttribute(.backgroundColor, value: palette.accent, forCharacterRange: range)
+          layout.addTemporaryAttribute(.writeMDFindMark, value: palette.accent, forCharacterRange: range)
           layout.addTemporaryAttribute(.foregroundColor, value: palette.accentForeground, forCharacterRange: range)
         } else {
-          layout.addTemporaryAttribute(.backgroundColor, value: soft, forCharacterRange: range)
+          layout.addTemporaryAttribute(.writeMDFindMark, value: soft, forCharacterRange: range)
         }
+        layout.invalidateDisplay(forCharacterRange: range)
       }
       index += 1
     }
@@ -738,8 +814,9 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
     guard let target, let layout = target.layoutManager else { return }
     let range = NSIntersectionRange(shown, NSRange(location: 0, length: target.textStorage?.length ?? 0))
     if range.length > 0 {
-      layout.removeTemporaryAttribute(.backgroundColor, forCharacterRange: range)
+      layout.removeTemporaryAttribute(.writeMDFindMark, forCharacterRange: range)
       layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: range)
+      layout.invalidateDisplay(forCharacterRange: range)
     }
     // the block cursor's letter is a mark of the same kind: put back
     (target as? MarkdownTextView)?.blockCursorDidChange()
@@ -798,8 +875,12 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
 
   /// The background mark at a place in the searched text, if any.
   func markForTests(at index: Int) -> NSColor? {
-    target?.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: index, effectiveRange: nil) as? NSColor
+    target?.layoutManager?.temporaryAttribute(.writeMDFindMark, atCharacterIndex: index, effectiveRange: nil) as? NSColor
   }
+
+  /// Starts a search off the main thread now, as the pause after typing does, for the tests that change the text while
+  /// it runs.
+  func startBackgroundSearchForTests(select: Bool) { search(select: select, inBackground: true) }
 
   func tearDown() {
     timer?.invalidate()

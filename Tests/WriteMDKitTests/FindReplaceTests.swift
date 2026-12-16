@@ -289,6 +289,86 @@ import Testing
     #expect(mark(at: 14) == .match)
   }
 
+  @Test func aSearchThatEndsAfterThePanelClosedAndTheTextChangedIsNotUsed() async {
+    controller.textView.load("one cat two cat three cat\n")
+    await choose("Find...")
+    await type("cat", into: "Find")
+    // a search starts off the main thread; before it ends, the panel closes and a word is deleted at the start
+    // (all of it before the test lets go of the main thread, so the search's result can only come after it)
+    controller.find.startBackgroundSearchForTests(select: true)
+    controller.window.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                 windowNumber: controller.window.windowNumber, context: nil, characters: "\u{1B}",
+                                                 charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!)
+    #expect(!isPanelShown)
+    controller.window.makeFirstResponder(controller.textView)
+    controller.textView.insertText("", replacementRange: NSRange(location: 0, length: 4))
+    controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+    await settle(0.4)
+    #expect(selection == NSRange(location: 0, length: 0))   // the caret did not jump to an old match
+    // Find Next uses the text as it is now
+    await choose("Find Next")
+    #expect((controller.textView.string as NSString).substring(with: selection) == "cat")
+    await choose("Find Next")
+    #expect((controller.textView.string as NSString).substring(with: selection) == "cat")
+  }
+
+  @Test func vimsSearchMarksAndThePanelsMarksLeaveEachOtherAlone() async {
+    controller.textView.load("one cat\ntwo dog\nthree cat\n")
+    controller.toggleVim()
+    await choose("Find...")
+    await type("cat", into: "Find")
+    #expect(mark(at: 4) == .current)
+    // vim marks its own search (here "dog") and clears its old marks: the panel's stay
+    controller.textView.mark([NSRange(location: 12, length: 3)])
+    #expect(mark(at: 4) == .current)
+    #expect(mark(at: 22) == .match)
+    #expect(controller.textView.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 12, effectiveRange: nil) != nil)
+    // the panel closes and clears its marks: vim's stay
+    await escape()
+    #expect(mark(at: 4) == .none)
+    #expect(controller.textView.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 12, effectiveRange: nil) != nil)
+  }
+
+  @Test func pastTenThousandMatchesFindNextAndPreviousReachEveryOne() async {
+    let total = FindController.limit + 10
+    controller.textView.load(String(repeating: "cat ", count: total))
+    controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+    let many = "\(FindController.limit.formatted())+"
+    await choose("Find...")
+    await type("cat", into: "Find")
+    #expect(count == "1 of \(many)")
+    await choose("Find Previous")                          // round from the first to the very last
+    #expect(current == NSRange(location: (total - 1) * 4, length: 3))
+    #expect(count == many)
+    await choose("Find Next")                              // and on round to the first
+    #expect(current == NSRange(location: 0, length: 3))
+    #expect(count == "1 of \(many)")
+    // with the panel closed, from a caret past the ten thousandth match
+    await escape()
+    controller.textView.setSelectedRange(NSRange(location: (FindController.limit + 3) * 4 + 1, length: 0))
+    await choose("Find Next")
+    #expect(selection == NSRange(location: (FindController.limit + 4) * 4, length: 3))
+    // and opening the panel there starts from there
+    await choose("Find...")
+    await type("cat", into: "Find")
+    #expect(current.map { $0.location >= (FindController.limit + 4) * 4 } == true)
+  }
+
+  @Test func movingThePanelToThePreviewByUseSelectionTurnsReplaceOff() async {
+    controller.textView.load("# Title\n\nA cat and a cat.\n")
+    controller.toggleSplitView()
+    controller.preview.renderNow()
+    controller.window.makeFirstResponder(controller.textView)
+    await choose("Find and Replace...")
+    #expect(!panel.replaceField.isHiddenOrHasHiddenAncestor)
+    controller.window.makeFirstResponder(controller.preview.textView)
+    let cat = (controller.preview.textView.string as NSString).range(of: "cat")
+    controller.preview.textView.setSelectedRange(cat)
+    await choose("Use Selection for Find")
+    #expect(panel.replaceField.isHiddenOrHasHiddenAncestor)   // the preview is not edited
+    #expect(!panel.disclosureButton.isEnabled)
+  }
+
   // MARK: replacing
 
   @Test func replaceAllChangesEveryMatchAndOneUndoRestoresTheText() async {

@@ -11,6 +11,33 @@ extension NSAttributedString.Key {
   nonisolated static let writeMDCodeBlock = NSAttributedString.Key("WriteMDCodeBlock")
   /// On code and web addresses: not words, so the spelling check leaves them alone.
   nonisolated static let writeMDNoSpelling = NSAttributedString.Key("WriteMDNoSpelling")
+  /// A temporary attribute: a match of the find panel, with its colour. A key of its own, drawn by the layout managers
+  /// (drawFindMarks), so that vim's search marks (the background colour) and the panel's never clear each other.
+  public nonisolated static let writeMDFindMark = NSAttributedString.Key("WriteMDFindMark")
+}
+
+nonisolated public extension NSLayoutManager {
+  /// Draws the find panel's marks in `glyphsToShow`, a box behind each match as tall as its line. Called by a layout
+  /// manager's drawBackground after its own backgrounds, the selection's among them, so that a selection does not hide
+  /// the marks.
+  func drawFindMarks(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    guard glyphsToShow.length > 0, let container = textContainers.first else { return }
+    let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+    var at = shown.location
+    while at < NSMaxRange(shown) {
+      var run = NSRange()
+      let value = temporaryAttribute(.writeMDFindMark, atCharacterIndex: at, longestEffectiveRange: &run, in: shown)
+      if let color = value as? NSColor, run.length > 0 {
+        color.setFill()
+        let glyphs = glyphRange(forCharacterRange: run, actualCharacterRange: nil)
+        enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                in: container) { rect, _ in
+          rect.offsetBy(dx: origin.x, dy: origin.y).fill(using: .sourceOver)
+        }
+      }
+      at = max(NSMaxRange(run), at + 1)
+    }
+  }
 }
 
 /// A place in the text that a check found something at, with what it would put there instead.
@@ -69,6 +96,7 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
 
   override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
     super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    defer { drawFindMarks(forGlyphRange: glyphsToShow, at: origin) }   // over the code's boxes and the selection
     guard let storage = textStorage, let container = textContainers.first, glyphsToShow.length > 0 else { return }
     let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
     codeBackground.setFill()
