@@ -641,7 +641,13 @@ final class PreviewImages {
     var signature: Signature?
     /// How wide the picture is, in pixels, and how wide it was decoded.
     var sourceWidth: CGFloat = 0, decodedWidth: CGFloat = 0
+    /// When the file was last asked whether it changed, on the clock of `ProcessInfo.systemUptime`, and whether it is
+    /// being asked now.
+    var checkedAt: TimeInterval = 0, checking = false
   }
+
+  /// The least time between two questions to the disk about one file, while the text changes.
+  static let checkGap: TimeInterval = 1
 
   private var entries: [URL: Entry] = [:]
   /// Being read now.
@@ -685,47 +691,71 @@ final class PreviewImages {
     used.insert(url)
     if let entry = entries[url] {
       if !reading.contains(url), url.isFileURL {
-        // read again when the file is another now, or when the column has grown well past what a turned picture was
-        // decoded for
-        let signature = Self.signature(of: url)
+        // read again when the column has grown well past what a turned picture was decoded for, or, once the disk has
+        // said so, when the file is another now
         let narrow = entry.decodedWidth < entry.sourceWidth && entry.decodedWidth < 0.9 * Self.neededWidth
-        if signature != entry.signature || narrow { read(url, signature: signature) }
+        if narrow { read(url) } else { check(url) }
       }
       return entry.state
     }
     guard Self.allowed(url) else { entries[url] = Entry(state: .failed); return .failed }
     entries[url] = Entry(state: .loading)
-    read(url, signature: url.isFileURL ? Self.signature(of: url) : nil)
+    read(url)
     return .loading
   }
 
-  /// What is shown until the new reading is done is what was there before it.
-  private func read(_ url: URL, signature: Signature?) {
+  /// Asks the disk, away from the main thread, whether the file is another now, and reads it again when it is. One
+  /// question at a time for a file, and at most one each `checkGap`: a server far away, or a disk that is gone, never
+  /// holds up the typing, and a picture saved after it was written still shows within a second or so.
+  private func check(_ url: URL) {
+    guard var entry = entries[url], !entry.checking else { return }
+    entry.checking = true
+    entries[url] = entry
+    let wait = max(0, entry.checkedAt + Self.checkGap - ProcessInfo.processInfo.systemUptime)
+    DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + wait) { [weak self] in
+      let signature = Self.signature(of: url)
+      DispatchQueue.main.async {
+        guard let self, var entry = self.entries[url] else { return }
+        entry.checking = false
+        entry.checkedAt = ProcessInfo.processInfo.systemUptime
+        self.entries[url] = entry
+        if signature != entry.signature, !self.reading.contains(url) { self.read(url) }
+      }
+    }
+  }
+
+  /// What is shown until the new reading is done is what was there before it. A file's signature is taken where it
+  /// is read, away from the main thread.
+  private func read(_ url: URL) {
     reads += 1
     reading.insert(url)
     let width = Self.neededWidth
-    let done: @Sendable (Decoded?) -> Void = { [weak self] decoded in
+    let done: @Sendable (Decoded?, Signature?) -> Void = { [weak self] decoded, signature in
       DispatchQueue.main.async {
         guard let self else { return }
         self.reading.remove(url)
-        guard self.entries[url] != nil else { return }   // let go while it was read
+        guard let before = self.entries[url] else { return }   // let go while it was read
         let image = decoded.map { decoded -> NSImage in
           if let picture = decoded.picture { return NSImage(cgImage: picture, size: decoded.size) }
           return decoded.whole ?? NSImage()
         }
         self.entries[url] = Entry(state: image.map { .loaded($0) } ?? .failed, signature: signature,
-                                  sourceWidth: decoded?.sourceWidth ?? 0, decodedWidth: decoded?.decodedWidth ?? 0)
+                                  sourceWidth: decoded?.sourceWidth ?? 0, decodedWidth: decoded?.decodedWidth ?? 0,
+                                  checkedAt: ProcessInfo.processInfo.systemUptime, checking: before.checking)
         self.onChange()
       }
     }
     if url.isFileURL {
       // read from the file when it is drawn, not held in memory as its bytes
-      Self.decoding.async { done(Self.decode(CGImageSourceCreateWithURL(url as CFURL, nil), fallback: { NSImage(contentsOf: url) }, maxWidth: width)) }
+      Self.decoding.async {
+        let signature = Self.signature(of: url)
+        done(Self.decode(CGImageSourceCreateWithURL(url as CFURL, nil), fallback: { NSImage(contentsOf: url) }, maxWidth: width), signature)
+      }
       return
     }
     URLSession.shared.dataTask(with: url) { data, _, _ in
-      guard let data else { done(nil); return }
-      Self.decoding.async { done(Self.decode(CGImageSourceCreateWithData(data as CFData, nil), fallback: { NSImage(data: data) }, maxWidth: width)) }
+      guard let data else { done(nil, nil); return }
+      Self.decoding.async { done(Self.decode(CGImageSourceCreateWithData(data as CFData, nil), fallback: { NSImage(data: data) }, maxWidth: width), nil) }
     }.resume()
   }
 
@@ -733,7 +763,15 @@ final class PreviewImages {
   /// hold five.
   private static let decoding = DispatchQueue(label: "app.writemd.preview-pictures", qos: .userInitiated)
 
-  private static func signature(of url: URL) -> Signature? {
+  /// For the tests: a stand-in for asking the disk about a file, which can be made as slow as a server far away.
+  nonisolated(unsafe) static var signatureForTests: ((URL) -> Signature?)?
+
+  nonisolated static func signature(of url: URL) -> Signature? {
+    if let stand = signatureForTests { return stand(url) }
+    return fileSignature(of: url)
+  }
+
+  nonisolated static func fileSignature(of url: URL) -> Signature? {
     var info = stat()
     guard stat(url.path, &info) == 0 else { return nil }
     return Signature(seconds: info.st_mtimespec.tv_sec, nanoseconds: info.st_mtimespec.tv_nsec, size: info.st_size)

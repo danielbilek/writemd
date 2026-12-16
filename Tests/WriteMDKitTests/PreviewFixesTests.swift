@@ -157,6 +157,28 @@ import WriteMDEditor
     #expect(page.contains("![escaped](my shot.png)"))
   }
 
+  @Test func aSlowDiskNeverHoldsUpTyping() async throws {
+    try Self.png(folder.appendingPathComponent("far/a.png"), width: 41, height: 31)
+    try Self.png(folder.appendingPathComponent("far/b.png"), width: 42, height: 32)
+    controller.toggleSplitView()
+    controller.open(path: file("far/note.md", "![a](a.png)\n\n![b](b.png)\n\nwords\n"))
+    #expect(await wait { pictures.count == 2 })
+    // the disk now takes a second to say anything about a file, as a server far away or a mount that is gone does
+    PreviewImages.signatureForTests = { url in
+      Thread.sleep(forTimeInterval: 1)
+      return PreviewImages.fileSignature(of: url)
+    }
+    defer { PreviewImages.signatureForTests = nil }
+    let start = Date()
+    for _ in 0..<5 {
+      controller.textView.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+      controller.preview.renderNow()   // the preview's rendering after a key
+    }
+    let took = Date().timeIntervalSince(start)
+    #expect(took < 0.5, "five keys took \(took) s")
+    #expect(pictures.count == 2)
+  }
+
   @Test func saveAsToAnotherFolderFindsThePicturesThere() async throws {
     let first = folder.appendingPathComponent("first"), second = folder.appendingPathComponent("second")
     try Self.png(first.appendingPathComponent("img.png"), width: 41, height: 31)
