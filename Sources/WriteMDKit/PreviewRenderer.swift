@@ -827,6 +827,8 @@ final class PreviewImages {
   /// For the tests: how many times a picture was read, and how many are kept.
   private(set) var reads = 0
   var keptForTests: Int { entries.count }
+  /// How many pictures on this Mac are being read now, which printing waits for.
+  var readingFiles: Int { reading.filter(\.isFileURL).count }
 
   /// What the Electron app's page was let load a picture from: https, data in the text, or a file on this Mac by its
   /// whole path. A file's address naming another machine is not let through.

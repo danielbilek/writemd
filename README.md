@@ -127,9 +127,11 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Reopen closed file | `⌘⇧T` |
 | Save | `⌘S` |
 | Save as | `⌘⇧S` |
+| Page setup | `⌘⇧P` |
+| Print | `⌘P` |
 | Settings | `⌘,` |
 | Toggle split view | `⌘/` |
-| Toggle preview | `⌘P` |
+| Toggle preview | `⌘⌥P` |
 | Toggle Vim mode | `⌘⇧V` |
 | Toggle corrections | `⌘⇧C` |
 | Show or hide the outline | `⌃⌘O` |
