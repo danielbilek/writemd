@@ -170,6 +170,47 @@ import WriteMDEditor
     #expect(window.statusBar.shownZoom == nil)
   }
 
+  @Test func theLineAtTheTopStaysAtTheTopWhenTheZoomChanges() async throws {
+    let text = (1...400).map { "Line \($0): a sentence long enough to be a line of its own in the editor." }.joined(separator: "\n\n")
+    let editor = await window(.unified), preview = await window(.preview)
+    for window in [editor, preview] {
+      window.window.setContentSize(NSSize(width: 1000, height: 600))
+      window.textView.insertText(text, replacementRange: NSRange(location: 0, length: (window.textView.string as NSString).length))
+    }
+    await settle(0.3)
+    for (text, scroll) in [(editor.textView as NSTextView, editor.textView.enclosingScrollView!), (preview.preview.textView, preview.preview.scrollView)] {
+      text.layoutManager?.ensureLayout(for: text.textContainer!)
+      scroll.contentView.scroll(to: NSPoint(x: 0, y: 6000))
+      scroll.reflectScrolledClipView(scroll.contentView)
+    }
+    let editorTop = topLine(editor.textView), previewTop = topLine(preview.preview.textView)
+    #expect(editorTop.hasPrefix("Line ") && previewTop.hasPrefix("Line "))
+    for step in ["Zoom In", "Zoom In", "Zoom Out", "Actual Size", "Zoom Out"] {
+      try await choose(step)
+      await settle(0.2)
+      #expect(topLine(editor.textView) == editorTop, "the editor after \(step)")
+      #expect(topLine(preview.preview.textView) == previewTop, "the preview after \(step)")
+    }
+  }
+
+  /// The first line with words in it at the top of `text`, as it is drawn: what is shown is laid out, as drawing it
+  /// does, and nothing above it.
+  func topLine(_ text: NSTextView) -> String {
+    let layout = text.layoutManager!, container = text.textContainer!
+    let shown = text.visibleRect.offsetBy(dx: -text.textContainerOrigin.x, dy: -text.textContainerOrigin.y)
+    layout.ensureLayout(forBoundingRect: shown, in: container)
+    let glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: shown, in: container)
+    let string = text.string as NSString
+    var at = layout.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).location
+    while at < string.length {
+      let line = string.lineRange(for: NSRange(location: at, length: 0))
+      let words = string.substring(with: line).trimmingCharacters(in: .whitespacesAndNewlines)
+      if !words.isEmpty { return words }
+      at = NSMaxRange(line)
+    }
+    return ""
+  }
+
   @Test func theStatusBarTheHeaderAndTheFindPanelAreNotScaled() async throws {
     let window = await window()
     let statusHeight = window.statusBar.fittingSize.height

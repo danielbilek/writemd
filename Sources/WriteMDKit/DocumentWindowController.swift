@@ -387,7 +387,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let before = palette
     palette = Self.zoomed(Palette(settings: settings, systemIsDark: Self.systemIsDark), store.textZoom)
     if palette != before { closeCorrectionPopup() }
-    if let applied = appliedZoom, applied != store.textZoom { statusBar.showZoom(store.textZoom) }
+    // a new zoom: the line at the top of the preview stays at the top once it is drawn again, as the editor's does
+    // by itself, so the place being read does not move
+    let zoomChanged = appliedZoom != nil && appliedZoom != store.textZoom
+    let previewAnchor = zoomChanged && !previewPane.isHidden ? Self.topCharacter(of: preview.textView, in: preview.scrollView) : 0
+    if zoomChanged { statusBar.showZoom(store.textZoom) }
     appliedZoom = store.textZoom
     let theme = palette.theme
     let regions = theme.backgroundMode == .regions
@@ -428,6 +432,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     textView.blockCursorLetterColor = palette.cursorForeground
     scheduleCorrections()
     updatePreview()
+    if previewAnchor > 0 {
+      // after the preview's drawing, which waits for the next turn of the app
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.syncingScroll = true
+        Self.scroll(self.preview.textView, in: self.preview.scrollView, toCharacter: previewAnchor)
+        DispatchQueue.main.async { [weak self] in self?.syncingScroll = false }
+      }
+    }
   }
 
   /// The palette with its text `percent` as big, and its column with it, so that a line holds as many words: the
