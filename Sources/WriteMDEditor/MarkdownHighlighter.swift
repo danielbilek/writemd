@@ -513,6 +513,36 @@ nonisolated public enum MarkdownHighlighter {
       for i in from..<to { out[i].insert(style) }
     }
 
+    walk(text, lines: lines, lineRange: lineRange, add: add, span: nil)
+    return (NSRange(location: base, length: length), out)
+  }
+
+  /// A span of inline Markdown, emphasis, strong, strikethrough or code, with the ranges of its opening and closing
+  /// marks in the text.
+  public struct Span: Equatable, Sendable {
+    public var style: MarkdownStyle
+    public var open: NSRange
+    public var close: NSRange
+    /// What is between the marks.
+    public var content: NSRange { NSRange(location: NSMaxRange(open), length: close.location - NSMaxRange(open)) }
+  }
+
+  /// The spans of the paragraph, heading or table row that holds the line `index`, as they are styled.
+  public static func spans(_ text: NSString, lines: [MarkdownLine], line index: Int) -> [Span] {
+    guard index >= 0, index < lines.count else { return [] }
+    var first = index
+    // back to the paragraph's first line: its lines are read together
+    while first > 0, lines[first].kind == .paragraph, !lines[first].startsItem, lines[first - 1].kind == .paragraph,
+          lines[first - 1].quoteDepth == lines[first].quoteDepth {
+      first -= 1
+    }
+    var found: [Span] = []
+    walk(text, lines: lines, lineRange: first..<(first + 1), add: { _, _ in }, span: { found.append(Span(style: $0, open: $1, close: $2)) })
+    return found
+  }
+
+  private static func walk(_ text: NSString, lines: [MarkdownLine], lineRange: Range<Int>, add: (MarkdownStyle, NSRange) -> Void,
+                           span: ((MarkdownStyle, NSRange, NSRange) -> Void)?) {
     var i = lineRange.lowerBound
     while i < lineRange.upperBound {
       let line = lines[i]
@@ -531,16 +561,16 @@ nonisolated public enum MarkdownHighlighter {
         var from = line.contentStart, to = line.contentEnd
         if let first = line.marks.last(where: { $0.location == line.contentStart }) { from = NSMaxRange(first) }
         if let closing = line.marks.last, closing.location > from { to = closing.location }
-        inline(text, segments: [NSRange(location: from, length: max(0, to - from))], add: add)
+        inline(text, segments: [NSRange(location: from, length: max(0, to - from))], add: add, span: span)
       case .setextUnderline(let level):
         add(.heading(level), NSRange(location: line.contentStart, length: line.contentEnd - line.contentStart))
       case .tableRow:
         var from = line.contentStart
         for pipe in line.marks where pipe.location >= line.contentStart && pipe.length == 1 && text.character(at: pipe.location) == 0x7C {
-          if pipe.location > from { inline(text, segments: [NSRange(location: from, length: pipe.location - from)], add: add) }
+          if pipe.location > from { inline(text, segments: [NSRange(location: from, length: pipe.location - from)], add: add, span: span) }
           from = NSMaxRange(pipe)
         }
-        if line.contentEnd > from { inline(text, segments: [NSRange(location: from, length: line.contentEnd - from)], add: add) }
+        if line.contentEnd > from { inline(text, segments: [NSRange(location: from, length: line.contentEnd - from)], add: add, span: span) }
       case .linkReference:
         if let url = line.marks.last { add(.url, url) }
       case .paragraph:
@@ -554,7 +584,7 @@ nonisolated public enum MarkdownHighlighter {
           }
           j += 1
         }
-        inline(text, segments: segments, add: add)
+        inline(text, segments: segments, add: add, span: span)
         for k in i..<min(j, lineRange.upperBound) { marks(of: lines[k], add: add) }
         i = j
         continue
@@ -562,7 +592,6 @@ nonisolated public enum MarkdownHighlighter {
       marks(of: line, add: add)
       i += 1
     }
-    return (NSRange(location: base, length: length), out)
   }
 
   private static func marks(of line: MarkdownLine, add: (MarkdownStyle, NSRange) -> Void) {
@@ -600,7 +629,9 @@ nonisolated public enum MarkdownHighlighter {
   }
 
   /// `segments` are the pieces of one paragraph in the text, read as if joined by line breaks.
-  private static func inline(_ text: NSString, segments: [NSRange], add: (MarkdownStyle, NSRange) -> Void) {
+  /// `span`, when given, hears of each span with its two marks, as places in the text.
+  private static func inline(_ text: NSString, segments: [NSRange], add: (MarkdownStyle, NSRange) -> Void,
+                             span: ((MarkdownStyle, NSRange, NSRange) -> Void)? = nil) {
     var chars: [unichar] = [], map: [Int] = []
     for (index, segment) in segments.enumerated() where segment.length > 0 || segments.count > 1 {
       if index > 0, !chars.isEmpty { chars.append(0x0A); map.append(max(0, segment.location - 1)) }
@@ -650,6 +681,7 @@ nonisolated public enum MarkdownHighlighter {
         emit(style, openStart, closer.start + use)
         emit(.mark, openStart, openStart + use)
         emit(.mark, closer.start, closer.start + use)
+        span?(style, NSRange(location: map[openStart], length: use), NSRange(location: map[closer.start], length: use))
         delimiters[found].length -= use
         delimiters[ci].start += use
         delimiters[ci].length -= use
@@ -683,6 +715,7 @@ nonisolated public enum MarkdownHighlighter {
           emit(.monospace, i, close + run)
           emit(.mark, i, i + run)
           emit(.mark, close, close + run)
+          span?(.monospace, NSRange(location: map[i], length: run), NSRange(location: map[close], length: run))
           i = close + run
         } else {
           i += run
