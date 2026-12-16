@@ -920,6 +920,14 @@ open class MarkdownTextView: VimTextView {
   }
   public private(set) var lines: [MarkdownLine] = []
 
+  /// Where the front matter at the text's top ends, its closing line's break included, as the lines found it; 0 when
+  /// the text has none. Read from the lines, not from the text: a long text is not gone over for it again.
+  public var frontMatterEnd: Int {
+    guard lines.first?.kind == .frontMatter else { return 0 }
+    for line in lines.dropFirst() where line.kind == .frontMatter && !line.stateAfter.inFrontMatter { return NSMaxRange(line.range) }
+    return 0
+  }
+
   /// Answers the Find menu's items for this text.
   public weak var findHandler: FindActionHandler?
 

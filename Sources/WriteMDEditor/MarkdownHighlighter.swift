@@ -626,18 +626,29 @@ nonisolated public enum MarkdownHighlighter {
   /// first line. Nil when the text has no front matter: its first line is not a `---`, or nothing closes it.
   static func frontMatterEnd(_ text: NSString) -> Int? {
     guard opensFrontMatter(text) else { return nil }
+    // the text is gone over once, a piece at a time, and only a line's start is looked at closely: the first line that
+    // is a `---` or `...` closes it. Not by searching for those characters, which can be in most lines (`on... and`).
     let length = text.length
-    var from = NSMaxRange(text.lineRange(for: NSRange(location: 0, length: 0)))
-    // the lines that could close it are found by their characters, not line by line: the text can be long
-    while from < length {
-      let dashes = text.range(of: "---", options: .literal, range: NSRange(location: from, length: length - from)).location
-      let dots = text.range(of: "...", options: .literal, range: NSRange(location: from, length: length - from)).location
-      let found = min(dashes, dots)
-      guard found != NSNotFound else { return nil }
-      let line = text.lineRange(for: NSRange(location: found, length: 0))
-      if line.location == found, isFrontMatterFence(text, from: found, to: lineEnd(text, line), closing: true) { return found }
-      // a line that closes it starts with what was found; any other line is passed over whole
-      from = NSMaxRange(line)
+    var buffer = [unichar](repeating: 0, count: 65536)
+    var at = NSMaxRange(text.lineRange(for: NSRange(location: 0, length: 0)))
+    var lineStart = true
+    while at < length {
+      let piece = min(buffer.count, length - at)
+      var found: Int?
+      buffer.withUnsafeMutableBufferPointer { units in
+        text.getCharacters(units.baseAddress!, range: NSRange(location: at, length: piece))
+        for index in 0..<piece {
+          let unit = units[index]
+          if isLineBreak(unit) { lineStart = true; continue }
+          if lineStart, unit == 0x2D || unit == 0x2E {
+            let line = text.lineRange(for: NSRange(location: at + index, length: 0))
+            if isFrontMatterFence(text, from: at + index, to: lineEnd(text, line), closing: true) { found = at + index; return }
+          }
+          lineStart = false
+        }
+      }
+      if let found { return found }
+      at += piece
     }
     return nil
   }
