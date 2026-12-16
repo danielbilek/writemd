@@ -252,8 +252,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         return shown
       }
       // an empty untitled window in front takes the file, as ⌘O and Open Recent do, rather than a second window beside it
-      let front = keyController ?? windowsBackToFront.last
-      let empty = front.flatMap { $0.path == nil && $0.textView.string.isEmpty ? $0 : nil }
+      let empty = frontController.flatMap { $0.isEmptyUntitled ? $0 : nil }
       let controller = empty ?? newWindow(visibly: false)
       guard controller.open(path: path, remember: false) else {
         if controller !== empty { controller.window.close() }
@@ -270,33 +269,46 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     closedFiles.contains { $0.path.map(FileManager.default.isReadableFile(atPath:)) ?? false }
   }
 
-  /// Opens a file in the window given, its own file's changes written first. When that would lose its text (an untitled
-  /// text, or a file that could not be written), the file opens in a new window instead. Returns the window it opened
-  /// in; nil, with nothing changed, when the file could not be read.
+  /// Opens a file as Mac apps do, one document to a window: a window that shows it already is brought to the front; the
+  /// window in front takes it when it is an empty untitled one; any other window keeps what it has, and the file opens
+  /// in a new window. Returns the window it is in; nil, with nothing changed, when the file could not be read.
   @discardableResult
-  func open(path: String, over controller: DocumentWindowController, visibly: Bool = true) -> DocumentWindowController? {
-    if controller.saveWithoutAsking() { return controller.open(path: path) ? controller : nil }
+  func open(path: String, from front: DocumentWindowController?, visibly: Bool = true) -> DocumentWindowController? {
+    if let shown = controllers.first(where: { Self.same($0.path, path) }) {
+      if visibly { shown.showWindow() }
+      return shown
+    }
+    if let front, front.isEmptyUntitled {
+      guard front.open(path: path) else { return nil }
+      if visibly { front.showWindow() }
+      return front
+    }
     let made = newWindow(visibly: false)
     guard made.open(path: path) else { made.window.close(); return nil }
     if visibly { made.showWindow() }
     return made
   }
 
+  /// The window in front: the one with the keys, or the one that came to the front last.
+  var frontController: DocumentWindowController? { keyController ?? windowsBackToFront.last }
+
   /// The window the menu acts on: the one that has the keys, and none when none has.
   var keyController: DocumentWindowController? {
     controllers.first { $0.window.isKeyWindow }
   }
 
-  private func targetForFiles() -> DocumentWindowController {
-    keyController ?? controllers.first ?? newWindow()
-  }
-
+  /// The files Finder or the command line handed over, each in a window of its own (the first in `controller`, or in
+  /// the window in front, when that is empty). `controller` is shown when no file could be opened.
   private func flushPending(into controller: DocumentWindowController? = nil, visibly: Bool = true) {
     guard launched, !pendingPaths.isEmpty || controller != nil else { return }
-    var target = controller ?? targetForFiles()
-    for path in pendingPaths { target = open(path: path, over: target, visibly: false) ?? target }
+    var opened: [DocumentWindowController] = []
+    for path in pendingPaths {
+      if let window = open(path: path, from: controller ?? frontController, visibly: false), !opened.contains(where: { $0 === window }) {
+        opened.append(window)
+      }
+    }
     pendingPaths = []
-    if visibly { target.showWindow() }
+    if visibly { (opened.isEmpty ? [controller].compactMap { $0 } : opened).forEach { $0.showWindow() } }
   }
 
   /// From Finder, the Dock or "Open With".
@@ -317,8 +329,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 
   @objc func newWindowAction(_ sender: Any?) { newWindow() }
   @objc func openAction(_ sender: Any?) {
-    guard let controller = keyController, let path = DocumentWindowController.chooseFileToOpen() else { return }
-    open(path: path, over: controller)
+    guard let path = DocumentWindowController.chooseFileToOpen() else { return }
+    open(path: path, from: frontController)
   }
   @objc func reopenClosedFileAction(_ sender: Any?) { reopenClosedFile() }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
@@ -362,8 +374,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     try? store.mutate(.switchProfile(id))
   }
   @objc func openRecentAction(_ sender: NSMenuItem) {
-    guard let path = sender.representedObject as? String, let controller = keyController else { return }
-    open(path: path, over: controller)
+    guard let path = sender.representedObject as? String else { return }
+    open(path: path, from: frontController)
   }
   @objc func clearRecentAction(_ sender: Any?) { store.clearRecentFiles() }
   @objc func checkForUpdatesAction(_ sender: Any?) { updater.check(.manual) }

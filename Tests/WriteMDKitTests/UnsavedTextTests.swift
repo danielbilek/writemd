@@ -296,7 +296,7 @@ import Testing
     let window = window(for: person)
     await type("my own words", in: window)
     let path = file("other.md", "someone else's\n")
-    let opened = try #require(app.open(path: path, over: window, visibly: false))
+    let opened = try #require(app.open(path: path, from: window, visibly: false))
     #expect(opened !== window)
     #expect(opened.path == path)
     #expect(window.textView.string == "my own words")
@@ -305,27 +305,54 @@ import Testing
     #expect(person.questions.isEmpty)
   }
 
-  @Test func aFileOpenedOverAnotherFileWritesItsLastChangesFirst() async throws {
+  /// One document to a window, as in every Mac app: a file opened while another file's window is in front gets a window
+  /// of its own, and the window in front keeps its file and what was typed in it.
+  @Test func aFileOpenedFromAFileWindowOpensInAWindowOfItsOwn() async throws {
     let person = Person()
     let window = window(for: person)
     let first = file("first.md", "first\n")
     window.open(path: first)
     await type("typed just before", in: window)
     let second = file("second.md", "second\n")
-    #expect(app.open(path: second, over: window, visibly: false) === window)   // the same window, as before
-    #expect(window.textView.string == "second\n")
-    #expect(try String(contentsOfFile: first, encoding: .utf8) == "first\ntyped just before")
-    await settle(1.3)
-    #expect(try String(contentsOfFile: second, encoding: .utf8) == "second\n")
+    let opened = try #require(app.open(path: second, from: window, visibly: false))
+    #expect(opened !== window)
+    #expect(opened.path == second && opened.textView.string == "second\n")
+    #expect(window.path == first && window.textView.string == "first\ntyped just before")
+    #expect(app.controllers.count == 2)
   }
 
   @Test func aFileOpenedOverAnEmptyWindowOpensInIt() {
     let person = Person()
     let window = window(for: person)
     let path = file("into.md", "text\n")
-    #expect(app.open(path: path, over: window, visibly: false) === window)
-    #expect(app.open(path: folder.appendingPathComponent("missing.md").path, over: window, visibly: false) == nil)
+    #expect(app.open(path: path, from: window, visibly: false) === window)
     #expect(app.controllers.count == 1)
+    let other = app.newWindow(visibly: false)
+    #expect(app.open(path: folder.appendingPathComponent("missing.md").path, from: other, visibly: false) == nil)
+    #expect(other.isEmptyUntitled)
+    #expect(app.controllers.count == 2)
+  }
+
+  /// A file a window shows already comes to the front, not a second copy of it.
+  @Test func aFileThatIsOpenAlreadyIsNotOpenedTwice() throws {
+    let person = Person()
+    let window = window(for: person)
+    let path = file("once.md", "once\n")
+    window.open(path: path)
+    let other = app.newWindow(visibly: false)
+    #expect(app.open(path: path, from: other, visibly: false) === window)
+    #expect(app.controllers.count == 2)
+    #expect(other.isEmptyUntitled)
+  }
+
+  /// Several files from Finder at once each get a window; the empty window the app was showing takes the first.
+  @Test func severalFilesFromFinderEachGetAWindow() throws {
+    app.openWindowsAtLaunch(arguments: [], visibly: false)
+    #expect(app.controllers.count == 1)
+    let a = file("a.md", "a\n"), b = file("b.md", "b\n"), c = file("c.md", "c\n")
+    app.application(NSApplication.shared, open: [a, b, c].map(URL.init(fileURLWithPath:)))
+    #expect(app.controllers.count == 3)
+    #expect(Set(app.controllers.compactMap(\.path)) == Set([a, b, c]))
   }
 
   // MARK: ⌘W

@@ -79,6 +79,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// The name of this window's draft, kept while its text is untitled (Drafts.swift).
   public private(set) var draftID = UUID().uuidString.lowercased()
   private var drafts: Drafts { Drafts(store: store) }
+  /// An untitled window with nothing typed in it: a file opened from it goes into it, not into a window beside it.
+  var isEmptyUntitled: Bool { path == nil && textView.string.isEmpty }
   public var isDirty: Bool { !Self.same(textView.textStorage?.string ?? textView.string, savedContent) }
 
   static func same(_ text: String, _ other: NSString?) -> Bool {
@@ -755,7 +757,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     onPlaceChange?(self)
   }
 
-  /// ⌘O: the file chosen, nil when the panel was cancelled. The app opens it (WriteMDApp.open(path:over:)).
+  /// ⌘O: the file chosen, nil when the panel was cancelled. The app opens it (WriteMDApp.open(path:from:)).
   static func chooseFileToOpen() -> String? {
     let panel = NSOpenPanel()
     panel.canChooseFiles = true
