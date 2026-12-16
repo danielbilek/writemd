@@ -338,6 +338,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
   @objc func togglePreviewAction(_ sender: Any?) { keyController?.togglePreview() }
   @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
+  /// For every window, with or without one in front.
+  @objc func toggleOutlineAction(_ sender: Any?) { store.setOutlineShown(!store.outlineShown) }
   @objc func zoomInAction(_ sender: Any?) { store.setTextZoom(store.textZoom + SettingsStore.textZoomStep) }
   @objc func zoomOutAction(_ sender: Any?) { store.setTextZoom(store.textZoom - SettingsStore.textZoomStep) }
   @objc func actualSizeAction(_ sender: Any?) { store.setTextZoom(100) }
@@ -548,6 +550,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Toggle Preview", #selector(togglePreviewAction(_:)), "p", target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
+      item(store.outlineShown ? "Hide Outline" : "Show Outline", #selector(toggleOutlineAction(_:)), "o", [.command, .control], target: self),
       .separator(),
       // Zoom In, Zoom Out and Actual Size, as in Safari: the Window menu's Zoom sizes the window, these the text
       item("Zoom In", #selector(zoomInAction(_:)), "+", target: self),

@@ -24,6 +24,11 @@ public final class SettingsStore {
   /// Actual Size. Kept beside the settings, not in a profile, so that a profile's font size stays as it was chosen.
   public private(set) var textZoom: Int
   public static let textZoomRange = 50...300, textZoomStep = 10
+  /// Whether every window shows the outline of its headings at its left (View > Show Outline), and how wide it is.
+  /// Kept beside the settings, as the zoom is: they are the app's, not a profile's.
+  public private(set) var outlineShown: Bool
+  public private(set) var outlineWidth: Double
+  public static let outlineWidthRange = 150.0...320.0, defaultOutlineWidth = 190.0
   /// The windows open when the app last quit, or when they last changed, the one in front last (WindowPlaces.swift).
   private(set) var openWindows: [WindowPlace]
 
@@ -66,6 +71,8 @@ public final class SettingsStore {
       return (path, language)
     }
     textZoom = Self.textZoom((root["textZoom"] as? NSNumber)?.doubleValue ?? 100)
+    outlineShown = CustomTheme.bool(root["outlineShown"]) ?? false
+    outlineWidth = Self.outlineWidth(CustomTheme.number(root["outlineWidth"]) ?? Self.defaultOutlineWidth)
     openWindows = (root["openWindows"] as? [Any] ?? []).compactMap(WindowPlace.init(json:))
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
@@ -85,6 +92,8 @@ public final class SettingsStore {
       "spellingLanguages": spellingLanguages.map { ["path": $0.path, "language": $0.language] },
       "openWindows": openWindows.map(\.json),
       "textZoom": textZoom,
+      "outlineShown": outlineShown,
+      "outlineWidth": outlineWidth,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return }
     try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -139,6 +148,29 @@ public final class SettingsStore {
     let zoom = Self.textZoom(Double(percent))
     guard zoom != textZoom else { return }
     textZoom = zoom
+    save()
+    NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// The outline shown or hidden in every window. Every window is told.
+  public func setOutlineShown(_ shown: Bool) {
+    guard shown != outlineShown else { return }
+    outlineShown = shown
+    save()
+    NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// A width between 150 and 320 points, whole; the default for what is not a number.
+  static func outlineWidth(_ value: Double) -> Double {
+    guard value.isFinite else { return defaultOutlineWidth }
+    return min(outlineWidthRange.upperBound, max(outlineWidthRange.lowerBound, value.rounded()))
+  }
+
+  /// The outline's width in every window, as its edge was dragged to in one. Every window is told.
+  public func setOutlineWidth(_ width: Double) {
+    let width = Self.outlineWidth(width)
+    guard width != outlineWidth else { return }
+    outlineWidth = width
     save()
     NotificationCenter.default.post(name: Self.didChange, object: self)
   }

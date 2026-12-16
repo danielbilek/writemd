@@ -66,6 +66,20 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   static let topFadeHeight: CGFloat = 16
   private let vimBar: VimBar
   private var vimBarHeight: NSLayoutConstraint!
+  /// The headings at the window's left (View > Show Outline), between the strip at the top and the status bar.
+  let outline = OutlineView()
+  private let outlineEdge = OutlineEdgeHandle()
+  private lazy var outlineWidth = outline.widthAnchor.constraint(equalToConstant: 0)
+  /// The outline's width while its edge is being dragged, before it is kept for every window.
+  private var draggedOutlineWidth: CGFloat?
+  /// The headings are read again this long after the typing stops.
+  static let outlineDelay: TimeInterval = 0.25
+  private var outlineTimer: Timer?
+  /// The text keeps at least this much room beside the outline: in a narrower window the outline steps aside until
+  /// the window is wide enough again.
+  static let minimumTextWidth: CGFloat = 360
+  /// Whether the outline is on screen now: it is asked for, and the window is wide enough for it.
+  public private(set) var isOutlineVisible = false
   private var observers: [NSObjectProtocol] = []
   private var appearanceObservation: NSKeyValueObservation?
 
@@ -171,8 +185,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     window.contentMinSize = NSSize(width: 500, height: 400)
     window.center()
 
+    applyOutline()
     observers.append(NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
-      MainActor.assumeIsolated { self?.applyAppearance() }
+      MainActor.assumeIsolated {
+        self?.applyAppearance()
+        self?.applyOutline()
+      }
     })
     appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
       DispatchQueue.main.async { self?.applyAppearance() }
@@ -211,7 +229,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panes.addArrangedSubview(previewPane)
 
     // the find panel over the panes, not in them: the soft edge at their top does not fade it
-    for view in [glass, media, tint, contentTint, headerTint, headerTitle, panes, statusBar, find.panel, borderView] as [NSView] {
+    for view in [glass, media, tint, contentTint, headerTint, headerTitle, outline, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -260,12 +278,22 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
-      panes.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      // the outline at the left, as tall as the panes, which start where it ends
+      outline.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      outline.topAnchor.constraint(equalTo: panes.topAnchor),
+      outline.bottomAnchor.constraint(equalTo: panes.bottomAnchor),
+      outlineWidth,
+      outlineEdge.centerXAnchor.constraint(equalTo: outline.trailingAnchor),
+      outlineEdge.topAnchor.constraint(equalTo: outline.topAnchor),
+      outlineEdge.bottomAnchor.constraint(equalTo: outline.bottomAnchor),
+      outlineEdge.widthAnchor.constraint(equalToConstant: OutlineEdgeHandle.width),
+
+      panes.leadingAnchor.constraint(equalTo: outline.trailingAnchor),
       panes.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       panes.topAnchor.constraint(equalTo: root.topAnchor, constant: headerHeight),
       panes.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -StatusBarView.height),
 
-      contentTint.leadingAnchor.constraint(equalTo: panes.leadingAnchor),
+      contentTint.leadingAnchor.constraint(equalTo: outline.leadingAnchor),
       contentTint.trailingAnchor.constraint(equalTo: panes.trailingAnchor),
       contentTint.topAnchor.constraint(equalTo: panes.topAnchor),
       contentTint.bottomAnchor.constraint(equalTo: panes.bottomAnchor),
@@ -298,7 +326,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       guard let self else { return nil }
       return text === self.preview.textView ? self.previewPane : self.editorPane
     }
-    textView.onEdit = { [weak self] _, _ in
+    textView.onEdit = { [weak self] range, inserted in
+      self?.outlineTextEdited(range, inserted: (inserted as NSString).length)
       // the storage is still being changed when this is called
       DispatchQueue.main.async { self?.textChanged() }
     }
@@ -308,6 +337,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.recheck() }
     })
+    outline.onSelect = { [weak self] row in self?.jump(toRow: row) }
+    outlineEdge.currentWidth = { [weak self] in self?.outline.frame.width ?? 0 }
+    outlineEdge.onDrag = { [weak self] width in self?.dragOutlineEdge(to: width) }
+    outlineEdge.onEnd = { [weak self] in self?.endOutlineDrag() }
+    observers.append(NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: .main) { [weak self] _ in
+      MainActor.assumeIsolated { self?.updateCurrentHeading() }
+    })
+    preview.onRender = { [weak self] in
+      self?.readPreviewHeadings()
+      self?.updateCurrentHeading()
+    }
     vimBar.onSave = { [weak self] in self?.save() }
     vimBar.onChange = { [weak self] in self?.showVimBar() }
     showVimBar()
@@ -322,6 +362,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   private func scrolled(fromEditor: Bool) {
+    // the preview alone: the heading at its top is the one marked
+    if !fromEditor, viewMode == .preview { updateCurrentHeading() }
     guard viewMode == .split, !syncingScroll else { return }
     let from = fromEditor ? scrollView : preview.scrollView
     let target = fromEditor ? preview.scrollView : scrollView
@@ -412,6 +454,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     borderView.layer?.borderColor = palette.windowBorder.cgColor
     previewBorder.color = palette.border
     statusBar.apply(palette)
+    outline.apply(palette)
     find.apply(palette, seeThrough: theme.backdropMode == .glass || theme.backgroundMedia != nil || theme.backgroundOpacity < 0.95)
     headerTitle.apply(palette)
     vimBar.useColors(text: palette.text, secondary: palette.textSecondary, separator: palette.border)
@@ -493,6 +536,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     previewBorder.isHidden = viewMode != .split   // the line between the two, not an edge of the preview alone
     updatePreview()
     find.paneHidden()
+    applyOutline()   // side by side, it needs room for two panes
+    updateCurrentHeading()
   }
 
   /// ⌘/: the editor beside the preview, or alone.
@@ -544,6 +589,168 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard vimMode else { statusBar.vim = nil; return }
     // the Electron app knew three: replace counted as insert, and each kind of visual as visual
     statusBar.vim = textView.isInserting ? .insert : textView.mode.isVisual ? .visual : .normal
+  }
+
+  // MARK: the outline
+
+  /// The room the text keeps beside the outline: one pane's, or two side by side.
+  private var outlineTextRoom: CGFloat { Self.minimumTextWidth * (viewMode == .split ? 2 : 1) }
+
+  /// The outline as the settings ask: shown or not, and how wide, in a window wide enough for it beside the text.
+  func applyOutline() {
+    let width = draggedOutlineWidth ?? CGFloat(store.outlineWidth)
+    let room = window.contentView?.bounds.width ?? window.frame.width
+    let visible = store.outlineShown && room >= width + outlineTextRoom
+    let wasVisible = isOutlineVisible
+    isOutlineVisible = visible
+    outline.isHidden = !visible
+    outlineEdge.isHidden = !visible
+    let constant = visible ? width : 0
+    if outlineWidth.constant != constant { outlineWidth.constant = constant }
+    if visible, !wasVisible {
+      readPreviewHeadings()
+      readOutline()
+    }
+    if !visible { outlineTimer?.invalidate() }
+  }
+
+  /// After a change to the text: the headings are read again once the typing stops, not after each key.
+  private func scheduleOutline() {
+    guard isOutlineVisible else { return }
+    outlineTimer?.invalidate()
+    outlineTimer = Timer.scheduledTimer(withTimeInterval: Self.outlineDelay, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.readOutline() }
+    }
+  }
+
+  /// Whether the text changed since the headings were last read: their reading is waiting for the typing to stop.
+  private var outlineIsStale: Bool { outlineTimer?.isValid == true }
+
+  /// The headings read now from the editor's lines, and the one the caret is in marked.
+  func readOutline() {
+    outlineTimer?.invalidate()
+    guard isOutlineVisible else { return }
+    let text = (textView.textStorage?.string ?? textView.string) as NSString
+    outline.show(Outline.headings(in: text, lines: textView.lines))
+    updateCurrentHeading()
+  }
+
+  /// A change to the characters, as it is made: the places of the headings after it move with the text, so that the
+  /// caret's heading stays right until they are read again.
+  private func outlineTextEdited(_ range: NSRange, inserted: Int) {
+    guard isOutlineVisible else { return }
+    outline.movePlaces(from: range.location, removed: range.length, inserted: inserted)
+  }
+
+  /// The heading the caret is in: the last one at or above it. In the preview alone, the one at the top of what it
+  /// shows.
+  private func updateCurrentHeading() {
+    guard isOutlineVisible else { return }
+    if viewMode == .preview {
+      outline.setCurrent(previewHeadingLine().flatMap { Outline.item(atLine: $0, in: outline.items) })
+    } else {
+      outline.setCurrent(Outline.item(at: textView.selectedRange().location, in: outline.items))
+    }
+  }
+
+  /// The preview's headings, each with the line of the Markdown text it starts on and its place in the preview, in
+  /// their order: read once after each rendering (pictures that arrive render it again), not as it is scrolled.
+  private var previewHeadings: [(line: Int, location: Int)] = []
+
+  private func readPreviewHeadings() {
+    guard isOutlineVisible, let storage = preview.textView.textStorage else { previewHeadings = []; return }
+    var found: [(line: Int, location: Int)] = []
+    storage.enumerateAttribute(.previewHeading, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+      if let line = value as? NSNumber { found.append((line.intValue, range.location)) }
+    }
+    previewHeadings = found
+  }
+
+  /// The line, in the Markdown text, of the last heading the preview shows at or above its top.
+  private func previewHeadingLine() -> Int? {
+    guard !previewHeadings.isEmpty, preview.textView.textStorage?.length ?? 0 > 0 else { return nil }
+    // the first line read whole: the one under the soft edge at the top, where a click on a heading puts it
+    let top = Self.topCharacter(of: preview.textView, in: preview.scrollView, below: Self.topFadeHeight)
+    var low = 0, high = previewHeadings.count
+    while low < high {
+      let mid = (low + high) / 2
+      if previewHeadings[mid].location <= top { low = mid + 1 } else { high = mid }
+    }
+    return low > 0 ? previewHeadings[low - 1].line : nil
+  }
+
+  /// Where the preview shows the heading on `line` of the Markdown text. A heading the preview reads otherwise than
+  /// the editor (`- Foo` over `---` is a list and a rule to it) is not there: the next heading it has is taken, or the
+  /// last when there is none after it.
+  private func previewPlace(ofLine line: Int) -> Int? {
+    guard !previewHeadings.isEmpty else { return nil }
+    var low = 0, high = previewHeadings.count
+    while low < high {
+      let mid = (low + high) / 2
+      if previewHeadings[mid].line < line { low = mid + 1 } else { high = mid }
+    }
+    return previewHeadings[min(low, previewHeadings.count - 1)].location
+  }
+
+  /// A click on the heading in `row`. When the text changed since the headings were read, they are read now, and the
+  /// heading clicked is found again among them by its title and level, the nearest to its row.
+  func jump(toRow row: Int) {
+    guard row >= 0, row < outline.items.count else { return }
+    var index = row
+    if outlineIsStale {
+      let seen = outline.items[row]
+      readOutline()
+      guard let found = Outline.index(of: seen, near: row, in: outline.items) else { return }
+      index = found
+    }
+    jump(to: outline.items[index])
+  }
+
+  /// The caret at the start of the heading's title, the heading near the top of the text shown, and the keys back with
+  /// that text. Side by side, the preview follows the editor as it does when scrolled.
+  func jump(to item: OutlineItem) {
+    let text = textView.string as NSString
+    textView.setSelectedRange(NSRange(location: Self.caretPlace(item.titleStart, in: text), length: 0))
+    window.contentView?.layoutSubtreeIfNeeded()
+    if viewMode == .preview {
+      if !Self.same(preview.renderedMarkdown, text) { preview.renderNow() }
+      if let place = previewPlace(ofLine: item.line) {
+        Self.scroll(preview.textView, in: preview.scrollView, toCharacter: place, margin: Self.topFadeHeight)
+      }
+    } else {
+      Self.scroll(textView, in: scrollView, toCharacter: Self.caretPlace(item.location, in: text), margin: Self.topFadeHeight)
+    }
+    window.makeFirstResponder(shownText)
+    if viewMode == .preview { updateCurrentHeading() } else if let row = outline.items.firstIndex(of: item) { outline.setCurrent(row) }
+  }
+
+  /// `location` in `text`, at most its length, moved back to the start of the character it is inside: never between
+  /// a CR and its LF, nor inside an emoji's two halves.
+  static func caretPlace(_ location: Int, in text: NSString) -> Int {
+    let place = max(0, min(location, text.length))
+    guard place > 0, place < text.length else { return place }
+    // the system's characters keep an emoji whole, but not a CR and its LF
+    if text.character(at: place) == 0x0A, text.character(at: place - 1) == 0x0D { return place - 1 }
+    return text.rangeOfComposedCharacterSequence(at: place).location
+  }
+
+  /// The outline's edge dragged: this window follows the pointer, between the narrowest and widest the outline is.
+  /// In a narrow window it goes no further than leaves the text its room, so that it does not step aside under the
+  /// pointer.
+  private func dragOutlineEdge(to width: CGFloat) {
+    let range = SettingsStore.outlineWidthRange
+    let room = (window.contentView?.bounds.width ?? window.frame.width) - outlineTextRoom
+    draggedOutlineWidth = min(range.upperBound, max(range.lowerBound, room), max(range.lowerBound, width.rounded()))
+    applyOutline()
+  }
+
+  /// Let go: the width is kept, and every window takes it. A window too narrow for it puts its outline aside until it
+  /// is widened.
+  private func endOutlineDrag() {
+    guard let width = draggedOutlineWidth else { return }
+    draggedOutlineWidth = nil
+    store.setOutlineWidth(Double(width))
+    applyOutline()
   }
 
   // MARK: corrections
@@ -684,6 +891,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateCounts()
     scheduleCorrections()
     updatePreview()
+    scheduleOutline()
     // a text with a file is saved a second after the typing stops; one without is kept as a draft then
     autosave?.invalidate()
     if path == nil {
@@ -726,6 +934,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateCounts()
     scheduleCorrections()
     updatePreview()
+    readOutline()
   }
 
   private func updateCounts() {
@@ -754,6 +963,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateCounts()
     scheduleCorrections()
     updatePreview()
+    readOutline()
     onPlaceChange?(self)
   }
 
@@ -933,9 +1143,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// The first character of the line at the top of what `text` shows. Only the line there is laid out, if it is not
   /// yet, not the text above it, as drawing it would.
-  static func topCharacter(of text: NSTextView, in scroll: NSScrollView) -> Int {
+  /// `below`: the line that far under the top, as under the soft edge there.
+  static func topCharacter(of text: NSTextView, in scroll: NSScrollView, below: CGFloat = 0) -> Int {
     guard let layout = text.layoutManager, let container = text.textContainer, text.textStorage?.length ?? 0 > 0 else { return 0 }
-    let y = scroll.contentView.bounds.minY - text.textContainerOrigin.y
+    let y = scroll.contentView.bounds.minY + below - text.textContainerOrigin.y
     guard y > 0 else { return 0 }
     let top = NSRect(x: 0, y: y + 0.5, width: container.size.width, height: 0.5)
     var glyphs = layout.glyphRange(forBoundingRectWithoutAdditionalLayout: top, in: container)
@@ -980,22 +1191,28 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// Scrolls so that the line `character` is on is at the top. Only that paragraph is laid out, not the text above it:
   /// the editor's layout need not be whole, and the rest is laid out as it is scrolled to.
-  static func scroll(_ text: NSTextView, in scroll: NSScrollView, toCharacter character: Int) {
+  /// `margin`: that much room is left above the line.
+  static func scroll(_ text: NSTextView, in scroll: NSScrollView, toCharacter character: Int, margin: CGFloat = 0) {
     let length = (text.string as NSString).length
-    guard character > 0, character < length, let layout = text.layoutManager else { return }
+    guard character > 0 || margin > 0, character < length, let layout = text.layoutManager else { return }
     let paragraph = (text.string as NSString).paragraphRange(for: NSRange(location: character, length: 0))
     layout.ensureLayout(forCharacterRange: paragraph)
     let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: character), effectiveRange: nil)
     let clip = scroll.contentView
     var bounds = clip.bounds
-    bounds.origin.y = line.minY + text.textContainerOrigin.y
+    bounds.origin.y = line.minY + text.textContainerOrigin.y - margin
     clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
     scroll.reflectScrolledClipView(clip)
+  }
+
+  public func windowDidResize(_ notification: Notification) {
+    applyOutline()
   }
 
   public func windowWillClose(_ notification: Notification) {
     if path == nil, !isDirty { forgetDraft() }
     autosave?.invalidate()
+    outlineTimer?.invalidate()
     observers.forEach(NotificationCenter.default.removeObserver(_:))
     observers = []
     appearanceObservation = nil
