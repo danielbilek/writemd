@@ -75,6 +75,10 @@ import UniformTypeIdentifiers
     await find.click(panel.regexButton)
     await find.type("a (\\w+) (\\w+)", into: "Find")
     await find.type("the $2 $1", into: "Replace")
+    // the grey box on the first "cat": the text the second undo put back, selected as after any undo; not a mark
+    #expect(controller.textView.selectedRange() == NSRange(location: 12, length: 3))
+    #expect(find.mark(at: 12) == .none)
+    #expect(controller.textView.layoutManager?.temporaryAttribute(.backgroundColor, atCharacterIndex: 12, effectiveRange: nil) == nil)
     try shot("6-regex.png")
     await find.click(panel.replaceAllButton)
     try shot("7-regex-replaced.png")
