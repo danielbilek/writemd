@@ -369,6 +369,7 @@ import Testing
   }
 
   @Test func sideBySideThePreviewFollowsAClick() async {
+    controller.window.setContentSize(NSSize(width: 1100, height: 700))   // room for the outline and two panes
     controller.open(path: file("long.md", Self.long()))
     controller.toggleSplitView()
     await showOutline()
@@ -504,5 +505,136 @@ import Testing
     await settle()
     #expect(table != nil)
     #expect(viewItem("Hide Outline") != nil)
+  }
+
+  // MARK: a click before the headings were read again
+
+  /// Pasted above the headings, then a click at once, before the outline reads them again: the caret goes to the
+  /// heading clicked, where it is now.
+  @Test func aClickJustAfterAPasteAboveGoesToTheHeadingWhereItIsNow() async {
+    controller.open(path: file("long.md", Self.long()))
+    await showOutline()
+    let view = controller.textView
+    view.setSelectedRange(NSRange(location: 0, length: 0))
+    view.insertText("A pasted paragraph that pushes everything down.\n\n# Pasted heading\n\nMore words.\n\n", replacementRange: NSRange(location: 0, length: 0))
+    await settle(0.03)
+    #expect(titles.first == "Section 1")   // not read again yet
+    await click(row: 4)   // Section 5, as the list shows it
+    #expect(view.selectedRange() == NSRange(location: section(5).title, length: 0))
+    #expect(titles.first == "Pasted heading")
+  }
+
+  /// A text with Windows line ends, a letter typed above a setext heading and a click at once: the caret is never
+  /// put between the CR and the LF.
+  @Test func aClickJustAfterTypingNeverPutsTheCaretInsideALineEnd() async {
+    controller.open(path: file("crlf.md", "Intro\r\n\r\nFirst\r\n=====\r\n\r\nWords\r\n\r\nSecond\r\n------\r\n\r\nEnd\r\n"))
+    await showOutline()
+    let view = controller.textView
+    view.setSelectedRange(NSRange(location: 0, length: 0))
+    view.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+    await settle(0.03)
+    await click(row: 1)
+    let text = view.string as NSString
+    let caret = view.selectedRange().location
+    #expect(text.substring(from: caret).hasPrefix("Second"))
+    #expect(DocumentWindowController.caretPlace(7, in: "ab\r\ncd\r\nef" as NSString) == 6)
+    #expect(DocumentWindowController.caretPlace(3, in: "ab\r\ncd\r\nef" as NSString) == 2)
+    #expect(DocumentWindowController.caretPlace(8, in: "ab\r\ncd\r\nef" as NSString) == 8)
+    #expect(DocumentWindowController.caretPlace(2, in: "a😀b" as NSString) == 1)
+    #expect(DocumentWindowController.caretPlace(3, in: "a😀b" as NSString) == 3)
+    #expect(DocumentWindowController.caretPlace(99, in: "ab" as NSString) == 2)
+  }
+
+  /// In the preview alone, an agent's edit that adds a heading at the top, then a click at once: the preview goes to
+  /// the heading clicked.
+  @Test func inThePreviewAloneAClickJustAfterAnAgentsEditGoesToTheHeadingClicked() async {
+    controller.open(path: file("long.md", Self.long()))
+    controller.togglePreview()
+    await showOutline()
+    await settle(0.3)
+    controller.textView.replaceExternally(NSRange(location: 0, length: 0), with: "# Added by an agent\n\nSome words.\n\n")
+    await settle(0.03)
+    #expect(titles.first == "Section 1")
+    await click(row: 2)   // Section 3, as the list showed it
+    let preview = controller.preview
+    let place = (preview.textView.string as NSString).range(of: "Section 3").location
+    let top = fromTop(place, in: preview.textView)
+    #expect(top >= 0 && top <= 40, "Section 3 is \(top) points from the top")
+    controller.togglePreview()
+  }
+
+  // MARK: headings the preview reads otherwise
+
+  /// `- Foo` over `---` is a heading to the editor but a list and a rule to the preview: in the preview alone a click
+  /// on it goes to the next heading the preview has.
+  @Test func inThePreviewAloneAHeadingThePreviewDoesNotHaveGoesToTheNextOne() async {
+    let filler = String(repeating: "Alfama in the morning, the tram up to the castle after lunch, and the river walk back at sunset.\n\n", count: 10)
+    controller.open(path: file("odd.md", "# Start\n\n\(filler)- Foo\n---\n\n\(filler)# After\n\n\(filler)# Last\n\n\(filler)"))
+    controller.togglePreview()
+    await showOutline()
+    await settle(0.3)
+    #expect(titles == ["Start", "Foo", "After", "Last"])
+    await click(row: 1)
+    let preview = controller.preview
+    let place = (preview.textView.string as NSString).range(of: "After").location
+    let top = fromTop(place, in: preview.textView)
+    #expect(top >= 0 && top <= 40, "After is \(top) points from the top")
+    controller.togglePreview()
+  }
+
+  // MARK: split view
+
+  /// Side by side, the outline needs room for two panes of text; in the narrowest such window the find panel fits in
+  /// a pane with all its buttons.
+  @Test func sideBySideTheOutlineLeavesRoomForTwoPanesAndTheFindPanelFits() async throws {
+    controller.open(path: file("trip.md", Self.headings))
+    controller.toggleSplitView()
+    await showOutline()
+    controller.window.setContentSize(NSSize(width: 190 + 720 - 1, height: 600))
+    await settle()
+    #expect(table == nil)
+    controller.window.setContentSize(NSSize(width: 190 + 720, height: 600))
+    await settle()
+    #expect(table != nil)
+    // the narrowest pane: open Find and Replace in the editor's
+    controller.window.makeFirstResponder(controller.textView)
+    let item = NSMenuItem(title: "Find and Replace...", action: #selector(NSResponder.performTextFinderAction(_:)), keyEquivalent: "f")
+    item.tag = NSTextFinder.Action.showReplaceInterface.rawValue
+    controller.textView.performTextFinderAction(item)
+    await settle()
+    controller.window.contentView?.layoutSubtreeIfNeeded()
+    let panel = controller.find.panel
+    let bounds = panel.bounds
+    let buttons = [panel.disclosureButton, panel.caseButton, panel.regexButton, panel.previousButton, panel.nextButton,
+                   panel.closeButton, panel.replaceButton, panel.replaceAllButton]
+    for button in buttons {
+      let frame = button.convert(button.bounds, to: panel)
+      #expect(bounds.contains(frame), "\(button.accessibilityLabel() ?? button.title) is cut off: \(frame) in \(bounds)")
+    }
+    for (index, one) in buttons.enumerated() {
+      for other in buttons[(index + 1)...] {
+        #expect(!one.convert(one.bounds, to: panel).intersects(other.convert(other.bounds, to: panel)))
+      }
+    }
+    #expect(panel.searchField.frame.width >= 80)
+    controller.toggleSplitView()
+  }
+
+  // MARK: a width other windows have no room for
+
+  @Test func aWidthAnotherWindowHasNoRoomForPutsItsOutlineAsideUntilItIsWidened() async throws {
+    let other = app.newWindow(visibly: false)
+    other.window.setContentSize(NSSize(width: 600, height: 600))
+    controller.window.setContentSize(NSSize(width: 1000, height: 600))
+    await showOutline()
+    #expect(Self.table(in: other) != nil)
+    await drag(edgeBy: 200)
+    #expect(Self.column(in: controller)?.frame.width == 320)
+    #expect(Self.table(in: other) == nil)
+    #expect(viewItem("Hide Outline") != nil)
+    other.window.setContentSize(NSSize(width: 700, height: 600))
+    await settle()
+    #expect(Self.table(in: other) != nil)
+    #expect(Self.column(in: other)?.frame.width == 320)
   }
 }

@@ -93,8 +93,8 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
   public private(set) var items: [OutlineItem] = []
   /// The row of the heading the caret is in; nil before the first heading.
   public private(set) var current: Int?
-  /// A click on a heading.
-  var onSelect: ((OutlineItem) -> Void)?
+  /// A click on a heading, by its row.
+  var onSelect: ((Int) -> Void)?
   private var palette: Palette?
 
   override init(frame: NSRect) {
@@ -190,7 +190,21 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
 
   func select(row: Int) {
     guard row >= 0, row < items.count else { return }
-    onSelect?(items[row])
+    onSelect?(row)
+  }
+
+  /// A change to the text from `location`, `removed` characters replaced by `inserted`: the places after it move with
+  /// the text, those inside what was removed go to its start. Nothing is drawn again.
+  func movePlaces(from location: Int, removed: Int, inserted: Int) {
+    guard !items.isEmpty, removed != inserted || removed > 0 else { return }
+    func moved(_ place: Int) -> Int {
+      if place >= location + removed { return place + inserted - removed }
+      return place > location ? location : place
+    }
+    for index in (Outline.item(at: location, in: items) ?? 0)..<items.count {
+      items[index].location = moved(items[index].location)
+      items[index].titleStart = moved(items[index].titleStart)
+    }
   }
 
   private func restyle(row: Int) {

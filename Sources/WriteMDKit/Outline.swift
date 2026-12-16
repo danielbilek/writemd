@@ -116,6 +116,14 @@ public enum Outline {
     return low > 0 ? low - 1 : nil
   }
 
+  /// Where `seen`, a heading as it was before the headings were read again, is now: the item with its title and level
+  /// nearest to `row`, where it was. Nil when there is none.
+  public static func index(of seen: OutlineItem, near row: Int, in items: [OutlineItem]) -> Int? {
+    func same(_ item: OutlineItem) -> Bool { item.title == seen.title && item.level == seen.level }
+    if row < items.count, same(items[row]) { return row }
+    return items.indices.filter { same(items[$0]) }.min { abs($0 - row) < abs($1 - row) }
+  }
+
   /// The index of the last item whose first line is at or before `line`.
   public static func item(atLine line: Int, in items: [OutlineItem]) -> Int? {
     var low = 0, high = items.count

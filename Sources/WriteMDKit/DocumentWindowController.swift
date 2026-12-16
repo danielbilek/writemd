@@ -69,7 +69,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// The headings at the window's left (View > Show Outline), between the strip at the top and the status bar.
   let outline = OutlineView()
   private let outlineEdge = OutlineEdgeHandle()
-  private var outlineWidth: NSLayoutConstraint!
+  private lazy var outlineWidth = outline.widthAnchor.constraint(equalToConstant: 0)
   /// The outline's width while its edge is being dragged, before it is kept for every window.
   private var draggedOutlineWidth: CGFloat?
   /// The headings are read again this long after the typing stops.
@@ -263,7 +263,6 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       MainActor.assumeIsolated { self?.layOutTopFade() }
     })
     vimBarHeight = vimBar.heightAnchor.constraint(equalToConstant: 0)
-    outlineWidth = outline.widthAnchor.constraint(equalToConstant: 0)
     NSLayoutConstraint.activate([
       headerTint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       headerTint.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -327,7 +326,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       guard let self else { return nil }
       return text === self.preview.textView ? self.previewPane : self.editorPane
     }
-    textView.onEdit = { [weak self] _, _ in
+    textView.onEdit = { [weak self] range, inserted in
+      self?.outlineTextEdited(range, inserted: (inserted as NSString).length)
       // the storage is still being changed when this is called
       DispatchQueue.main.async { self?.textChanged() }
     }
@@ -337,14 +337,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.recheck() }
     })
-    outline.onSelect = { [weak self] item in self?.jump(to: item) }
+    outline.onSelect = { [weak self] row in self?.jump(toRow: row) }
     outlineEdge.currentWidth = { [weak self] in self?.outline.frame.width ?? 0 }
     outlineEdge.onDrag = { [weak self] width in self?.dragOutlineEdge(to: width) }
     outlineEdge.onEnd = { [weak self] in self?.endOutlineDrag() }
     observers.append(NotificationCenter.default.addObserver(forName: NSTextView.didChangeSelectionNotification, object: textView, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.updateCurrentHeading() }
     })
-    preview.onRender = { [weak self] in self?.updateCurrentHeading() }
+    preview.onRender = { [weak self] in
+      self?.readPreviewHeadings()
+      self?.updateCurrentHeading()
+    }
     vimBar.onSave = { [weak self] in self?.save() }
     vimBar.onChange = { [weak self] in self?.showVimBar() }
     showVimBar()
@@ -533,6 +536,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     previewBorder.isHidden = viewMode != .split   // the line between the two, not an edge of the preview alone
     updatePreview()
     find.paneHidden()
+    applyOutline()   // side by side, it needs room for two panes
     updateCurrentHeading()
   }
 
@@ -589,18 +593,24 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   // MARK: the outline
 
+  /// The room the text keeps beside the outline: one pane's, or two side by side.
+  private var outlineTextRoom: CGFloat { Self.minimumTextWidth * (viewMode == .split ? 2 : 1) }
+
   /// The outline as the settings ask: shown or not, and how wide, in a window wide enough for it beside the text.
   func applyOutline() {
     let width = draggedOutlineWidth ?? CGFloat(store.outlineWidth)
     let room = window.contentView?.bounds.width ?? window.frame.width
-    let visible = store.outlineShown && room >= width + Self.minimumTextWidth
+    let visible = store.outlineShown && room >= width + outlineTextRoom
     let wasVisible = isOutlineVisible
     isOutlineVisible = visible
     outline.isHidden = !visible
     outlineEdge.isHidden = !visible
     let constant = visible ? width : 0
     if outlineWidth.constant != constant { outlineWidth.constant = constant }
-    if visible, !wasVisible { readOutline() }
+    if visible, !wasVisible {
+      readPreviewHeadings()
+      readOutline()
+    }
     if !visible { outlineTimer?.invalidate() }
   }
 
@@ -613,6 +623,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
+  /// Whether the text changed since the headings were last read: their reading is waiting for the typing to stop.
+  private var outlineIsStale: Bool { outlineTimer?.isValid == true }
+
   /// The headings read now from the editor's lines, and the one the caret is in marked.
   func readOutline() {
     outlineTimer?.invalidate()
@@ -620,6 +633,13 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let text = (textView.textStorage?.string ?? textView.string) as NSString
     outline.show(Outline.headings(in: text, lines: textView.lines))
     updateCurrentHeading()
+  }
+
+  /// A change to the characters, as it is made: the places of the headings after it move with the text, so that the
+  /// caret's heading stays right until they are read again.
+  private func outlineTextEdited(_ range: NSRange, inserted: Int) {
+    guard isOutlineVisible else { return }
+    outline.movePlaces(from: range.location, removed: range.length, inserted: inserted)
   }
 
   /// The heading the caret is in: the last one at or above it. In the preview alone, the one at the top of what it
@@ -633,53 +653,85 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     }
   }
 
-  /// The line, in the Markdown text, of the last heading the preview shows at or above its top.
-  private func previewHeadingLine() -> Int? {
-    guard let storage = preview.textView.textStorage, storage.length > 0 else { return nil }
-    // the first line read whole: the one under the soft edge at the top, where a click on a heading puts it
-    let top = Self.topCharacter(of: preview.textView, in: preview.scrollView, below: Self.topFadeHeight)
-    var found: Int?
-    storage.enumerateAttribute(.previewHeading, in: NSRange(location: 0, length: min(storage.length, top + 1)), options: [.reverse]) { value, _, stop in
-      guard let line = value as? NSNumber else { return }
-      found = line.intValue
-      stop.pointee = true
+  /// The preview's headings, each with the line of the Markdown text it starts on and its place in the preview, in
+  /// their order: read once after each rendering (pictures that arrive render it again), not as it is scrolled.
+  private var previewHeadings: [(line: Int, location: Int)] = []
+
+  private func readPreviewHeadings() {
+    guard isOutlineVisible, let storage = preview.textView.textStorage else { previewHeadings = []; return }
+    var found: [(line: Int, location: Int)] = []
+    storage.enumerateAttribute(.previewHeading, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+      if let line = value as? NSNumber { found.append((line.intValue, range.location)) }
     }
-    return found
+    previewHeadings = found
   }
 
-  /// A click on a heading in the outline: the caret at the start of its title, the heading near the top of the text
-  /// shown, and the keys back with that text. Side by side, the preview follows the editor as it does when scrolled.
+  /// The line, in the Markdown text, of the last heading the preview shows at or above its top.
+  private func previewHeadingLine() -> Int? {
+    guard !previewHeadings.isEmpty, preview.textView.textStorage?.length ?? 0 > 0 else { return nil }
+    // the first line read whole: the one under the soft edge at the top, where a click on a heading puts it
+    let top = Self.topCharacter(of: preview.textView, in: preview.scrollView, below: Self.topFadeHeight)
+    var low = 0, high = previewHeadings.count
+    while low < high {
+      let mid = (low + high) / 2
+      if previewHeadings[mid].location <= top { low = mid + 1 } else { high = mid }
+    }
+    return low > 0 ? previewHeadings[low - 1].line : nil
+  }
+
+  /// Where the preview shows the heading on `line` of the Markdown text. A heading the preview reads otherwise than
+  /// the editor (`- Foo` over `---` is a list and a rule to it) is not there: the next heading it has is taken, or the
+  /// last when there is none after it.
+  private func previewPlace(ofLine line: Int) -> Int? {
+    guard !previewHeadings.isEmpty else { return nil }
+    var low = 0, high = previewHeadings.count
+    while low < high {
+      let mid = (low + high) / 2
+      if previewHeadings[mid].line < line { low = mid + 1 } else { high = mid }
+    }
+    return previewHeadings[min(low, previewHeadings.count - 1)].location
+  }
+
+  /// A click on the heading in `row`. When the text changed since the headings were read, they are read now, and the
+  /// heading clicked is found again among them by its title and level, the nearest to its row.
+  func jump(toRow row: Int) {
+    guard row >= 0, row < outline.items.count else { return }
+    var index = row
+    if outlineIsStale {
+      let seen = outline.items[row]
+      readOutline()
+      guard let found = Outline.index(of: seen, near: row, in: outline.items) else { return }
+      index = found
+    }
+    jump(to: outline.items[index])
+  }
+
+  /// The caret at the start of the heading's title, the heading near the top of the text shown, and the keys back with
+  /// that text. Side by side, the preview follows the editor as it does when scrolled.
   func jump(to item: OutlineItem) {
-    let length = (textView.string as NSString).length
-    textView.setSelectedRange(NSRange(location: min(item.titleStart, length), length: 0))
+    let text = textView.string as NSString
+    textView.setSelectedRange(NSRange(location: Self.caretPlace(item.titleStart, in: text), length: 0))
     window.contentView?.layoutSubtreeIfNeeded()
     if viewMode == .preview {
-      if !Self.same(preview.renderedMarkdown, textView.string as NSString) { preview.renderNow() }
+      if !Self.same(preview.renderedMarkdown, text) { preview.renderNow() }
       if let place = previewPlace(ofLine: item.line) {
         Self.scroll(preview.textView, in: preview.scrollView, toCharacter: place, margin: Self.topFadeHeight)
       }
     } else {
-      Self.scroll(textView, in: scrollView, toCharacter: min(item.location, length), margin: Self.topFadeHeight)
+      Self.scroll(textView, in: scrollView, toCharacter: Self.caretPlace(item.location, in: text), margin: Self.topFadeHeight)
     }
     window.makeFirstResponder(shownText)
-    if let row = outline.items.firstIndex(of: item) { outline.setCurrent(row) }
+    if viewMode == .preview { updateCurrentHeading() } else if let row = outline.items.firstIndex(of: item) { outline.setCurrent(row) }
   }
 
-  /// Where the heading on `line` of the Markdown text starts in the preview.
-  private func previewPlace(ofLine line: Int) -> Int? {
-    guard let storage = preview.textView.textStorage else { return nil }
-    var found: Int?
-    storage.enumerateAttribute(.previewHeading, in: NSRange(location: 0, length: storage.length)) { value, range, stop in
-      guard (value as? NSNumber)?.intValue == line else { return }
-      found = range.location
-      stop.pointee = true
-    }
-    return found
-  }
-
-  /// View > Show Outline and Hide Outline, for every window.
-  public func toggleOutline() {
-    store.setOutlineShown(!store.outlineShown)
+  /// `location` in `text`, at most its length, moved back to the start of the character it is inside: never between
+  /// a CR and its LF, nor inside an emoji's two halves.
+  static func caretPlace(_ location: Int, in text: NSString) -> Int {
+    let place = max(0, min(location, text.length))
+    guard place > 0, place < text.length else { return place }
+    // the system's characters keep an emoji whole, but not a CR and its LF
+    if text.character(at: place) == 0x0A, text.character(at: place - 1) == 0x0D { return place - 1 }
+    return text.rangeOfComposedCharacterSequence(at: place).location
   }
 
   /// The outline's edge dragged: this window follows the pointer, between the narrowest and widest the outline is.
@@ -687,21 +739,19 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// pointer.
   private func dragOutlineEdge(to width: CGFloat) {
     let range = SettingsStore.outlineWidthRange
-    let room = (window.contentView?.bounds.width ?? window.frame.width) - Self.minimumTextWidth
+    let room = (window.contentView?.bounds.width ?? window.frame.width) - outlineTextRoom
     draggedOutlineWidth = min(range.upperBound, max(range.lowerBound, room), max(range.lowerBound, width.rounded()))
     applyOutline()
   }
 
-  /// Let go: the width is kept, and every window takes it.
+  /// Let go: the width is kept, and every window takes it. A window too narrow for it puts its outline aside until it
+  /// is widened.
   private func endOutlineDrag() {
     guard let width = draggedOutlineWidth else { return }
     draggedOutlineWidth = nil
     store.setOutlineWidth(Double(width))
     applyOutline()
   }
-
-  var outlineEdgeForTests: NSView { outlineEdge }
-  var editorPaneForTests: NSView { editorPane }
 
   // MARK: corrections
 
