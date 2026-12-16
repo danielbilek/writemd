@@ -50,8 +50,9 @@ struct PreviewRenderer {
     var link: URL?
     var image: URL?
     var title: String?
-    /// Where the piece starts in the Markdown text: its line and its column in bytes, both counted from 1.
-    var line = 0, column = 0
+    /// Where the piece starts and ends in the Markdown text: lines and columns in bytes, all counted from 1, the end's
+    /// column the last byte of the piece's last character.
+    var line = 0, column = 0, endLine = 0, endColumn = 0
   }
 
   private enum Kind: Equatable {
@@ -66,7 +67,7 @@ struct PreviewRenderer {
     var pieces: [Piece]
   }
 
-  private func blocks(of markdown: String) -> [Block] {
+  private func blocks(of markdown: String, source: PreviewSource) -> [Block] {
     var options = AttributedString.MarkdownParsingOptions(
       allowsExtendedAttributes: true, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     options.appliesSourcePositionAttributes = true
@@ -77,9 +78,11 @@ struct PreviewRenderer {
     var blocks: [Block] = []
     var html = -2
     for run in parsed.runs {
-      var piece = Piece(text: String(parsed[run.range].characters), inline: run.inlinePresentationIntent ?? [],
+      let position = run.markdownSourcePosition
+      let piece = Piece(text: String(parsed[run.range].characters), inline: run.inlinePresentationIntent ?? [],
                         link: run.link, image: run.imageURL.map(fileURL(for:)), title: run.alternateDescription,
-                        line: run.markdownSourcePosition?.startLine ?? 0, column: run.markdownSourcePosition?.startColumn ?? 0)
+                        line: position?.startLine ?? 0, column: position?.startColumn ?? 0,
+                        endLine: position?.endLine ?? 0, endColumn: position?.endColumn ?? 0)
       guard let intent = run.presentationIntent, let leaf = intent.components.first else {
         // HTML written as a block is shown as its text
         if blocks.last?.kind == .html { blocks[blocks.count - 1].pieces.append(piece) } else {
@@ -88,8 +91,9 @@ struct PreviewRenderer {
         }
         continue
       }
-      let pieces = loosePictures(in: piece)
-      piece = pieces[0]
+      // a code block is shown as it is written, pictures' syntax and all
+      var pieces = [piece]
+      if case .codeBlock = leaf.kind {} else { pieces = loosePictures(in: piece, source: source) }
       if let last = blocks.last, last.identity == leaf.identity, last.kind != .html {
         blocks[blocks.count - 1].pieces.append(contentsOf: pieces)
         continue
@@ -122,12 +126,21 @@ struct PreviewRenderer {
     pattern: #"!\[([^\]\n]*)\]\(([^()<>"\n]* [^()<>"\n]*\.(?:png|jpe?g|gif|webp|heic|heif|tiff?|bmp|svg|avif))\)"#,
     options: [.caseInsensitive])
 
-  /// A piece of plain text with such pictures in it, cut into its words and its pictures.
-  private func loosePictures(in piece: Piece) -> [Piece] {
-    guard piece.inline.isDisjoint(with: [.code]), piece.link == nil, piece.image == nil, piece.text.contains("![") else { return [piece] }
+  /// A piece of plain text with such pictures in it, cut into its words and its pictures. The reader has taken the
+  /// backslashes out of the piece's text, so a picture written `\![as text](my picture.png)` is told from one written to
+  /// be shown by the text it was read from: the matches there and in the piece are the same ones, in the same order.
+  private func loosePictures(in piece: Piece, source: PreviewSource) -> [Piece] {
+    guard piece.inline.isDisjoint(with: [.code]), piece.link == nil, piece.image == nil, piece.text.contains("!["),
+          let written = source.range(fromLine: piece.line, column: piece.column, toLine: piece.endLine, column: piece.endColumn)
+    else { return [piece] }
     let text = piece.text as NSString
+    let matches = Self.loosePicture.matches(in: piece.text, range: NSRange(location: 0, length: text.length))
+    let writtenMatches = Self.loosePicture.matches(in: source.text as String, range: written)
+    // the matches cannot be paired when the reader took out more than backslashes: none is taken, the words stay
+    guard matches.count == writtenMatches.count else { return [piece] }
     var pieces: [Piece] = [], from = 0
-    for match in Self.loosePicture.matches(in: piece.text, range: NSRange(location: 0, length: text.length)) {
+    for (match, writtenMatch) in zip(matches, writtenMatches) {
+      guard !source.isEscaped(writtenMatch.range.location) else { continue }
       let path = text.substring(with: match.range(at: 2))
       guard !path.contains("://") else { continue }
       let url: URL
@@ -194,7 +207,8 @@ struct PreviewRenderer {
 
   func render(_ markdown: String) -> NSAttributedString {
     let out = NSMutableAttributedString()
-    let blocks = blocks(of: markdown)
+    let source = PreviewSource(markdown)
+    let blocks = blocks(of: markdown, source: source)
     guard !blocks.isEmpty else { return out }
 
     // the space between two blocks is the larger of what each asks for, with what they are in counted
@@ -212,7 +226,6 @@ struct PreviewRenderer {
     func spaceBefore(_ index: Int) -> CGFloat { index == 0 ? tops[0] : max(bottoms[index - 1], tops[index]) }
 
     var seenItems = Set<Int>()
-    let source = PreviewSource(markdown)
     var index = 0
     while index < blocks.count {
       let block = blocks[index]
@@ -539,14 +552,39 @@ final class PreviewSource {
     return starts
   }()
 
-  /// Where a task's brackets, `[ ]` or `[x]`, are in the text: the reader's line and column (in bytes of UTF-8), both
-  /// counted from 1, made a place in UTF-16 units. Nil when they are not there.
-  func task(line: Int, column: Int) -> Int? {
+  /// The reader's line and column (in bytes of UTF-8), both counted from 1, made a place in UTF-16 units: where the
+  /// character at the column starts, or with `after`, where it ends. Nil when the text has no such place.
+  func place(line: Int, column: Int, after: Bool = false) -> Int? {
     guard line >= 1, line <= starts.count, column >= 1 else { return nil }
     let start = starts[line - 1], end = line < starts.count ? starts[line] : text.length
     let bytes = Array(text.substring(with: NSRange(location: start, length: end - start)).utf8)
-    guard column - 1 <= bytes.count else { return nil }
-    let place = start + (String(decoding: bytes[..<(column - 1)], as: UTF8.self) as NSString).length
+    var count = column - 1
+    guard count <= bytes.count else { return nil }
+    if after {
+      guard count < bytes.count else { return nil }
+      count += 1
+      while count < bytes.count, bytes[count] & 0xC0 == 0x80 { count += 1 }   // the rest of the character's bytes
+    }
+    return start + (String(decoding: bytes[..<count], as: UTF8.self) as NSString).length
+  }
+
+  /// The text from one place the reader gives to another, the last character included.
+  func range(fromLine: Int, column: Int, toLine: Int, column endColumn: Int) -> NSRange? {
+    guard let from = place(line: fromLine, column: column), let to = place(line: toLine, column: endColumn, after: true), to >= from else { return nil }
+    return NSRange(location: from, length: to - from)
+  }
+
+  /// Whether the character at `place` is written as itself: after an odd number of backslashes.
+  func isEscaped(_ place: Int) -> Bool {
+    var count = 0, index = place - 1
+    while index >= 0, text.character(at: index) == 0x5C { count += 1; index -= 1 }
+    return count % 2 == 1
+  }
+
+  /// Where a task's brackets, `[ ]` or `[x]`, are in the text, from the reader's line and column. Nil when they are
+  /// not there.
+  func task(line: Int, column: Int) -> Int? {
+    guard let place = place(line: line, column: column) else { return nil }
     guard place + 3 <= text.length, ["[ ]", "[x]", "[X]"].contains(text.substring(with: NSRange(location: place, length: 3))) else { return nil }
     return place
   }

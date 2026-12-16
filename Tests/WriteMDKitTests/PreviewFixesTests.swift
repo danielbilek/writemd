@@ -133,6 +133,30 @@ import WriteMDEditor
     #expect(await wait { pictures == [NSSize(width: 45, height: 35)] }, "\(pictures)")
   }
 
+  @Test func aPathWithSpacesInCodeOrEscapedStaysText() async throws {
+    try Self.png(folder.appendingPathComponent("code/my shot.png"), width: 41, height: 31)
+    controller.toggleSplitView()
+    controller.open(path: file("code/note.md", """
+      ```
+      ![fenced](my shot.png)
+      ```
+
+          ![indented](my shot.png)
+
+      Written as text: \\![escaped](my shot.png)
+
+      ![real](my shot.png)
+
+      """))
+    #expect(await wait { pictures.count >= 1 })
+    await settle(0.3)
+    #expect(pictures == [NSSize(width: 41, height: 31)])
+    let page = controller.preview.rendered.string
+    #expect(page.contains("![fenced](my shot.png)"))
+    #expect(page.contains("![indented](my shot.png)"))
+    #expect(page.contains("![escaped](my shot.png)"))
+  }
+
   @Test func saveAsToAnotherFolderFindsThePicturesThere() async throws {
     let first = folder.appendingPathComponent("first"), second = folder.appendingPathComponent("second")
     try Self.png(first.appendingPathComponent("img.png"), width: 41, height: 31)
