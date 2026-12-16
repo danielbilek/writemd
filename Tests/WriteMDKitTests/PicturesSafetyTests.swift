@@ -218,8 +218,9 @@ extension PicturesTests {
     await openNotes()
     let data = Self.gif(frames: 2)
     clipboard.clearContents()
-    clipboard.declareTypes([NSPasteboard.PasteboardType(UTType.gif.identifier), .tiff], owner: nil)
+    clipboard.declareTypes([NSPasteboard.PasteboardType(UTType.gif.identifier), .png, .tiff], owner: nil)
     clipboard.setData(data, forType: NSPasteboard.PasteboardType(UTType.gif.identifier))
+    clipboard.setData(Self.pictureData(), forType: .png)
     clipboard.setData(Self.pictureData(type: .tiff), forType: .tiff)
     await paste()
     let link = try #require(links.first)
@@ -254,16 +255,14 @@ extension PicturesTests {
     #expect(names(in: trash.appendingPathComponent(drafted.lastPathComponent)).count == 1)
   }
 
-  @Test func atLaunchDraftPictureFoldersNothingUsesGoToTheTrash() async throws {
+  @Test func atLaunchDraftPictureFoldersAreLeftAlone() async throws {
     let drafts = store.fileURL.deletingLastPathComponent().appendingPathComponent("drafts")
-    try PreviewFixesTests.png(drafts.appendingPathComponent("gone.assets/a.png"), width: 4, height: 4)
-    try PreviewFixesTests.png(drafts.appendingPathComponent("kept.assets/b.png"), width: 4, height: 4)
-    try "![b](\(drafts.appendingPathComponent("kept.assets/b.png").path))".write(to: drafts.appendingPathComponent("kept.md"), atomically: true, encoding: .utf8)
+    try PreviewFixesTests.png(drafts.appendingPathComponent("unnamed.assets/a.png"), width: 4, height: 4)
     app.keepsWindowsOnQuit = { false }
     app.openWindowsAtLaunch(arguments: [], visibly: false)
     await settle()
-    #expect(!FileManager.default.fileExists(atPath: drafts.appendingPathComponent("gone.assets").path))
-    #expect(names(in: trash.appendingPathComponent("gone.assets")) == ["a.png"])
-    #expect(names(in: drafts.appendingPathComponent("kept.assets")) == ["b.png"])
+    // a saved file elsewhere may still name it: a folder left over is better than a picture lost
+    #expect(names(in: drafts.appendingPathComponent("unnamed.assets")) == ["a.png"])
+    #expect(!FileManager.default.fileExists(atPath: trash.path))
   }
 }

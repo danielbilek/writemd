@@ -36,6 +36,7 @@ import UniformTypeIdentifiers
       try? FileManager.default.createDirectory(at: trash, withIntermediateDirectories: true)
       try? FileManager.default.moveItem(at: url, to: trash.appendingPathComponent(url.lastPathComponent))
     }
+    DocumentPictures.writeDelay = 0
     listen(controller)
   }
 
