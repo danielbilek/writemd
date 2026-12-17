@@ -355,6 +355,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
   /// For every window, with or without one in front.
   @objc func toggleOutlineAction(_ sender: Any?) { store.setOutlineShown(!store.outlineShown) }
+  @objc func toggleFocusModeAction(_ sender: Any?) { store.setFocusMode(!store.focusMode) }
+  @objc func toggleTypewriterModeAction(_ sender: Any?) { store.setTypewriterMode(!store.typewriterMode) }
   @objc func zoomInAction(_ sender: Any?) { store.setTextZoom(store.textZoom + SettingsStore.textZoomStep) }
   @objc func zoomOutAction(_ sender: Any?) { store.setTextZoom(store.textZoom - SettingsStore.textZoomStep) }
   @objc func actualSizeAction(_ sender: Any?) { store.setTextZoom(100) }
@@ -469,6 +471,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
       item.keyEquivalentModifierMask = modifiers
       item.target = target
+      return item
+    }
+    func checked(_ item: NSMenuItem, _ on: Bool) -> NSMenuItem {
+      item.state = on ? .on : .off
       return item
     }
     func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
@@ -588,6 +594,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
       item(store.outlineShown ? "Hide Outline" : "Show Outline", #selector(toggleOutlineAction(_:)), "o", [.command, .control], target: self),
+      .separator(),
+      // the editor's two ways of writing, for every window; ticked while on
+      checked(item("Focus Mode", #selector(toggleFocusModeAction(_:)), "f", [.command, .shift], target: self), store.focusMode),
+      checked(item("Typewriter Mode", #selector(toggleTypewriterModeAction(_:)), "t", [.command, .control], target: self), store.typewriterMode),
       .separator(),
       // Zoom In, Zoom Out and Actual Size, as in Safari: the Window menu's Zoom sizes the window, these the text
       item("Zoom In", #selector(zoomInAction(_:)), "+", target: self),

@@ -29,6 +29,9 @@ public final class SettingsStore {
   public private(set) var outlineShown: Bool
   public private(set) var outlineWidth: Double
   public static let outlineWidthRange = 150.0...320.0, defaultOutlineWidth = 190.0
+  /// View > Focus Mode and View > Typewriter Mode, in every window: the app's, as the outline is. Off until chosen.
+  public private(set) var focusMode: Bool
+  public private(set) var typewriterMode: Bool
   /// The windows open when the app last quit, or when they last changed, the one in front last (WindowPlaces.swift).
   private(set) var openWindows: [WindowPlace]
 
@@ -73,6 +76,8 @@ public final class SettingsStore {
     textZoom = Self.textZoom((root["textZoom"] as? NSNumber)?.doubleValue ?? 100)
     outlineShown = CustomTheme.bool(root["outlineShown"]) ?? false
     outlineWidth = Self.outlineWidth(CustomTheme.number(root["outlineWidth"]) ?? Self.defaultOutlineWidth)
+    focusMode = CustomTheme.bool(root["focusMode"]) ?? false
+    typewriterMode = CustomTheme.bool(root["typewriterMode"]) ?? false
     openWindows = (root["openWindows"] as? [Any] ?? []).compactMap(WindowPlace.init(json:))
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
@@ -94,6 +99,8 @@ public final class SettingsStore {
       "textZoom": textZoom,
       "outlineShown": outlineShown,
       "outlineWidth": outlineWidth,
+      "focusMode": focusMode,
+      "typewriterMode": typewriterMode,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return }
     try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -156,6 +163,22 @@ public final class SettingsStore {
   public func setOutlineShown(_ shown: Bool) {
     guard shown != outlineShown else { return }
     outlineShown = shown
+    save()
+    NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// Focus Mode on or off in every window. Every window is told.
+  public func setFocusMode(_ on: Bool) {
+    guard on != focusMode else { return }
+    focusMode = on
+    save()
+    NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// Typewriter Mode on or off in every window. Every window is told.
+  public func setTypewriterMode(_ on: Bool) {
+    guard on != typewriterMode else { return }
+    typewriterMode = on
     save()
     NotificationCenter.default.post(name: Self.didChange, object: self)
   }

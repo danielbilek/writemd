@@ -69,6 +69,7 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 - **Optional Vim mode:** Modal editing without opening an IDE.
 - **Optional local corrections:** Spelling by macOS, in the languages your Mac has for spelling. Each paragraph is checked in its own language, or pick one language for a document in the status bar; Write.md remembers it for that file. It skips web addresses, link targets and code. No AI service or account.
 - **Three views:** Write in the unified editor, open a rendered preview, or use split view. Editor and preview share the same text column, so nothing jumps when you switch.
+- **Focus and typewriter modes:** View > Focus Mode dims everything but the paragraph, list item, quote, table or code block you are in. View > Typewriter Mode keeps the line you are typing on in the middle of the window. Both are for every window and are remembered.
 - **Tidy Markdown:** A long list item or quote wraps under its own text, not under the dash, and a fenced code block reads as one even block.
 - **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, correction count, and Vim mode.
 - **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows. Drop a Markdown file onto a window to open it.
@@ -135,6 +136,8 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Toggle Vim mode | `⌘⇧V` |
 | Toggle corrections | `⌘⇧C` |
 | Show or hide the outline | `⌃⌘O` |
+| Focus mode | `⌘⇧F` |
+| Typewriter mode | `⌃⌘T` |
 | Zoom in | `⌘+` or `⌘=` |
 | Zoom out | `⌘-` |
 | Actual size | `⌘0` |

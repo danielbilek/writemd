@@ -224,10 +224,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     window.center()
 
     applyOutline()
+    applyWritingModes()
     observers.append(NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.applyAppearance()
         self?.applyOutline()
+        self?.applyWritingModes()
       }
     })
     appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -637,6 +639,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard vimMode else { statusBar.vim = nil; return }
     // the Electron app knew three: replace counted as insert, and each kind of visual as visual
     statusBar.vim = textView.isInserting ? .insert : textView.mode.isVisual ? .visual : .normal
+  }
+
+  /// Focus Mode and Typewriter Mode as the settings ask: the editor's alone, never the preview's.
+  func applyWritingModes() {
+    if textView.focusMode != store.focusMode { textView.focusMode = store.focusMode }
+    if textView.typewriterMode != store.typewriterMode { textView.typewriterMode = store.typewriterMode }
   }
 
   // MARK: the outline
