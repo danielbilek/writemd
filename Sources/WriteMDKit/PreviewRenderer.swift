@@ -35,6 +35,9 @@ struct PreviewRenderer {
   var folder: URL? = nil
   /// What going over the reader's blocks finds: footnotes, callouts, headings (PreviewExtras.swift).
   let extras = PreviewExtras()
+  /// When set, each piece's letters are marked with the block and the piece they were set from, which copying from the
+  /// preview finds a selection's place in the blocks by (HTMLExport.swift). Nil for the preview itself.
+  var origins: PreviewOrigins? = nil
 
   private var theme: CustomTheme { palette.theme }
   private var size: CGFloat { theme.fontSize }
@@ -223,8 +226,25 @@ struct PreviewRenderer {
     blocks(of: markdown, source: PreviewSource(markdown)).flatMap { $0.pieces.compactMap(\.image) }
   }
 
-  func render(_ markdown: String) -> NSAttributedString {
-    let out = NSMutableAttributedString()
+  /// A part of a parsed document: the document's own blocks, or the footnotes' notes under their rule.
+  struct Part {
+    var blocks: [Block]
+    var source: PreviewSource
+    /// The places the preview's own links scroll to, by the identity of their block.
+    var anchors: [Int: String]
+    /// The callouts, by the identity of their quote.
+    var callouts: [Int: CalloutKind]
+    var notes: Bool
+  }
+
+  /// A text read and gone over, ready to be set as a page (`render`) or written as HTML (HTMLExport.swift).
+  struct Parsed {
+    var parts: [Part]
+    /// The headings `[toc]` lists, in their order.
+    var headings: [(level: Int, text: String, anchor: String)]
+  }
+
+  func parse(_ markdown: String) -> Parsed {
     let source = PreviewSource(markdown)
     // the front matter and the footnotes' notes taken out for the reader, as blank lines
     let prepared = PreviewPrepared(markdown)
@@ -234,12 +254,25 @@ struct PreviewRenderer {
     if let front = prepared.frontMatter {
       blocks.insert(Block(kind: .frontMatter, identity: extras.identity(), parents: [], pieces: [Piece(text: front)]), at: 0)
     }
-    set(blocks, into: out, source: source, anchors: extras.anchors)
+    var parts = [Part(blocks: blocks, source: source, anchors: extras.anchors, callouts: extras.callouts, notes: false)]
     // the notes of the footnotes referred to, at the end under a rule, in the order of their first reference
     if !extras.used.isEmpty {
       let notes = noteBlocks()
-      set([Block(kind: .rule, identity: extras.identity(), parents: [], pieces: [])] + notes.blocks, into: out, source: notes.source,
-          anchors: notes.anchors, notes: true)
+      parts.append(Part(blocks: [Block(kind: .rule, identity: extras.identity(), parents: [], pieces: [])] + notes.blocks,
+                        source: notes.source, anchors: notes.anchors, callouts: extras.callouts, notes: true))
+    }
+    return Parsed(parts: parts, headings: extras.headings)
+  }
+
+  func render(_ markdown: String) -> NSAttributedString { render(parse(markdown)) }
+
+  func render(_ parsed: Parsed) -> NSAttributedString {
+    let out = NSMutableAttributedString()
+    var first = 0
+    for part in parsed.parts {
+      extras.callouts = part.callouts
+      set(part.blocks, into: out, source: part.source, anchors: part.anchors, notes: part.notes, first: first)
+      first += part.blocks.count
     }
     // the emoji table is let go a while after the last rendering that asked it for one
     if extras.askedForEmoji { EmojiTable.shared.keep() }
@@ -284,9 +317,10 @@ struct PreviewRenderer {
   }
 
   /// Sets `blocks` after what `out` holds. `anchors` are the places the preview's own links scroll to, by the identity
-  /// of their block; `notes` for the footnotes' notes, whose task boxes are not the document's.
+  /// of their block; `notes` for the footnotes' notes, whose task boxes are not the document's. `first` is the number
+  /// of the first block among all the parts' blocks, which `origins` marks.
   private func set(_ blocks: [Block], into out: NSMutableAttributedString, source: PreviewSource, anchors: [Int: String],
-                   notes: Bool = false) {
+                   notes: Bool = false, first: Int = 0) {
     guard !blocks.isEmpty else { return }
     // the space between two blocks is the larger of what each asks for, with what they are in counted
     var tops: [CGFloat] = [], bottoms: [CGFloat] = []
@@ -310,11 +344,13 @@ struct PreviewRenderer {
         var end = index
         let table = block.parents.first { if case .table = $0.kind { return true } else { return false } }
         while end < blocks.count, blocks[end].parents.contains(where: { $0.identity == table?.identity }) { end += 1 }
-        out.append(self.table(Array(blocks[index..<end]), spaceBefore: spaceBefore(index)))
+        out.append(self.table(Array(blocks[index..<end]), spaceBefore: spaceBefore(index), first: first + index))
         index = max(end, index + 1)
         continue
       }
+      origins?.block = first + index
       let made = set(block, spaceBefore: spaceBefore(index), seenItems: &seenItems, source: source, notes: notes)
+      origins?.markWhole(made, kind: block.kind)
       if let anchor = anchors[block.identity], made.length > 0 {
         // not over an anchor of its own: a footnote's first reference in a heading keeps its place
         made.enumerateAttribute(.previewAnchor, in: NSRange(location: 0, length: made.length)) { value, run, _ in
@@ -545,7 +581,9 @@ struct PreviewRenderer {
 
   private func appendInline(_ pieces: [Piece], to out: NSMutableAttributedString, size: CGFloat, weight: EditorTheme.Weight,
                             color: NSColor, kern: CGFloat, literal: Bool = false) {
-    for piece in pieces {
+    for (index, piece) in pieces.enumerated() {
+      let start = out.length
+      defer { origins?.mark(out, from: start, piece: index) }
       if let url = piece.image {
         appendImage(url, alt: piece.text, to: out, size: size, color: color, link: piece.link)
         continue
@@ -623,7 +661,7 @@ struct PreviewRenderer {
     }
   }
 
-  private func table(_ cells: [Block], spaceBefore: CGFloat) -> NSAttributedString {
+  private func table(_ cells: [Block], spaceBefore: CGFloat, first: Int = 0) -> NSAttributedString {
     let out = NSMutableAttributedString()
     var columns: [PresentationIntent.TableColumn] = []
     for parent in cells.first?.parents ?? [] { if case .table(let c) = parent.kind { columns = c } }
@@ -635,8 +673,9 @@ struct PreviewRenderer {
     table.setContentWidth(100, type: .percentageValueType)
     let x = indent(cells[0]).text
     var row = -1, rowIdentity = Int.min
-    for cell in cells {
+    for (index, cell) in cells.enumerated() {
       guard case .cell(let column) = cell.kind else { continue }
+      origins?.block = first + index
       var header = false
       for parent in cell.parents {
         switch parent.kind {
@@ -676,7 +715,7 @@ struct PreviewRenderer {
 
   /// A task's box: empty, or filled with the accent and ticked. A click on it ticks or unticks it in the text.
   static func checkbox(checked: Bool, palette: Palette, size: CGFloat) -> NSImage {
-    NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
+    let box = NSImage(size: NSSize(width: size, height: size), flipped: false) { rect in
       let path = NSBezierPath(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), xRadius: 3, yRadius: 3)
       if checked {
         palette.accent.withAlphaComponent(0.6).setFill()
@@ -697,7 +736,11 @@ struct PreviewRenderer {
       }
       return true
     }
+    // what it shows, in words: rich copy makes a ticked box of it, or an empty one
+    box.accessibilityDescription = checked ? Self.tickedBox : Self.emptyBox
+    return box
   }
+  static let tickedBox = "Ticked box", emptyBox = "Empty box"
 }
 
 /// The Markdown text a preview was made of, for finding a place in it by the line and the column the reader gives.
