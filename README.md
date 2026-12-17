@@ -13,4 +13,5 @@ drawn by the app in the strip at the top, beside the window's buttons; the syste
 - `07-sixty-tabs-narrow-dark.png`, `08-sixty-tabs-wide-dark.png`: sixty tabs at 500 and 1400 pt.
 - `09-five-tabs-picture.png`, `10-five-tabs-header-colour.png`: a picture profile and a Regions header colour.
 - `11-menus.png`: File, View and Window, the tab items marked.
+- `13-tab-dragged-out.png`: a tab dragged down out of the strip, faded in its place until it is let go as a window of its own.
 - `tabs-chosen-in-turn.gif` (frames `12-choose-1..4.png`): four tabs chosen in turn, 1.5 s a frame.
