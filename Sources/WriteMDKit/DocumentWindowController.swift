@@ -38,6 +38,16 @@ final class WindowDropView: NSView {
   }
 }
 
+/// A document window. As it closes, before the system takes it out of its tab group, it says so: by the time its
+/// delegate hears that it will close, it is a tab of no group.
+final class DocumentWindow: NSWindow {
+  var beforeClosing: (() -> Void)?
+  override func close() {
+    beforeClosing?()
+    super.close()
+  }
+}
+
 public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// The strip at the top: as tall as the system makes this window's title area, so that the three buttons, which the
   /// system places, are in the middle of it. 40 points where it cannot be measured.
@@ -195,11 +205,13 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     palette = Palette(settings: store.settings, systemIsDark: Self.systemIsDark)
     (scrollView, textView) = MarkdownTextView.scrollable(frame: NSRect(x: 0, y: 0, width: 900, height: 626))
     vimBar = VimBar(for: textView)
-    window = NSWindow(
+    let window = DocumentWindow(
       contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
       styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: true)
+    self.window = window
     find = FindController(window: window)
     super.init()
+    window.beforeClosing = { [weak self] in self?.readTabGroup() }
 
     window.titlebarAppearsTransparent = true
     window.titleVisibility = .hidden
@@ -207,7 +219,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     window.backgroundColor = .clear
     window.hasShadow = false
     window.isReleasedWhenClosed = false
-    window.tabbingMode = .disallowed
+    // a tab of another document window, as the Mac's setting and the Window menu say; never one of the Settings window
+    window.tabbingIdentifier = Self.tabbingIdentifier
+    window.tabbingMode = .automatic
     // the traffic lights set in from the corner, as Electron's hiddenInset: an empty toolbar is what moves them
     let toolbar = NSToolbar(identifier: "WriteMD")
     toolbar.showsBaselineSeparator = false
@@ -238,6 +252,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       DispatchQueue.main.async { self?.applyAppearance() }
     }
   }
+
+  /// What every document window shares, so that any of them can be a tab of another.
+  static let tabbingIdentifier = "WriteMD.document"
 
   static var systemIsDark: Bool {
     NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -310,7 +327,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       headerTint.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       headerTint.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       headerTint.topAnchor.constraint(equalTo: root.topAnchor),
-      headerTint.heightAnchor.constraint(equalToConstant: headerHeight),
+      // down to the panes: over the tab bar too, when it is shown, which then sits on the strip's colour
+      headerTint.bottomAnchor.constraint(equalTo: panes.topAnchor),
 
       // the file's name in the middle of the strip, clear of the three buttons on its left
       headerTitle.centerXAnchor.constraint(equalTo: root.centerXAnchor),
@@ -333,7 +351,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
       panes.leadingAnchor.constraint(equalTo: outline.trailingAnchor),
       panes.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-      panes.topAnchor.constraint(equalTo: root.topAnchor, constant: headerHeight),
+      // under the strip, and under the tab bar when the window shows one: where the system's title area ends
+      panes.topAnchor.constraint(greaterThanOrEqualTo: root.topAnchor, constant: headerHeight),
+      panesUnderTitleArea,
+      panesAtStrip,
       panes.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -StatusBarView.height),
 
       contentTint.leadingAnchor.constraint(equalTo: outline.leadingAnchor),
@@ -358,6 +379,27 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       previewBorder.bottomAnchor.constraint(equalTo: previewPane.bottomAnchor),
       previewBorder.widthAnchor.constraint(equalToConstant: 1),
     ])
+  }
+
+  /// The title area's end, which the tab bar moves down when it is shown.
+  private lazy var panesUnderTitleArea: NSLayoutConstraint = {
+    guard let guide = window.contentLayoutGuide as? NSLayoutGuide else {
+      return panes.topAnchor.constraint(greaterThanOrEqualTo: window.contentView!.topAnchor, constant: headerHeight)
+    }
+    return panes.topAnchor.constraint(greaterThanOrEqualTo: guide.topAnchor)
+  }()
+  /// As high as the two above let them, the strip alone when there is no tab bar.
+  private lazy var panesAtStrip: NSLayoutConstraint = {
+    let constraint = panes.topAnchor.constraint(equalTo: window.contentView!.topAnchor, constant: headerHeight)
+    constraint.priority = .defaultLow
+    return constraint
+  }()
+
+  /// How far down the panes start: the strip at the top, and the tab bar when one is shown.
+  var panesTopForTests: CGFloat {
+    window.contentView?.layoutSubtreeIfNeeded()
+    guard let root = window.contentView else { return 0 }
+    return root.bounds.height - panes.frame.maxY
   }
 
   private func wireEditor() {
@@ -1092,6 +1134,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let dirty = isDirty
     window.title = (dirty ? "● " : "") + name + " — Write.md"
     window.isDocumentEdited = false   // the Electron app's close button never showed a dot
+    // the tab, when the window is one, says the file's name, with the dot while it has unsaved changes
+    let tabTitle = (dirty ? "● " : "") + name
+    if window.tab.title != tabTitle { window.tab.title = tabTitle }
     headerTitle.name = name
     headerTitle.isEdited = dirty
   }
@@ -1296,6 +1341,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return false
   }
 
+  /// Whether the window shows itself: it is on its own, or the tab selected in its group, not one behind it.
+  var isShownTab: Bool {
+    guard let group = window.tabGroup, group.windows.count > 1 else { return true }
+    return group.selectedWindow === window
+  }
+
   public func showWindow() {
     window.makeKeyAndOrderFront(nil)
     window.makeFirstResponder(shownText)
@@ -1404,6 +1455,17 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   public func windowDidResize(_ notification: Notification) {
     applyOutline()
+  }
+
+  /// The tab group the window was a tab of when it closed, and its place among the tabs; nil when it was alone.
+  private(set) weak var closedFromTabGroup: NSWindowTabGroup?
+  private(set) var closedTabIndex = 0
+
+  /// Read as the window closes, while it is still a tab of its group.
+  private func readTabGroup() {
+    guard let group = window.tabGroup, group.windows.count > 1, let index = group.windows.firstIndex(of: window) else { return }
+    closedFromTabGroup = group
+    closedTabIndex = index
   }
 
   public func windowWillClose(_ notification: Notification) {
