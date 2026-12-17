@@ -58,8 +58,8 @@ import WriteMDEditor
     let typewriter = try #require(item("Typewriter Mode"))
     #expect(focus.state == .off)
     #expect(typewriter.state == .off)
-    #expect(focus.keyEquivalent == "f")
-    #expect(focus.keyEquivalentModifierMask == [.command, .shift])
+    #expect(focus.keyEquivalent == "j")
+    #expect(focus.keyEquivalentModifierMask == [.command, .control])
     #expect(typewriter.keyEquivalent == "t")
     #expect(typewriter.keyEquivalentModifierMask == [.command, .control])
   }

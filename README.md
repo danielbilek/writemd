@@ -136,7 +136,7 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Toggle Vim mode | `⌘⇧V` |
 | Toggle corrections | `⌘⇧C` |
 | Show or hide the outline | `⌃⌘O` |
-| Focus mode | `⌘⇧F` |
+| Focus mode | `⌃⌘J` |
 | Typewriter mode | `⌃⌘T` |
 | Zoom in | `⌘+` or `⌘=` |
 | Zoom out | `⌘-` |

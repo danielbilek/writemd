@@ -596,7 +596,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item(store.outlineShown ? "Hide Outline" : "Show Outline", #selector(toggleOutlineAction(_:)), "o", [.command, .control], target: self),
       .separator(),
       // the editor's two ways of writing, for every window; ticked while on
-      checked(item("Focus Mode", #selector(toggleFocusModeAction(_:)), "f", [.command, .shift], target: self), store.focusMode),
+      checked(item("Focus Mode", #selector(toggleFocusModeAction(_:)), "j", [.command, .control], target: self), store.focusMode),
       checked(item("Typewriter Mode", #selector(toggleTypewriterModeAction(_:)), "t", [.command, .control], target: self), store.typewriterMode),
       .separator(),
       // Zoom In, Zoom Out and Actual Size, as in Safari: the Window menu's Zoom sizes the window, these the text
