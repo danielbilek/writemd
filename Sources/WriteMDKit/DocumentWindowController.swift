@@ -870,6 +870,19 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     checkNow()
   }
 
+  /// Before the window loads another text: what was found in the text it had is let go, and a check of that text still
+  /// running is not taken when it ends. Its marks are at that text's places, so nothing may show them again, not even
+  /// a profile switched before the new text is checked.
+  private func dropCorrections() {
+    correctionsTimer?.invalidate()
+    correctionsSequence += 1
+    allCorrections = []
+    checking = false
+    lastCheckedText = nil
+    closeCorrectionPopup()
+    textView.corrections = []
+  }
+
   /// nil: each paragraph in its own language. Remembered for the file, when the text has one.
   public func setSpellingLanguage(_ language: String?) {
     spellingLanguage = language
@@ -1061,6 +1074,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   func showDraft(id: String, text: String) {
     draftID = id
     draftKept = true
+    dropCorrections()
     textView.load(text)
     if vimMode { showVimMode() }
     updateTitle()
@@ -1090,6 +1104,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     savedContent = NSString(string: content)
     spellingLanguage = store.spellingLanguage(for: path)
     statusBar.languageName = spellingLanguage.map(SpellingEngine.name(of:)) ?? "Auto"
+    dropCorrections()
     textView.load(content)   // no undo back past a file's opening
     if vimMode { showVimMode() }
     updateTitle()
