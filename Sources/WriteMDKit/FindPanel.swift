@@ -877,6 +877,11 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   /// Scrolls `range` into sight, below the panel and not at the very foot of the pane. Its place is asked for again after
   /// each scroll: the editor guesses the height of what it has not laid out yet.
   func reveal(_ range: NSRange) {
+    // in Typewriter Mode the match's line goes to the middle, where the caret's line is kept
+    if let editor = target as? MarkdownTextView, editor.typewriterMode {
+      editor.centerLine(at: range.location, animated: true, clearance: panelClearance)
+      return
+    }
     guard let target, let scroll = target.enclosingScrollView, let layout = target.layoutManager,
           let container = target.textContainer else { return }
     let clearance = panelClearance

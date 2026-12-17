@@ -80,7 +80,7 @@ final class SwiftVimDriver: VimDriver, VimHost {
   func scrollInfo() -> [Double] { view.scrollInfo() }
   func scrollTo(_ x: Double?, _ y: Double?) { view.engineScroll(x ?? .nan, y ?? .nan) }
   func scrollToOffset(_ offset: Int, _ margin: Double) {
-    view.engine { view.reveal(range: NSRange(location: offset, length: 0), margin: CGFloat(margin)) }
+    view.engine { view.revealForVim(offset, margin: CGFloat(margin)) }
   }
   func undoChange() { view.engine { view.vimUndo.undo() } }
   func redoChange() { view.engine { view.vimUndo.redo() } }

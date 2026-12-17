@@ -65,7 +65,48 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
   /// The wavy lines under what the checks found, each with its colour.
   nonisolated(unsafe) var squiggles: [(range: NSRange, color: NSColor)] = []
 
+  /// Focus Mode: the characters drawn at full strength. The rest of the text, its marks and the wavy lines under it are
+  /// drawn at `dimmedAlpha` of their colours. Nil: all of it at full strength. Only drawing changes, never the text's
+  /// attributes, so the styling, the undo and the file know nothing of it.
+  nonisolated(unsafe) var focusRange: NSRange?
+  /// How much of its colour the text outside the focused block keeps.
+  static let dimmedAlpha: CGFloat = 0.35
+
   override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
+    guard let focus = focusRange.map({ NSIntersectionRange($0, NSRange(location: 0, length: textStorage?.length ?? 0)) }),
+          glyphsToShow.length > 0, let context = NSGraphicsContext.current?.cgContext else {
+      drawGlyphsAndSquiggles(glyphsToShow, at: origin)
+      return
+    }
+    // before the focused block, the block, after it: the parts outside it with the context's alpha lowered
+    let focused = glyphRange(forCharacterRange: focus, actualCharacterRange: nil)
+    let start = glyphsToShow.location, end = NSMaxRange(glyphsToShow)
+    let from = min(max(focused.location, start), end), to = min(max(NSMaxRange(focused), from), end)
+    func draw(_ part: NSRange, dimmed: Bool) {
+      guard part.length > 0 else { return }
+      if dimmed {
+        context.saveGState()
+        context.setAlpha(Self.dimmedAlpha)
+      }
+      drawGlyphsAndSquiggles(part, at: origin)
+      if dimmed { context.restoreGState() }
+    }
+    for part in [NSRange(location: start, length: from - start), NSRange(location: to, length: end - to)] where part.length > 0 {
+      // letters given a colour of their own for a solid box behind them (the find panel's current match, the block
+      // cursor's letter) are not dimmed: at a third of that colour they would not read on the box
+      let characters = characterRange(forGlyphRange: part, actualGlyphRange: nil)
+      var at = characters.location
+      while at < NSMaxRange(characters) {
+        var run = NSRange()
+        let recoloured = temporaryAttribute(.foregroundColor, atCharacterIndex: at, longestEffectiveRange: &run, in: characters) != nil
+        draw(NSIntersectionRange(glyphRange(forCharacterRange: run, actualCharacterRange: nil), part), dimmed: !recoloured)
+        at = max(NSMaxRange(run), at + 1)
+      }
+    }
+    draw(NSRange(location: from, length: to - from), dimmed: false)
+  }
+
+  private func drawGlyphsAndSquiggles(_ glyphsToShow: NSRange, at origin: NSPoint) {
     super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
     guard !squiggles.isEmpty, let storage = textStorage, let container = textContainers.first else { return }
     let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
@@ -220,6 +261,8 @@ open class MarkdownTextView: VimTextView {
       guard theme != oldValue else { return }
       applyLook()
       restyleAll()
+      // a new size of text moves the caret's line: back to the middle
+      centerCaretLine(animated: false)
     }
   }
 
@@ -350,6 +393,242 @@ open class MarkdownTextView: VimTextView {
     let fitted = letterRect(indicator.frame, at: selectedRange().location)
     if fitted.height < indicator.frame.height - 0.5 { indicator.frame = fitted }
   }
+
+  // MARK: Focus Mode and Typewriter Mode
+
+  /// Focus Mode: the block the caret is in at full strength, the rest of the text dimmed. Drawn so, the text's own
+  /// attributes untouched.
+  public var focusMode = false {
+    didSet {
+      guard focusMode != oldValue else { return }
+      updateFocus()
+    }
+  }
+
+  /// The characters of the blocks the selection is in, their line breaks included: a paragraph, a list item, a heading
+  /// line, a whole quote, a table or a fenced code block, or a blank line alone. Found from the lines the highlighter
+  /// keeps, so it costs a search and the lines of those blocks, not the text.
+  func focusBlock(for selection: NSRange) -> NSRange? {
+    guard !lines.isEmpty else { return nil }
+    let length = storage.length
+    let start = min(selection.location, length)
+    let end = min(max(start, NSMaxRange(selection) - (selection.length > 0 ? 1 : 0)), length)
+    let first = blockLines(at: lineIndex(at: start, in: lines)).lowerBound
+    let last = blockLines(at: lineIndex(at: end, in: lines)).upperBound
+    let from = lines[first].range.location
+    return NSRange(location: from, length: NSMaxRange(lines[last].range) - from)
+  }
+
+  /// What block a line belongs to, as far as which lines go together: a quote is one block, whatever is in it.
+  private enum BlockKind: Equatable { case text, alone, setext, fence, table, quote, frontMatter, blank }
+
+  private func blockKind(_ line: MarkdownLine) -> BlockKind {
+    if line.kind == .frontMatter { return .frontMatter }
+    if line.quoteDepth > 0 { return .quote }
+    // a heading's lines over its `===` or `---`, and that line: a heading, not the paragraph under it
+    if line.setextLevel > 0 { return .setext }
+    switch line.kind {
+    case .setextUnderline: return .setext
+    case .blank: return .blank
+    case .heading, .thematicBreak: return .alone
+    case .fenceOpen, .fencedCode, .fenceClose: return .fence
+    case .tableRow, .tableDelimiter: return .table
+    default: return .text
+    }
+  }
+
+  /// The lines of the block line `index` is in.
+  private func blockLines(at index: Int) -> ClosedRange<Int> {
+    let kind = blockKind(lines[index])
+    var first = index, last = index
+    switch kind {
+    case .blank, .alone:
+      break
+    case .fence:
+      // up to its opening fence and down to its closing one, not into a code block next to it
+      while first > 0, lines[first].kind != .fenceOpen, blockKind(lines[first - 1]) == .fence { first -= 1 }
+      while last < lines.count - 1, lines[last].kind != .fenceClose, blockKind(lines[last + 1]) == .fence { last += 1 }
+    case .setext:
+      // up to the heading's first line and down to its underline, not into a heading next to it
+      while first > 0, blockKind(lines[first - 1]) == .setext, !Self.isUnderline(lines[first - 1]) { first -= 1 }
+      while last < lines.count - 1, !Self.isUnderline(lines[last]), blockKind(lines[last + 1]) == .setext { last += 1 }
+    case .text:
+      // a paragraph's lines; a list item's from the line with its mark to the next item
+      while first > 0, !lines[first].startsItem, blockKind(lines[first - 1]) == .text { first -= 1 }
+      while last < lines.count - 1, blockKind(lines[last + 1]) == .text, !lines[last + 1].startsItem { last += 1 }
+    case .table, .quote, .frontMatter:
+      while first > 0, blockKind(lines[first - 1]) == kind { first -= 1 }
+      while last < lines.count - 1, blockKind(lines[last + 1]) == kind { last += 1 }
+    }
+    return first...last
+  }
+
+  private static func isUnderline(_ line: MarkdownLine) -> Bool {
+    if case .setextUnderline = line.kind { return true }
+    return false
+  }
+
+  /// The focused block found again for the selection: when it changed, the old block and the new one are drawn again,
+  /// and nothing else. Turned on or off, what is on screen is drawn again.
+  private func updateFocus() {
+    let selection = selectedRanges.map(\.rangeValue)
+    let new = focusMode ? selection.first.flatMap { first in
+      focusBlock(for: NSUnionRange(first, selection.last ?? first))
+    } : nil
+    let old = codeLayout.focusRange
+    guard new != old else { return }
+    codeLayout.focusRange = new
+    guard let old, let new else {
+      // all of it, not the visible part alone: AppKit keeps what it drew around the pane, ahead of a scroll
+      setNeedsDisplay(bounds)
+      return
+    }
+    let whole = NSRange(location: 0, length: storage.length)
+    for range in [old, new] {
+      let shown = NSIntersectionRange(range, whole)
+      if shown.length > 0 { codeLayout.invalidateDisplay(forCharacterRange: shown) }
+    }
+  }
+
+  /// Follows the focused block through a change of `removed` units at `location` to `inserted` units, until the
+  /// selection finds it again: so that the place it was drawn at is the one drawn again.
+  private func remapFocus(location: Int, removed: Int, inserted: Int) {
+    guard var focus = codeLayout.focusRange else { return }
+    let oldEnd = location + removed
+    if oldEnd <= focus.location {
+      focus.location += inserted - removed
+    } else if location < NSMaxRange(focus) {
+      let end = max(NSMaxRange(focus), oldEnd) + inserted - removed
+      focus.location = min(focus.location, location)
+      focus.length = max(0, end - focus.location)
+    }
+    codeLayout.focusRange = focus
+  }
+
+  /// Typewriter Mode: the caret's line is kept at the middle of the pane while typing and moving with keys, and the text
+  /// has room enough at its end for its last line to come up to the middle. Scrolling with the mouse is free; the next
+  /// key brings the caret's line back.
+  public var typewriterMode = false {
+    didSet {
+      guard typewriterMode != oldValue else { return }
+      layOutColumn()
+      if typewriterMode { centerCaretLine(animated: false) }
+    }
+  }
+
+  /// How long the scroll to the middle takes, when the window is on screen.
+  public static var typewriterScrollDuration: TimeInterval = 0.15
+
+  /// Typewriter Mode: the caret's line scrolled to the middle of the pane. Nothing when the mode is off.
+  public func centerCaretLine(animated: Bool = true) {
+    guard typewriterMode else { return }
+    let selection = selectedRange()
+    // a selection made upwards with the keys: the end that moves is the one followed
+    let moving = selectionAffinity == .upstream ? selection.location : NSMaxRange(selection)
+    centerLine(at: selection.length > 0 ? moving : selection.location, animated: animated)
+  }
+
+  /// Scrolls so that the line `location` is on is at the middle of the pane, as far as the text reaches, and at least
+  /// `clearance` below its top (where the find panel is). The place of the line is asked for again after the text
+  /// around it is laid out: the layout guesses the height of what it has not laid out yet.
+  public func centerLine(at location: Int, animated: Bool, clearance: CGFloat = 0) {
+    guard let scroll = enclosingScrollView, let layout = layoutManager, let container = textContainer else { return }
+    let clip = scroll.contentView
+    var target = clip.bounds.origin
+    for _ in 0..<3 {
+      guard let line = lineRect(at: location) else { return }
+      let middle = line.midY + textContainerOrigin.y
+      var bounds = clip.bounds
+      bounds.origin.y = min((middle - bounds.height / 2).rounded(), (line.minY + textContainerOrigin.y - clearance).rounded())
+      let next = clip.constrainBoundsRect(bounds).origin
+      let shown = NSRect(origin: next, size: bounds.size)
+      layout.ensureLayout(forBoundingRect: shown.offsetBy(dx: -textContainerOrigin.x, dy: -textContainerOrigin.y), in: container)
+      if abs(next.y - target.y) < 0.5 { break }
+      target = next
+    }
+    // already on its way there: Vim's scroll and the end of the key ask for the same place
+    if let moving = scrollingTo, abs(moving - target.y) < 0.5 { return }
+    guard abs(target.y - clip.bounds.origin.y) >= 0.5 else { return }
+    if animated, Self.typewriterScrollDuration > 0, window?.isVisible == true {
+      scrolls += 1
+      let this = scrolls
+      scrollingTo = target.y
+      NSAnimationContext.runAnimationGroup { context in
+        context.duration = Self.typewriterScrollDuration
+        context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        clip.animator().setBoundsOrigin(target)
+      } completionHandler: { [weak self] in
+        MainActor.assumeIsolated {
+          scroll.reflectScrolledClipView(clip)
+          if self?.scrolls == this { self?.scrollingTo = nil }
+        }
+      }
+    } else {
+      scrollingTo = nil
+      clip.scroll(to: target)
+      scroll.reflectScrolledClipView(clip)
+    }
+  }
+
+  /// Where the smooth scroll to the middle is going, while it goes; and how many were started, so that the end of an
+  /// older one does not forget a newer one's.
+  private var scrollingTo: CGFloat?
+  private var scrolls = 0
+
+  /// The line fragment `location` is on, in the container's coordinates: the empty line after a last line break too.
+  private func lineRect(at location: Int) -> NSRect? {
+    guard let layout = layoutManager else { return nil }
+    let text = storage.string as NSString
+    let length = text.length
+    let at = min(max(0, location), length)
+    if at == length, length == 0 || MarkdownHighlighter.isLineBreak(text.character(at: length - 1)) {
+      if length > 0 { layout.ensureLayout(forCharacterRange: NSRange(location: length - 1, length: 1)) }
+      let extra = layout.extraLineFragmentRect
+      if extra.height > 0 { return extra }
+    }
+    guard length > 0 else { return nil }
+    let character = min(at, length - 1)
+    layout.ensureLayout(forCharacterRange: NSRange(location: character, length: 1))
+    return layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: character), effectiveRange: nil)
+  }
+
+  /// In Typewriter Mode a scroll to show a place puts its line in the middle: after a paste, dictation, a drop. While a
+  /// key is handled it is left out: the key's end puts the caret's line there, in one smooth move rather than a jump
+  /// and then a move.
+  open override func scrollRangeToVisible(_ range: NSRange) {
+    guard typewriterMode else { super.scrollRangeToVisible(range); return }
+    if isHandlingKey { return }
+    centerLine(at: range.location, animated: true)
+  }
+
+  /// Vim's own scroll to its cursor (G, gg, n, a search) goes to the middle too, straight, not to the pane's edge first;
+  /// unless Vim scrolled the pane itself in the same key (<C-e> moves the cursor on with the text), which stays so.
+  open override func revealForVim(_ offset: Int, margin: CGFloat) {
+    guard typewriterMode, !keyScrolled else { super.revealForVim(offset, margin: margin); return }
+    centerLine(at: offset, animated: true)
+  }
+
+  /// How much more room is under the text in Typewriter Mode than without it: the scroll sync with the preview leaves
+  /// it out, so that the preview reaches its end where the editor's text does.
+  public var typewriterRoom: CGFloat { bottomRoom - Self.bottomPadding }
+
+  /// The room under the text: in Typewriter Mode at least half the pane, so that the last line reaches its middle.
+  private var bottomRoom: CGFloat {
+    guard typewriterMode else { return Self.bottomPadding }
+    let pane = enclosingScrollView?.contentSize.height ?? visibleRect.height
+    return max(Self.bottomPadding, (pane / 2).rounded(.up))
+  }
+
+  /// The pane's height changes with the window's, and with vim's line under it: the room under the text with it. Told
+  /// by a selector, which the notification centre lets go of with the view.
+  private func observeClip() {
+    NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: nil)
+    guard let clip = superview as? NSClipView else { return }
+    clip.postsFrameChangedNotifications = true
+    NotificationCenter.default.addObserver(self, selector: #selector(clipFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: clip)
+  }
+
+  @objc private func clipFrameChanged(_ notification: Notification) { layOutColumn() }
 
   // MARK: lists and quotes as they are typed
 
@@ -529,6 +808,7 @@ open class MarkdownTextView: VimTextView {
 
   open override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
     super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    if focusMode { updateFocus() }
     guard !typedPairs.isEmpty else { return }
     let selection = selectedRange()
     typedPairs.removeAll { selection.location <= $0.open || NSMaxRange(selection) > $0.close }
@@ -1184,7 +1464,7 @@ open class MarkdownTextView: VimTextView {
     guard let container = textContainer else { return }
     let width = enclosingScrollView?.contentSize.width ?? bounds.width
     let (column, side) = Self.column(contentWidth: theme.contentWidth, available: width)
-    let inset = NSSize(width: side, height: (Self.topPadding + Self.bottomPadding) / 2)
+    let inset = NSSize(width: side, height: (Self.topPadding + bottomRoom) / 2)
     if container.size.width != column { container.size = NSSize(width: column, height: .greatestFiniteMagnitude) }
     if textContainerInset != inset { textContainerInset = inset }
   }
@@ -1201,6 +1481,7 @@ open class MarkdownTextView: VimTextView {
 
   open override func viewDidMoveToSuperview() {
     super.viewDidMoveToSuperview()
+    observeClip()
     layOutColumn()
   }
 
@@ -1360,6 +1641,7 @@ open class MarkdownTextView: VimTextView {
     remapCorrections(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     remapTypedPairs(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     remapPendingPictures(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
+    remapFocus(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     editCount += 1
     // what was stale before this change, moved with the text
     if var stale = staleStyles {
@@ -1407,6 +1689,11 @@ open class MarkdownTextView: VimTextView {
   open override func didChangeText() {
     flushStyles()
     super.didChangeText()
+    // a change that did not move the selection can still make its block another: a blank line put in by an agent
+    if focusMode { updateFocus() }
+    // a change not typed (a paste, dictation, an agent's edit): the caret's line back to the middle; a key's own
+    // change is followed at the key's end
+    if typewriterMode, !isHandlingKey { centerCaretLine() }
   }
 
   open override func load(_ text: String) {
@@ -1414,6 +1701,7 @@ open class MarkdownTextView: VimTextView {
     pendingPictures.removeAll()
     super.load(text)
     flushStyles()
+    if focusMode { updateFocus() }
   }
 
   open override func keyDown(with event: NSEvent) {
@@ -1422,17 +1710,33 @@ open class MarkdownTextView: VimTextView {
     let wasComposing = keyStartedComposed
     keyStartedComposed = hasMarkedText()
     defer { keyStartedComposed = wasComposing }
+    let selection = selectedRanges, edits = editCount
+    let scrolled = keyScrolled
+    keyScrolled = false
+    defer { keyScrolled = scrolled }
     super.keyDown(with: event)
     flushStyles()
+    // only a key that moved the caret or changed the text, and did not scroll the pane itself: Page Down, End, Vim's
+    // zt and <C-e> scroll, and the text stays where they put it
+    if typewriterMode, !keyScrolled, selectedRanges != selection || editCount != edits { centerCaretLine() }
+  }
+
+  /// Whether Vim scrolled the pane itself during the key being handled.
+  private var keyScrolled = false
+
+  open override func vimScrolled() {
+    if isHandlingKey { keyScrolled = true }
   }
 
   open override func undo(_ sender: Any?) {
     super.undo(sender)
     flushStyles()
+    centerCaretLine()
   }
 
   open override func redo(_ sender: Any?) {
     super.redo(sender)
     flushStyles()
+    centerCaretLine()
   }
 }

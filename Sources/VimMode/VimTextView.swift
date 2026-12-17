@@ -776,6 +776,9 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
       if b.minY >= shown.minY - 0.5 && b.maxY <= shown.maxY + 0.5 { break }
     }
   }
+  /// Write.md: Vim's scroll to show its cursor, after G, n, a search: open, so that the editor can put the cursor's
+  /// line where it keeps it (Typewriter Mode) in one move rather than at the edge of the pane first.
+  open func revealForVim(_ offset: Int, margin: CGFloat) { reveal(range: NSRange(location: offset, length: 0), margin: margin) }
   /// Overridden by a subclass that draws its own text over some ranges.
   func revealBox(_ range: NSRange) -> NSRect { caretRect(range.location).union(caretRect(NSMaxRange(range))) }
   func layOutShown() {
@@ -814,7 +817,11 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
       scrollView.contentView.scroll(to: to)
       scrollView.reflectScrolledClipView(scrollView.contentView)
     }
+    vimScrolled()
   }
+
+  /// Write.md: Vim scrolled the pane itself (<C-e>, <C-y>, zt, zb, <C-d>): the editor leaves it where Vim put it.
+  open func vimScrolled() {}
 
   /// The search's matches, as [location, length] pairs, drawn on the text as a temporary background.
   func highlightMatches(_ flat: [Any]) {   /* not highlight(_:), which is NSTextView's Highlight action */

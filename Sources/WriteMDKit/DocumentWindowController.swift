@@ -224,10 +224,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     window.center()
 
     applyOutline()
+    applyWritingModes()
     observers.append(NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.applyAppearance()
         self?.applyOutline()
+        self?.applyWritingModes()
       }
     })
     appearanceObservation = NSApp.observe(\.effectiveAppearance) { [weak self] _, _ in
@@ -415,7 +417,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard viewMode == .split, !syncingScroll else { return }
     let from = fromEditor ? scrollView : preview.scrollView
     let target = fromEditor ? preview.scrollView : scrollView
-    func room(_ scroll: NSScrollView) -> CGFloat { (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height }
+    // the editor's room under its text in Typewriter Mode is left out: the preview is at its end where the text ends
+    func room(_ scroll: NSScrollView) -> CGFloat {
+      (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height - (scroll === scrollView ? textView.typewriterRoom : 0)
+    }
     let sourceRoom = room(from), targetRoom = room(target)
     guard sourceRoom > 0, targetRoom > 0 else { return }
     let ratio = min(1, max(0, from.contentView.bounds.origin.y / sourceRoom))
@@ -637,6 +642,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard vimMode else { statusBar.vim = nil; return }
     // the Electron app knew three: replace counted as insert, and each kind of visual as visual
     statusBar.vim = textView.isInserting ? .insert : textView.mode.isVisual ? .visual : .normal
+  }
+
+  /// Focus Mode and Typewriter Mode as the settings ask: the editor's alone, never the preview's.
+  func applyWritingModes() {
+    if textView.focusMode != store.focusMode { textView.focusMode = store.focusMode }
+    if textView.typewriterMode != store.typewriterMode { textView.typewriterMode = store.typewriterMode }
   }
 
   // MARK: the outline
