@@ -73,6 +73,7 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 - **Tidy Markdown:** A long list item or quote wraps under its own text, not under the dash, and a fenced code block reads as one even block.
 - **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, correction count, and Vim mode.
 - **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows. Drop a Markdown file onto a window to open it.
+- **Window tabs:** `⌘T` opens a new tab, and files open as tabs when your Mac is set to prefer tabs (System Settings → Desktop & Dock). The tabs sit in the strip at the top, beside the window's buttons, in your profile's colours: click one to show it, drag it to move it or out of the window to make it a window of its own, close it with its × or the middle button. With many tabs they narrow and then scroll. Tabs come back together at the next launch, and `⌘⇧T` puts a closed tab back where it was.
 - **Paste and drop pictures:** Paste a screenshot or a copied picture with `⌘V`, or drop pictures onto the editor or the preview. They are kept in a folder beside the document (`notes.md` keeps them in `notes.assets/`) and linked by a relative path, so the preview shows them at once. A picture already in the document's folder is linked where it is.
 - **Share it as a page:** **File → Export as HTML** writes one self-contained `.html` file in a clean print look, pictures included, no scripts. **Edit → Copy as Rich Text** (`⌘⌥⇧C`) pastes headings, lists, links, code and pictures into Mail, Pages, Notes or Google Docs; **Copy as HTML** (`⌃⌘C`) gives the HTML source. Both copy the selection, or the whole document when nothing is selected. Plain `⌘C` still copies Markdown.
 - **Optional agent access:** Let an AI agent on your Mac edit your open document or build you a profile. See below.
@@ -124,9 +125,13 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Action | Shortcut |
 | --- | --- |
 | New window | `⌘N` |
+| New tab | `⌘T` |
+| Show next tab | `⌃⇥` |
+| Show previous tab | `⌃⇧⇥` |
+| Show all tabs | `⌘⇧\` |
 | Open file | `⌘O` |
-| Close window | `⌘W` |
-| Reopen closed file | `⌘⇧T` |
+| Close window or tab | `⌘W` |
+| Reopen closed file or tab | `⌘⇧T` |
 | Save | `⌘S` |
 | Save as | `⌘⇧S` |
 | Page setup | `⌘⇧P` |

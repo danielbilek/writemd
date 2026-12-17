@@ -21,7 +21,23 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// an application" is off. The tests give their own answer.
   var keepsWindowsOnQuit: @MainActor () -> Bool = { UserDefaults.standard.bool(forKey: "NSQuitAlwaysKeepsWindows") }
   /// The file windows closed since the app started, the last closed last, for File > Reopen Closed File.
-  private(set) var closedFiles: [WindowPlace] = []
+  private(set) var closedFiles: [ClosedFile] = []
+  /// A file window closed: where it was, and the tab group it was a tab of, while that group is there.
+  struct ClosedFile {
+    var place: WindowPlace
+    weak var tabGroup: NSWindowTabGroup?
+    var tabIndex: Int
+  }
+  /// Brings a tab chosen in a window's strip to the front, which selects it. The tests listen themselves: choosing a
+  /// tab puts its window on screen.
+  var showTab: @MainActor (DocumentWindowController) -> Void = { $0.showWindow() }
+  /// The tab last opened from a window in front, while that window has not come to the front again since: the next file
+  /// opened from it goes after this one, so that files opened together keep their order.
+  private weak var lastOpenedFrom: DocumentWindowController?
+  private weak var lastOpenedTab: DocumentWindowController?
+  private var lastOpenedFromFront = 0
+  /// The Mac's own setting, in Desktop & Dock: "Prefer tabs when opening documents". The tests give their own answer.
+  var tabbingPreference: @MainActor () -> NSWindow.UserTabbingPreference = { NSWindow.userTabbingPreference }
   static let keptClosedFiles = 20
   /// Set once the quit is sure: the windows are kept as they were then, not as the app closes them after.
   private var quitting = false
@@ -103,6 +119,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
                     version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0")
     }
     let app = NSApplication.shared
+    // the app puts windows in tabs itself, as the Mac's setting says, and has the Window menu's tab items of its own
+    NSWindow.allowsAutomaticWindowTabbing = false
     let delegate = WriteMDApp()
     app.delegate = delegate
     app.setActivationPolicy(.regular)
@@ -144,9 +162,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     // a file a restored window shows already is brought to the front, not opened a second time, by whichever name
     let shown = pendingPaths.compactMap { path in restored.first { Self.same($0.path, path) } }
     pendingPaths.removeAll { path in restored.contains { Self.same($0.path, path) } }
-    // a new window, for a file opened at launch or for none, unless windows came back and no file is opened
-    if restored.isEmpty || !pendingPaths.isEmpty {
+    // a new window, for a file opened at launch or for none, unless windows came back and no file is opened; with the
+    // Mac set to prefer tabs, a file opened at launch is a tab of the window in front
+    if restored.isEmpty {
       flushPending(into: newWindow(visibly: false), visibly: visibly)
+    } else if !pendingPaths.isEmpty {
+      flushPending(into: opensAsTab(of: frontController) ? nil : newWindow(visibly: false), visibly: visibly)
     } else if visibly, let front = shown.last {
       front.showWindow()
     }
@@ -156,13 +177,59 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 
   // MARK: windows
 
+  /// ⌘N: a new window, or a new tab of the window in front when the Mac is set to prefer tabs.
   @discardableResult
-  public func newWindow() -> DocumentWindowController { newWindow(visibly: true) }
+  public func newWindow() -> DocumentWindowController { newWindowOrTab(visibly: true) }
 
-  /// `visibly` false is for the tests, whose windows are never put on screen.
-  func newWindow(visibly: Bool) -> DocumentWindowController {
+  func newWindowOrTab(visibly: Bool) -> DocumentWindowController {
+    let front = frontController
+    return newWindow(visibly: visibly, tabOf: opensAsTab(of: front) ? front : nil)
+  }
+
+  /// ⌘T: a new untitled text in a tab of the window in front, whatever the Mac's setting; a window of its own when
+  /// there is none.
+  /// `from`: the window whose strip's + was pressed.
+  @discardableResult
+  func newTab(visibly: Bool = true, from: DocumentWindowController? = nil) -> DocumentWindowController {
+    newWindow(visibly: visibly, tabOf: from ?? frontController)
+  }
+
+  /// Whether a document opened now goes in a tab of `front` rather than in a window of its own: as the Mac's setting
+  /// says, always, or while `front` is full screen.
+  func opensAsTab(of front: DocumentWindowController?) -> Bool {
+    guard let front else { return false }
+    switch tabbingPreference() {
+    case .always: return true
+    case .inFullScreen: return front.window.styleMask.contains(.fullScreen)
+    default: return false
+    }
+  }
+
+  /// `visibly` false is for the tests, whose windows are never put on screen. `tabOf`: the window the new one is a tab
+  /// of, put after it, or after `after` when that is a tab of the same group.
+  func newWindow(visibly: Bool, tabOf: DocumentWindowController? = nil, after: DocumentWindowController? = nil) -> DocumentWindowController {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.closed(closed) }
+    controller.onTabsChange = { [weak self] changed in self?.refreshTabs(of: [changed.window]) }
+    controller.tabStrip.onSelect = { [weak self, weak controller] index in
+      guard let self, let tab = controller.flatMap({ self.tab(index, besides: $0) }) else { return }
+      self.showTab(tab)
+    }
+    controller.tabStrip.onClose = { [weak self, weak controller] index in
+      _ = controller.flatMap { self?.tab(index, besides: $0) }?.window.performClose(nil)
+    }
+    controller.tabStrip.onMove = { [weak self, weak controller] from, to in
+      guard let controller else { return }
+      self?.moveTab(from: from, to: to, besides: controller)
+    }
+    controller.tabStrip.onDetach = { [weak self, weak controller] index, point in
+      guard let self, let tab = controller.flatMap({ self.tab(index, besides: $0) }) else { return }
+      self.detachTab(tab, at: point)
+    }
+    controller.tabStrip.onNewTab = { [weak self, weak controller] in
+      guard let self else { return }
+      self.showTab(self.newTab(visibly: false, from: controller))
+    }
     controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
     controller.onOpenFiles = { [weak self] paths, window in self?.openDropped(paths, on: window) }
     controller.textsOfOtherWindows = { [weak self, weak controller] in
@@ -171,8 +238,89 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
     controllers.append(controller)
     controller.statusBar.agentConnected = agentClients > 0
+    if let tabOf {
+      let anchor = after.flatMap { $0.window.tabGroup === tabOf.window.tabGroup ? $0 : nil } ?? tabOf
+      anchor.window.addTabbedWindow(controller.window, ordered: .above)
+      tabsChanged([controller.window])
+    } else {
+      // its strip as its group has it, now that the window hears of changes: a window on its own shows its name
+      refreshTabs(of: [controller.window])
+    }
     if visibly { controller.showWindow() }
     return controller
+  }
+
+  // MARK: tabs
+
+  /// The window of the tab at `index` in `controller`'s tab group.
+  func tab(_ index: Int, besides controller: DocumentWindowController) -> DocumentWindowController? {
+    let windows = controller.window.tabGroup?.windows ?? [controller.window]
+    guard windows.indices.contains(index) else { return nil }
+    return controllers.first { $0.window === windows[index] }
+  }
+
+  /// The tabs of each of the groups `windows` are in, shown again in every strip of the group: each window's own tab
+  /// selected in its strip, as it is the one on screen when that strip is.
+  func refreshTabs(of windows: [NSWindow]) {
+    var done = Set<ObjectIdentifier>()
+    for window in windows {
+      let group = window.tabGroup?.windows ?? [window]
+      guard let first = group.first, done.insert(ObjectIdentifier(first)).inserted else { continue }
+      let members = group.compactMap { member in controllers.first { $0.window === member } }
+      let titles = TabTitles.titles(members.map { ($0.name, $0.path) })
+      let items = members.indices.map { TabItem(title: titles[$0], tooltip: members[$0].path ?? "Untitled", isEdited: members[$0].tabIsEdited) }
+      for (index, member) in members.enumerated() { member.showTabs(items, selected: index) }
+    }
+  }
+
+  /// After the tab groups changed: their strips shown again, and the windows kept for the next launch as they are now.
+  func tabsChanged(_ windows: [NSWindow]) {
+    refreshTabs(of: windows)
+    recordWindows()
+  }
+
+  /// A tab dragged out of its strip and let go at `point` on the screen: a window of its own there, its title area under
+  /// the pointer. The selected tab leaves as Move Tab to New Window takes it; a tab behind it is taken out of the group,
+  /// which leaves it off screen until it is shown where it was dropped.
+  func detachTab(_ tab: DocumentWindowController, at point: NSPoint) {
+    guard let group = tab.window.tabGroup, group.windows.count > 1 else { return }
+    let others = group.windows.filter { $0 !== tab.window }
+    if group.selectedWindow === tab.window {
+      tab.window.moveTabToNewWindow(nil)
+    } else {
+      group.removeWindow(tab.window)
+    }
+    var frame = tab.window.frame
+    frame.origin = NSPoint(x: point.x - DocumentWindowController.tabStripLeading - 40, y: point.y + tab.headerHeight / 2 - frame.height)
+    tab.window.setFrame(DocumentWindowController.reachable(frame, titleBar: tab.headerHeight), display: false)
+    tabsChanged(others + [tab.window])
+    showTab(tab)
+  }
+
+  /// A tab dragged in a strip, from `from` to `to` among the tabs of `controller`'s group. Only the tabs that change
+  /// place are moved, each taken out of the group and put back: a tab behind the selected one is moved itself; the
+  /// selected tab's window stays in the group, and the tabs it passes are moved to its other side, since taken out it
+  /// would be put on screen as a window of its own.
+  func moveTab(from: Int, to: Int, besides controller: DocumentWindowController) {
+    guard let group = controller.window.tabGroup, from != to, group.windows.indices.contains(from), group.windows.indices.contains(to) else { return }
+    let moved = group.windows[from]
+    if moved !== group.selectedWindow {
+      group.removeWindow(moved)
+      group.insertWindow(moved, at: to)
+    } else if to > from {
+      // the tabs it passes, in their order, each put just before it
+      for window in group.windows[(from + 1)...to] {
+        group.removeWindow(window)
+        group.insertWindow(window, at: group.windows.firstIndex(of: moved) ?? 0)
+      }
+    } else {
+      // the tabs it passes, in their order, each put after it and after those put there before
+      for (count, window) in group.windows[to..<from].enumerated() {
+        group.removeWindow(window)
+        group.insertWindow(window, at: (group.windows.firstIndex(of: moved) ?? 0) + 1 + count)
+      }
+    }
+    tabsChanged(group.windows)
   }
 
   /// Each draft in an untitled window of its own, the one last written in front.
@@ -198,22 +346,70 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       controller.showDraft(id: draft.id, text: draft.text)
       made.append(controller)
     }
+    var tabs: [Int: [(controller: DocumentWindowController, tab: WindowPlace.Tab)]] = [:]
+    // a group's tabs share its frame, the selected tab's: each is put back at that width, so that its caret and scroll
+    // are where they were for the width it is shown at
+    var groupFrames: [Int: NSRect] = [:]
     for place in places {
+      guard let tab = place.tab else { continue }
+      if tab.selected || groupFrames[tab.group] == nil { groupFrames[tab.group] = place.frame }
+    }
+    for var place in places {
+      if let tab = place.tab, let frame = groupFrames[tab.group] { place.frame = frame }
+      let controller: DocumentWindowController
       if let path = place.path {
         guard FileManager.default.isReadableFile(atPath: path) else { continue }
-        let controller = newWindow(visibly: false)
+        controller = newWindow(visibly: false)
         guard controller.open(path: path, remember: false) else { controller.window.close(); continue }
-        controller.restore(place)
-        made.append(controller)
       } else if let draft = drafts.first(where: { $0.id == place.draft }) {
-        let controller = newWindow(visibly: false)
+        controller = newWindow(visibly: false)
         controller.showDraft(id: draft.id, text: draft.text)
-        controller.restore(place)
-        made.append(controller)
+      } else {
+        continue
       }
+      controller.restore(place)
+      made.append(controller)
+      if let tab = place.tab { tabs[tab.group, default: []].append((controller, tab)) }
     }
-    if visibly { made.forEach { $0.showWindow() } }
+    // the windows that were tabs together are tabs together again, in their order, the one that was selected selected
+    for members in tabs.values where members.count > 1 {
+      let ordered = members.sorted { $0.tab.index < $1.tab.index }
+      // the others are put around the tab that was selected: a group's first window stays its selected one, and
+      // choosing another would put that window on screen at once, before the windows are shown in their order
+      let selected = (ordered.first { $0.tab.selected } ?? ordered[ordered.count - 1]).controller
+      guard let group = selected.window.tabGroup else { continue }
+      for (position, member) in ordered.enumerated() where member.controller !== selected {
+        group.insertWindow(member.controller.window, at: min(position, group.windows.count))
+      }
+      refreshTabs(of: [selected.window])
+    }
+    // each window shown, in its order; of a tab group, the tab selected, which shows the others in its tab bar
+    if visibly { made.filter(\.isShownTab).forEach { $0.showWindow() } }
     return made
+  }
+
+  /// The places of `windows`, in their order, read by `read`; each tab of a group of more than one marked with its
+  /// group, where it is among the group's tabs, and whether it is the one selected. The groups are counted in the order
+  /// they come in.
+  func places(of windows: [DocumentWindowController], read: (DocumentWindowController) -> WindowPlace?) -> [WindowPlace] {
+    let tabs = self.tabs(of: windows)
+    return windows.compactMap { controller in
+      guard var place = read(controller) else { return nil }
+      place.tab = tabs[ObjectIdentifier(controller)]
+      return place
+    }
+  }
+
+  /// What `places(of:read:)` marks each tab with, by its window, as the groups are now.
+  func tabs(of windows: [DocumentWindowController]) -> [ObjectIdentifier: WindowPlace.Tab] {
+    var groups: [ObjectIdentifier: Int] = [:], tabs: [ObjectIdentifier: WindowPlace.Tab] = [:]
+    for controller in windows {
+      guard let group = controller.window.tabGroup, group.windows.count > 1, let index = group.windows.firstIndex(of: controller.window) else { continue }
+      let number = groups[ObjectIdentifier(group)] ?? groups.count
+      groups[ObjectIdentifier(group)] = number
+      tabs[ObjectIdentifier(controller)] = WindowPlace.Tab(group: number, index: index, selected: group.selectedWindow === controller.window)
+    }
+    return tabs
   }
 
   /// The windows from the back to the front.
@@ -224,7 +420,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   func recordWindows(changed: DocumentWindowController? = nil) {
     guard !quitting, !reopening else { return }
     changed?.readPlace()
-    store.setOpenWindows(windowsBackToFront.compactMap { $0.placeIsKept ? $0.keptPlace : $0.readPlace() })
+    store.setOpenWindows(places(of: windowsBackToFront) { $0.placeIsKept ? $0.keptPlace : $0.readPlace() })
   }
 
   /// Whether two paths are one file: by their real names, links followed, as /var and /private/var.
@@ -238,32 +434,46 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controllers.removeAll { $0 === controller }
     guard !quitting else { return }
     if let place = controller.readPlace(), let path = place.path {
-      closedFiles.removeAll { Self.same($0.path, path) }   // a file closed from two windows is reopened once
-      closedFiles.append(place)
+      closedFiles.removeAll { Self.same($0.place.path, path) }   // a file closed from two windows is reopened once
+      closedFiles.append(ClosedFile(place: place, tabGroup: controller.closedFromTabGroup, tabIndex: controller.closedTabIndex))
       if closedFiles.count > Self.keptClosedFiles { closedFiles.removeFirst(closedFiles.count - Self.keptClosedFiles) }
     }
+    // the tabs left in its group, without it
+    if let group = controller.closedFromTabGroup { refreshTabs(of: group.windows) }
     recordWindows()
   }
 
-  /// ⇧⌘T: the file window closed last, opened again where it was; pressed again, the one closed before it. A file that
+  /// ⇧⌘T: the file window closed last, opened again where it was; pressed again, the one closed before it. A tab goes
+  /// back into the tab group it was closed from, at its place, while a window of that group is still open. A file that
   /// is gone is passed over, and one another window shows still is brought to the front. Nil when there is none left.
   /// The recent files are left as they are, so the other windows are not told of a change.
   @discardableResult
   func reopenClosedFile(visibly: Bool = true) -> DocumentWindowController? {
-    while let place = closedFiles.popLast() {
+    while let closed = closedFiles.popLast() {
+      var place = closed.place
       guard let path = place.path, FileManager.default.isReadableFile(atPath: path) else { continue }
       if let shown = controllers.first(where: { Self.same($0.path, path) }) {
         if visibly { shown.showWindow() }
         return shown
       }
-      // an empty untitled window in front takes the file, as ⌘O and Open Recent do, rather than a second window beside it
-      let empty = frontController.flatMap { $0.isEmptyUntitled ? $0 : nil }
+      let group = closed.tabGroup.flatMap { group in controllers.contains { $0.window.tabGroup === group } ? group : nil }
+      // an empty untitled window in front takes the file, as ⌘O and Open Recent do, rather than a second window beside
+      // it; one of the group the tab came from, when that is still there
+      let empty = frontController.flatMap { $0.isEmptyUntitled && (group == nil || $0.window.tabGroup === group) ? $0 : nil }
       let controller = empty ?? newWindow(visibly: false)
       guard controller.open(path: path, remember: false) else {
         if controller !== empty { controller.window.close() }
         continue
       }
-      controller.restore(place)
+      if controller !== empty, let group, let frame = group.selectedWindow?.frame ?? group.windows.first?.frame {
+        // as big as its group's tabs, so that its caret and scroll are put back for the width it is shown at
+        place.frame = frame
+        controller.restore(place)
+        group.insertWindow(controller.window, at: min(closed.tabIndex, group.windows.count))
+        tabsChanged(group.windows)
+      } else {
+        controller.restore(place)
+      }
       if visibly { controller.showWindow() }
       return controller
     }
@@ -271,25 +481,39 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   }
 
   var canReopenClosedFile: Bool {
-    closedFiles.contains { $0.path.map(FileManager.default.isReadableFile(atPath:)) ?? false }
+    closedFiles.contains { $0.place.path.map(FileManager.default.isReadableFile(atPath:)) ?? false }
   }
 
   /// Opens a file as Mac apps do, one document to a window: a window that shows it already is brought to the front; the
   /// window in front takes it when it is an empty untitled one; any other window keeps what it has, and the file opens
-  /// in a new window. Returns the window it is in; nil, with nothing changed, when the file could not be read.
+  /// in a new window, or in a new tab of the window in front when the Mac is set to prefer tabs. Returns the window it
+  /// is in; nil, with nothing changed, when the file could not be read.
   @discardableResult
   func open(path: String, from front: DocumentWindowController?, visibly: Bool = true) -> DocumentWindowController? {
     if let shown = controllers.first(where: { Self.same($0.path, path) }) {
       if visibly { shown.showWindow() }
       return shown
     }
+    // read before any window is made for it: a file that cannot be read leaves nothing behind, not even for a moment
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
     if let front, front.isEmptyUntitled {
-      guard front.open(path: path) else { return nil }
+      front.open(path: path, text: text)
       if visibly { front.showWindow() }
       return front
     }
-    let made = newWindow(visibly: false)
-    guard made.open(path: path) else { made.window.close(); return nil }
+    let tabOf = opensAsTab(of: front) ? front : nil
+    // after the tab opened from the same window last, while that window has stayed in front: files opened together are
+    // in their order
+    let after = tabOf.flatMap { front in
+      lastOpenedFrom === front && lastOpenedFromFront == front.frontedAt ? lastOpenedTab : nil
+    }
+    let made = newWindow(visibly: false, tabOf: tabOf, after: after)
+    made.open(path: path, text: text)
+    if let tabOf {
+      lastOpenedFrom = tabOf
+      lastOpenedFromFront = tabOf.frontedAt
+      lastOpenedTab = made
+    }
     if visibly { made.showWindow() }
     return made
   }
@@ -340,6 +564,20 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   // MARK: the menu's actions
 
   @objc func newWindowAction(_ sender: Any?) { newWindow() }
+  @objc func newTabAction(_ sender: Any?) { newTab() }
+  /// Merge All Windows and Move Tab to New Window, by the window in front, with the strips shown again after.
+  @objc func mergeAllWindowsAction(_ sender: Any?) {
+    keyController?.window.mergeAllWindows(sender)
+    tabsChanged(controllers.map(\.window))
+  }
+  @objc func moveTabToNewWindowAction(_ sender: Any?) {
+    guard let key = keyController else { return }
+    let group = key.window.tabGroup?.windows ?? []
+    key.window.moveTabToNewWindow(sender)
+    tabsChanged(group + [key.window])
+  }
+  /// The + at the end of the tab bar.
+  @objc func newWindowForTab(_ sender: Any?) { newTab() }
   @objc func openAction(_ sender: Any?) {
     guard let path = DocumentWindowController.chooseFileToOpen() else { return }
     open(path: path, from: frontController)
@@ -427,10 +665,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
     // the windows as they are before the questions close any: those saved to a file in answer come back too
     let atQuit = windowsBackToFront
+    // which were tabs together, read before the questions: each question selects its tab, and a tab closes once answered
+    let tabsAtQuit = tabs(of: atQuit)
     var waiting = controllers.filter { !$0.saveWithoutAsking() }
-    guard !waiting.isEmpty else { keepWindows(atQuit); return .terminateNow }
+    guard !waiting.isEmpty else { keepWindows(atQuit, tabs: tabsAtQuit); return .terminateNow }
     func askNext() {
-      guard !waiting.isEmpty else { keepWindows(atQuit); replyToQuit(true); return }
+      guard !waiting.isEmpty else { keepWindows(atQuit, tabs: tabsAtQuit); replyToQuit(true); return }
       let controller = waiting.removeFirst()
       controller.askBeforeLosingText { [weak self] canClose in
         guard canClose else { self?.replyToQuit(false); return }
@@ -443,9 +683,14 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   }
 
   /// The quit is sure: the windows it began with are kept for the next launch, but for those the person let go.
-  private func keepWindows(_ atQuit: [DocumentWindowController]) {
+  /// `tabs`: the groups as they were when the quit began.
+  private func keepWindows(_ atQuit: [DocumentWindowController], tabs: [ObjectIdentifier: WindowPlace.Tab]) {
     let kept = atQuit.filter { controller in controller.path != nil || controllers.contains { $0 === controller } }
-    store.setOpenWindows(kept.compactMap { $0.readPlace() })
+    store.setOpenWindows(kept.compactMap { controller in
+      guard var place = controller.readPlace() else { return nil }
+      place.tab = tabs[ObjectIdentifier(controller)]
+      return place
+    })
     quitting = true
   }
 
@@ -536,6 +781,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
     _ = add("File", [
       item("New Window", #selector(newWindowAction(_:)), "n", target: self),
+      item("New Tab", #selector(newTabAction(_:)), "t", target: self),
       .separator(),
       item("Open...", #selector(openAction(_:)), "o", target: self),
       submenu("Open Recent", recent),
@@ -611,12 +857,21 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Zoom Out", #selector(zoomOutAction(_:)), "-", target: self),
       item("Actual Size", #selector(actualSizeAction(_:)), "0", target: self),
       .separator(),
+      // the window's own strip shows its tabs, and the system's tab bar is kept hidden: there is no Show Tab Bar
+      item("Show All Tabs", #selector(NSWindow.toggleTabOverview(_:)), "\\", [.command, .shift]),
+      .separator(),
       item("Toggle Full Screen", #selector(NSWindow.toggleFullScreen(_:)), "f", [.command, .control]),
     ])
 
     let window = add("Window", [
       item("Minimize", #selector(NSWindow.performMiniaturize(_:)), "m"),
       item("Zoom", #selector(NSWindow.performZoom(_:))),
+      .separator(),
+      // the tabs of the window in front, as the Mac's own apps have them
+      item("Show Previous Tab", #selector(NSWindow.selectPreviousTab(_:)), "\t", [.control, .shift]),
+      item("Show Next Tab", #selector(NSWindow.selectNextTab(_:)), "\t", [.control]),
+      item("Move Tab to New Window", #selector(moveTabToNewWindowAction(_:)), target: self),
+      item("Merge All Windows", #selector(mergeAllWindowsAction(_:)), target: self),
       .separator(),
       item("Bring All to Front", #selector(NSApplication.arrangeInFront(_:))),
     ])
@@ -633,12 +888,20 @@ extension WriteMDApp: NSMenuItemValidation {
     return !front.printing.busy
   }
 
-  /// Reopen Closed File only while there is a file to reopen, Print and Export as PDF while a document window has the
-  /// keys and is not printing already (Page Setup too, while it prints), Export as HTML and the two copies while a
-  /// document window has the keys, the zoom's items while they would change it; the rest of the app's own items always.
+  /// Move Tab to New Window while the window in front has other tabs, Merge All Windows while there is more than one
+  /// window to merge. Reopen Closed File only while there is a file to reopen, Print and Export as PDF while a document
+  /// window has the keys and is not printing already (Page Setup too, while it prints), Export as HTML and the two
+  /// copies while a document window has the keys, the zoom's items while they would change it; the rest of the app's
+  /// own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
+    case #selector(moveTabToNewWindowAction(_:)): return (keyController?.window.tabGroup?.windows.count ?? 0) > 1
+    case #selector(mergeAllWindowsAction(_:)):
+      // a document window in front, to merge into, and more than one window or tab group to put together
+      guard keyController != nil else { return false }
+      let groups = controllers.map { controller in controller.window.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier(controller.window) }
+      return Set(groups).count > 1
     case #selector(printAction(_:)), #selector(exportPDFAction(_:)), #selector(pageSetupAction(_:)):
       return Self.printingAllowed(item.action, front: keyController)
     case #selector(exportHTMLAction(_:)): return keyController.map { !$0.html.busy } ?? false
