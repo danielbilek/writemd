@@ -134,7 +134,7 @@ import Testing
   }
 
   /// The View menu as it shows: each item's title, and its shortcut on the right; the outline's item stands out.
-  static func viewMenuPicture(_ menu: NSMenu) -> NSImage {
+  static func viewMenuPicture(_ menu: NSMenu, standingOut: @escaping (NSMenuItem) -> Bool = { $0.title.hasSuffix("Outline") }) -> NSImage {
     let rows = menu.items.first { $0.submenu?.title == "View" }!.submenu!.items.filter { !$0.isHidden }
     let width: CGFloat = 300, rowHeight: CGFloat = 24, pad: CGFloat = 8
     let height = rows.reduce(2 * pad) { $0 + ($1.isSeparatorItem ? 11 : rowHeight) } + rowHeight + 6
@@ -157,12 +157,13 @@ import Testing
           y += 11
           continue
         }
-        let outline = item.title.hasSuffix("Outline")
+        let outline = standingOut(item)
         if outline {
           NSColor(srgbRed: 0.04, green: 0.42, blue: 0.95, alpha: 1).setFill()
           NSBezierPath(roundedRect: NSRect(x: 6, y: y, width: width - 12, height: rowHeight), xRadius: 5, yRadius: 5).fill()
         }
         let color = outline ? NSColor.white : NSColor.black
+        if item.state == .on { ("✓" as NSString).draw(at: NSPoint(x: 4, y: y + 3), withAttributes: [.font: font, .foregroundColor: color]) }
         (item.title as NSString).draw(at: NSPoint(x: 16, y: y + 3), withAttributes: [.font: font, .foregroundColor: color])
         let keys = shortcut(item) as NSString
         let keyAttributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: outline ? NSColor.white : NSColor(white: 0.45, alpha: 1)]

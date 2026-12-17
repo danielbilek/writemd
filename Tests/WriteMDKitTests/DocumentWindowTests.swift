@@ -366,7 +366,9 @@ import VimMode
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
     #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
     #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "Show Outline", "-",
-                          "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Toggle Full Screen"])   // Outline: OutlineTests; Zoom: TextZoomTests
+                          "Focus Mode", "Typewriter Mode", "-",
+                          "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Toggle Full Screen"])
+    // Outline: OutlineTests; Focus Mode and Typewriter Mode: FocusTypewriterTests; Zoom: TextZoomTests
     #expect(titles(5) == ["Minimize", "Zoom", "-", "Bring All to Front"])
     let recent = menu.items[1].submenu!.items[3].submenu!.items
     #expect(menu.items[1].submenu!.items[6].keyEquivalent == "w")
