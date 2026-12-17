@@ -11,5 +11,5 @@ Pictures for the Focus Mode and Typewriter Mode pull request, made by `Tests/Wri
 - `7-focus-code-picture.png`: a see-through profile over a background picture, the caret in a fenced code block.
 - `8-typewriter-last-line-dark.png`: Typewriter Mode with the caret on the text's last line, which comes up to the middle of the window.
 - `9-typewriter-split-view.png`: Typewriter Mode beside the preview, which follows the editor's scroll and is never dimmed.
-- `10-view-menu.png`: View > Focus Mode (Shift-Command-F) and Typewriter Mode (Control-Command-T), both on.
+- `10-view-menu.png`: View > Focus Mode (Control-Command-J) and Typewriter Mode (Control-Command-T), both on.
 - `focus-typewriter-walk.gif`: both modes on, the caret moved down block by block with Option-Down: the caret's line stays in the middle and the light moves with it, 1.5 seconds a picture.
