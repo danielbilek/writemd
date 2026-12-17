@@ -362,8 +362,8 @@ import VimMode
     #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
     #expect(titles(1) == ["New Window", "-", "Open...", "Open Recent", "Reopen Closed File", "-", "Close", "Save", "Save As...",
-                          "-", "Export as PDF...", "-", "Page Setup...", "Print..."])   // PrintTests
-    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
+                          "-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])   // PrintTests, HTMLMenuTests
+    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
     #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
     #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "Show Outline", "-",
                           "Focus Mode", "Typewriter Mode", "-",

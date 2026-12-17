@@ -350,6 +350,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func pageSetupAction(_ sender: Any?) { NSApp.runPageLayout(sender) }
   @objc func printAction(_ sender: Any?) { keyController?.printDocument() }
   @objc func exportPDFAction(_ sender: Any?) { keyController?.exportAsPDF() }
+  @objc func exportHTMLAction(_ sender: Any?) { keyController?.exportAsHTML() }
+  @objc func copyRichTextAction(_ sender: Any?) { keyController?.copyAsRichText() }
+  @objc func copyHTMLAction(_ sender: Any?) { keyController?.copyAsHTML() }
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
   @objc func togglePreviewAction(_ sender: Any?) { keyController?.togglePreview() }
   @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
@@ -543,6 +546,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Save As...", #selector(saveAsAction(_:)), "s", [.command, .shift], target: self),
       .separator(),
       item("Export as PDF...", #selector(exportPDFAction(_:)), target: self),
+      item("Export as HTML...", #selector(exportHTMLAction(_:)), target: self),
       .separator(),
       item("Page Setup...", #selector(pageSetupAction(_:)), PrintKeys.pageSetup.key, PrintKeys.pageSetup.modifiers, target: self),
       item("Print...", #selector(printAction(_:)), PrintKeys.print.key, PrintKeys.print.modifiers, target: self),
@@ -560,6 +564,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       .separator(),
       item("Cut", #selector(NSText.cut(_:)), "x"),
       item("Copy", #selector(NSText.copy(_:)), "c"),
+      item("Copy as Rich Text", #selector(copyRichTextAction(_:)), CopyKeys.richText.key, CopyKeys.richText.modifiers, target: self),
+      item("Copy as HTML", #selector(copyHTMLAction(_:)), CopyKeys.html.key, CopyKeys.html.modifiers, target: self),
       item("Paste", #selector(NSText.paste(_:)), "v"),
       item("Select All", #selector(NSText.selectAll(_:)), "a"),
       .separator(),
@@ -628,13 +634,15 @@ extension WriteMDApp: NSMenuItemValidation {
   }
 
   /// Reopen Closed File only while there is a file to reopen, Print and Export as PDF while a document window has the
-  /// keys and is not printing already (Page Setup too, while it prints), the zoom's items while they would change
-  /// it; the rest of the app's own items always.
+  /// keys and is not printing already (Page Setup too, while it prints), Export as HTML and the two copies while a
+  /// document window has the keys, the zoom's items while they would change it; the rest of the app's own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
     case #selector(printAction(_:)), #selector(exportPDFAction(_:)), #selector(pageSetupAction(_:)):
       return Self.printingAllowed(item.action, front: keyController)
+    case #selector(exportHTMLAction(_:)): return keyController.map { !$0.html.busy } ?? false
+    case #selector(copyRichTextAction(_:)), #selector(copyHTMLAction(_:)): return keyController != nil
     case #selector(zoomInAction(_:)): return store.textZoom < SettingsStore.textZoomRange.upperBound
     case #selector(zoomOutAction(_:)): return store.textZoom > SettingsStore.textZoomRange.lowerBound
     case #selector(actualSizeAction(_:)): return store.textZoom != 100

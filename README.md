@@ -74,6 +74,7 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 - **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, correction count, and Vim mode.
 - **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows. Drop a Markdown file onto a window to open it.
 - **Paste and drop pictures:** Paste a screenshot or a copied picture with `⌘V`, or drop pictures onto the editor or the preview. They are kept in a folder beside the document (`notes.md` keeps them in `notes.assets/`) and linked by a relative path, so the preview shows them at once. A picture already in the document's folder is linked where it is.
+- **Share it as a page:** **File → Export as HTML** writes one self-contained `.html` file in a clean print look, pictures included, no scripts. **Edit → Copy as Rich Text** (`⌘⌥⇧C`) pastes headings, lists, links, code and pictures into Mail, Pages, Notes or Google Docs; **Copy as HTML** (`⌃⌘C`) gives the HTML source. Both copy the selection, or the whole document when nothing is selected. Plain `⌘C` still copies Markdown.
 - **Optional agent access:** Let an AI agent on your Mac edit your open document or build you a profile. See below.
 
 <table>
@@ -130,6 +131,8 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Save as | `⌘⇧S` |
 | Page setup | `⌘⇧P` |
 | Print | `⌘P` |
+| Copy as rich text | `⌘⌥⇧C` |
+| Copy as HTML | `⌃⌘C` |
 | Settings | `⌘,` |
 | Toggle split view | `⌘/` |
 | Toggle preview | `⌘⌥P` |
