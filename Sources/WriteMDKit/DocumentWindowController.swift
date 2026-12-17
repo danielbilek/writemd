@@ -171,6 +171,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
   /// Print and Export as PDF in this window: one at a time, and its panels, which the tests answer themselves.
   let printing = PrintSession()
+  /// Export as HTML and the copies as rich text and HTML in this window, and where they go (HTMLExport.swift).
+  let html = HTMLSession()
 
   // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
   private var correctionsTimer: Timer?

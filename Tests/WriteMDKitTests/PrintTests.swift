@@ -97,7 +97,7 @@ import Testing
     let export = try #require(entry("Export as PDF..."))
     #expect(export.keyEquivalent == "")
     let titles = file.items.map { $0.isSeparatorItem ? "-" : $0.title }
-    #expect(titles.suffix(5) == ["-", "Export as PDF...", "-", "Page Setup...", "Print..."])
+    #expect(titles.suffix(6) == ["-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])
 
     let view = try #require(menu.items.first { $0.submenu?.title == "View" }?.submenu)
     let preview = try #require(view.items.first { $0.title == "Toggle Preview" })
