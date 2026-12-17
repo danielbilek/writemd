@@ -98,6 +98,14 @@ import Testing
     _ = try await shot(five, "10-five-tabs-header-colour.png")
     try tests.store.mutate(.activeProfileCustomTheme(.dark))
 
+    // a tab dragged down out of the strip: faded in its place until it is let go as a window of its own
+    let dragging = window(4, width: 900, shown: 0)
+    let from = strips.tab(2, in: dragging)
+    strips.send(.leftMouseDown, at: from, to: dragging)
+    strips.send(.leftMouseDragged, at: NSPoint(x: from.x + 20, y: from.y - 140), to: dragging)
+    _ = try await shot(dragging, "13-tab-dragged-out.png")
+    dragging.tabStrip.cancelPress()
+
     // the menus' tab items
     try FindProofTests.writePNG(Self.menusPicture(tests.app.makeMenu()), scale: 2, to: out.appendingPathComponent("11-menus.png"))
 

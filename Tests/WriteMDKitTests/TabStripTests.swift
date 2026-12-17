@@ -527,6 +527,49 @@ import Testing
     tests.closeAll([app])
   }
 
+  @Test func aTabDraggedOutOfTheStripBecomesAWindowWhereItIsDropped() async throws {
+    let made = tabs(4)
+    let strip = made[0].tabStrip
+    let start = tab(2, in: made[0])
+    // down out of the strip, well into the text, and let go there
+    let drop = NSPoint(x: start.x + 30, y: start.y - 160)
+    send(.leftMouseDown, at: start, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: start.x + 10, y: start.y - 20), to: made[0])
+    send(.leftMouseDragged, at: drop, to: made[0])
+    #expect(strip.isDetaching)
+    send(.leftMouseUp, at: drop, to: made[0])
+    let detached = made[2]
+    #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 4.md"])
+    #expect(tests.tabs(of: detached).count == 1)
+    // shown, as a window of its own, its title area under the pointer
+    #expect(chosen.tabs.last === detached)
+    let onScreen = made[0].window.convertPoint(toScreen: drop)
+    let frame = detached.window.frame
+    #expect(abs(frame.maxY - onScreen.y) < 60 && frame.minX < onScreen.x && onScreen.x < frame.maxX)
+    // the strips as their groups now are, and the windows kept for the next launch
+    made[0].window.contentView?.layoutSubtreeIfNeeded()
+    detached.window.contentView?.layoutSubtreeIfNeeded()
+    #expect(strip.items.count == 3)
+    #expect(detached.tabStrip.isHidden && !detached.headerTitle.isHidden)
+    let kept = SettingsStore(fileURL: tests.store.fileURL).openWindows
+    #expect(kept.first { $0.path == detached.path }?.tab == nil)
+    tests.closeAll([app])
+  }
+
+  @Test func aTabDraggedOutAndBackIntoTheStripStaysATab() async throws {
+    let made = tabs(3)
+    let start = tab(1, in: made[0])
+    send(.leftMouseDown, at: start, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: start.x, y: start.y - 120), to: made[0])
+    #expect(made[0].tabStrip.isDetaching)
+    send(.leftMouseDragged, at: start, to: made[0])
+    #expect(!made[0].tabStrip.isDetaching)
+    send(.leftMouseUp, at: start, to: made[0])
+    #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 3.md"])
+    #expect(chosen.tabs.isEmpty)
+    tests.closeAll([app])
+  }
+
   @Test func mergeAllWindowsWaitsForADocumentWindowInFront() throws {
     _ = (tests.window(tests.file("one.md")), tests.window(tests.file("two.md")))
     let item = try #require(tests.menu("Window").items.first { $0.action == #selector(WriteMDApp.mergeAllWindowsAction(_:)) })

@@ -60,6 +60,12 @@ final class TabStripView: NSView {
   var onClose: ((Int) -> Void)?
   var onMove: ((_ from: Int, _ to: Int) -> Void)?
   var onNewTab: (() -> Void)?
+  /// A tab dragged out of the strip and let go: which, and where on the screen.
+  var onDetach: ((_ index: Int, _ screenPoint: NSPoint) -> Void)?
+  /// Whether the tab being dragged is out of the strip now: let go there, it becomes a window of its own.
+  fileprivate(set) var isDetaching = false
+  /// How far above or below the row of tabs the pointer goes before the tab it drags comes out of the strip.
+  static let detachDistance: CGFloat = 24
 
   let row = TabRowView()
   let plus = NSButton(title: "+", target: nil, action: nil)
@@ -120,6 +126,7 @@ final class TabStripView: NSView {
   func cancelPress() {
     press = nil
     dragOffset = nil
+    isDetaching = false
     row.stopAutoScroll()
     row.needsDisplay = true
   }
@@ -275,7 +282,8 @@ final class TabStripView: NSView {
 
   /// Each tab's place while one is dragged: the dragged one under the pointer, the others making room for it.
   fileprivate func dragFrames() -> [NSRect] {
-    guard let press, let dragOffset, frames.indices.contains(press.index) else { return frames }
+    // out of the strip, the others stay where they are and the tab keeps its place, faded
+    guard let press, let dragOffset, !isDetaching, frames.indices.contains(press.index) else { return frames }
     let target = targetIndex(dragging: press.index, offset: dragOffset)
     var order = Array(frames.indices)
     order.remove(at: press.index)
@@ -297,7 +305,9 @@ final class TabRowView: NSView {
   private let fade = CAGradientLayer()
   /// Where the pointer is over the row, while it is.
   private(set) var pointer: NSPoint?
-  /// Where the pointer was in the last drag, and what scrolls the row while it is held near an edge.
+  /// Where the press went down, where the pointer was in the last drag, and what scrolls the row while it is held
+  /// near an edge.
+  private var pressPoint: NSPoint?
   private var dragPoint: NSPoint?
   private var autoScroll: Timer?
 
@@ -342,6 +352,10 @@ final class TabRowView: NSView {
       let shown = frame.offsetBy(dx: -strip.scrollOffset, dy: 0)
       guard shown.intersects(dirtyRect) else { continue }
       let isSelected = index == strip.selected, isHovered = index == strip.hoveredIndex
+      let isLeaving = strip.isDetaching && strip.press?.index == index
+      NSGraphicsContext.current?.saveGraphicsState()
+      defer { NSGraphicsContext.current?.restoreGraphicsState() }
+      if isLeaving { NSGraphicsContext.current?.cgContext.setAlpha(0.35) }
       // a faint wash of the strip's text colour: lighter on a dark strip, darker on a light one
       let wash: CGFloat = isSelected ? 0.13 : isHovered ? 0.06 : 0
       if wash > 0 {
@@ -410,15 +424,22 @@ final class TabRowView: NSView {
     guard let strip, let index = index(at: point(event)) else { return }
     strip.press = (index, point(event).x + strip.scrollOffset, onClose(index, at: point(event)))
     strip.dragOffset = nil
+    strip.isDetaching = false
+    pressPoint = point(event)
   }
 
   override func mouseDragged(with event: NSEvent) {
     guard let strip, let press = strip.press, !press.closing else { return }
-    let moved = point(event).x + strip.scrollOffset - press.startX
-    guard strip.dragOffset != nil || abs(moved) >= 4 else { return }
-    dragPoint = point(event)
+    let at = point(event)
+    let moved = at.x + strip.scrollOffset - press.startX
+    let fromPress = pressPoint.map { hypot(at.x - $0.x, at.y - $0.y) } ?? abs(moved)
+    guard strip.dragOffset != nil || fromPress >= 4 else { return }
+    dragPoint = at
     strip.dragOffset = moved
     needsDisplay = true
+    // well above or below the row: the tab is coming out of the strip, and nothing scrolls under it
+    strip.isDetaching = at.y < -TabStripView.detachDistance || at.y > bounds.height + TabStripView.detachDistance
+    if strip.isDetaching { return stopAutoScroll() }
     // held near an edge with tabs past it: the row scrolls under the tab, which stays under the pointer
     let near = dragPoint!.x < TabStripView.fadeWidth || dragPoint!.x > bounds.maxX - TabStripView.fadeWidth
     if near, strip.overflows, autoScroll == nil {
@@ -452,8 +473,12 @@ final class TabRowView: NSView {
     strip.press = nil
     strip.dragOffset = nil
     needsDisplay = true
+    let detaching = strip.isDetaching
+    strip.isDetaching = false
     guard strip.items.indices.contains(press.index) else { return }
-    if press.closing {
+    if detaching, offset != nil {
+      if let window { strip.onDetach?(press.index, window.convertPoint(toScreen: event.locationInWindow)) }
+    } else if press.closing {
       if onClose(press.index, at: point(event)) { strip.onClose?(press.index) }
     } else if let offset {
       let target = strip.targetIndex(dragging: press.index, offset: offset)

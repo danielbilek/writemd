@@ -222,6 +222,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       guard let controller else { return }
       self?.moveTab(from: from, to: to, besides: controller)
     }
+    controller.tabStrip.onDetach = { [weak self, weak controller] index, point in
+      guard let self, let tab = controller.flatMap({ self.tab(index, besides: $0) }) else { return }
+      self.detachTab(tab, at: point)
+    }
     controller.tabStrip.onNewTab = { [weak self, weak controller] in
       guard let self else { return }
       self.showTab(self.newTab(visibly: false, from: controller))
@@ -273,6 +277,24 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   func tabsChanged(_ windows: [NSWindow]) {
     refreshTabs(of: windows)
     recordWindows()
+  }
+
+  /// A tab dragged out of its strip and let go at `point` on the screen: a window of its own there, its title area under
+  /// the pointer. The selected tab leaves as Move Tab to New Window takes it; a tab behind it is taken out of the group,
+  /// which leaves it off screen until it is shown where it was dropped.
+  func detachTab(_ tab: DocumentWindowController, at point: NSPoint) {
+    guard let group = tab.window.tabGroup, group.windows.count > 1 else { return }
+    let others = group.windows.filter { $0 !== tab.window }
+    if group.selectedWindow === tab.window {
+      tab.window.moveTabToNewWindow(nil)
+    } else {
+      group.removeWindow(tab.window)
+    }
+    var frame = tab.window.frame
+    frame.origin = NSPoint(x: point.x - DocumentWindowController.tabStripLeading - 40, y: point.y + tab.headerHeight / 2 - frame.height)
+    tab.window.setFrame(DocumentWindowController.reachable(frame, titleBar: tab.headerHeight), display: false)
+    tabsChanged(others + [tab.window])
+    showTab(tab)
   }
 
   /// A tab dragged in a strip, from `from` to `to` among the tabs of `controller`'s group. Only the tabs that change
