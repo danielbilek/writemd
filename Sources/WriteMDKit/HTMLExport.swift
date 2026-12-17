@@ -104,9 +104,8 @@ final class HTMLPictures {
     case "data":
       return Picture(src: url.absoluteString)
     case "file":
-      guard let data = try? Data(contentsOf: url, options: .mappedIfSafe), !data.isEmpty else { return Picture(src: written) }
-      let type = kind(of: data, named: url)
-      if let type, shown.contains(type.identifier) {
+      guard let data = pictureFile(url), let type = kind(of: data, named: url) else { return Picture(src: written) }
+      if shown.contains(type.identifier) {
         return Picture(src: dataURL(data, type), width: width(of: data), data: data, type: type)
       }
       // a kind browsers do not all show (HEIC, TIFF, a PDF): the picture the Mac reads of it
@@ -123,12 +122,30 @@ final class HTMLPictures {
     "data:\(type.preferredMIMEType ?? "application/octet-stream");base64,\(data.base64EncodedString())"
   }
 
-  /// The kind of a picture's bytes, as the Mac reads them, or by its name for one it does not read (SVG).
+  /// The largest file put in a page, as a picture.
+  static let largest = 50 * 1_048_576
+
+  /// A picture file's bytes, as the preview would read it: on this Mac, a regular file (a link to one followed), not
+  /// empty and no larger than `largest`. Nil for anything else: a folder, a device, a file too large.
+  static func pictureFile(_ url: URL) -> Data? {
+    guard PreviewImages.allowed(url) else { return nil }
+    let real = url.resolvingSymlinksInPath()
+    guard let values = try? real.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]), values.isRegularFile == true,
+          let size = values.fileSize, size > 0, size <= largest,
+          let data = try? Data(contentsOf: real, options: .mappedIfSafe), data.count <= largest else { return nil }
+    return data
+  }
+
+  /// The kind of a picture's bytes, as the Mac reads them; SVG, which it does not read, by its name and its first tag.
+  /// Nil for bytes that are not a picture, whatever the file is named.
   private static func kind(of data: Data, named url: URL) -> UTType? {
-    if let source = CGImageSourceCreateWithData(data as CFData, nil), let type = CGImageSourceGetType(source) as String? {
-      return UTType(type)
+    if let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0,
+       let type = CGImageSourceGetType(source) as String?, let made = UTType(type), made.conforms(to: .image) {
+      return made
     }
-    return UTType(filenameExtension: url.pathExtension)
+    guard url.pathExtension.lowercased() == "svg" else { return nil }
+    let start = String(decoding: data.prefix(1024), as: UTF8.self).lowercased()
+    return start.contains("<svg") ? .svg : nil
   }
 
   /// A picture's width in points, as the preview sets it: its pixels at its resolution, turned upright.
@@ -264,6 +281,17 @@ struct HTMLLook {
     return rounded == rounded.rounded() ? String(Int(rounded)) : String(format: "%g", Double(rounded))
   }
 
+  /// A name as a CSS string: letters, digits, spaces, `-` and `_` as they are, anything else escaped by its code, so
+  /// that no name can end the string, the rule or the style sheet.
+  static func cssString(_ name: String) -> String {
+    var out = "\""
+    for scalar in name.unicodeScalars {
+      let plain = scalar.isASCII && (CharacterSet.alphanumerics.contains(scalar) || scalar == " " || scalar == "-" || scalar == "_")
+      if plain { out.unicodeScalars.append(scalar) } else { out += "\\\(String(scalar.value, radix: 16)) " }
+    }
+    return out + "\""
+  }
+
   /// The profile's font as CSS, with what a browser falls back to when it is not on the reader's Mac.
   static func fontFamily(_ id: String) -> String {
     switch DocumentWindowController.editorFont(id) {
@@ -275,7 +303,7 @@ struct HTMLLook {
     case .contemporarySerif: return "ui-serif, \"New York\", Georgia, serif"
     case .mono: return "ui-monospace, SFMono-Regular, Menlo, monospace"
     case .typewriter: return "Menlo, Monaco, monospace"
-    case .local(let name): return "\"\(name.replacingOccurrences(of: "\"", with: ""))\", -apple-system, sans-serif"
+    case .local(let name): return "\(cssString(name)), -apple-system, sans-serif"
     }
   }
 }
@@ -295,6 +323,8 @@ final class HTMLWriter {
   /// Each heading's id, by its block's number, and the id `[toc]`'s anchors stand for.
   private var headingIDs: [Int: String] = [:]
   private var anchorIDs: [String: String] = [:]
+  /// For a part copied: the ids of the elements written, which its links to places may go to. Nil for the whole text.
+  private var present: Set<String>?
 
   init(parsed: PreviewRenderer.Parsed, palette: Palette, styling: HTMLStyling, pictures: HTMLPictures, clip: HTMLClip? = nil) {
     self.parsed = parsed
@@ -303,6 +333,7 @@ final class HTMLWriter {
     self.pictures = pictures
     self.clip = clip
     nameHeadings()
+    if clip != nil { present = idsWritten() }
   }
 
   /// A whole page: the style sheet in its head, the text in an article.
@@ -480,27 +511,42 @@ final class HTMLWriter {
     out += "</code></pre>\n"
   }
 
-  /// The headings, each a link to it, nested by level below the largest.
+  /// The headings, each a link to it (or its words, for a heading not in the part copied), a deeper one in a list in
+  /// the item before it: a list is only ever in an item, whatever the order of the levels.
   private func writeTOC() {
     let entries = parsed.headings.filter { !$0.text.isEmpty }
     guard !entries.isEmpty else { return }
-    let top = entries.map(\.level).min() ?? 1
     out += "<nav class=\"toc\">\n<ul class=\"top\"\(style(["toc ul", "toc ul.top"]))>\n"
-    var depth = 0, openItem = false
+    // the level of each open list, and whether its last item is open
+    var levels: [Int] = [entries[0].level], itemOpen = [false]
     for entry in entries {
-      let level = entry.level - top
-      if level > depth {
-        while depth < level { out += "\n<ul\(style(["toc ul"]))>\n"; depth += 1; openItem = false }
-      } else {
-        if openItem { out += "</li>\n" }
-        while depth > level { out += "</ul>\n</li>\n"; depth -= 1 }
+      while levels.count > 1, entry.level < levels[levels.count - 1] {
+        if itemOpen.removeLast() { out += "</li>\n" }
+        levels.removeLast()
+        out += "</ul>\n"
       }
-      out += "<li><a href=\"#\(Self.escape(anchorIDs[entry.anchor] ?? entry.anchor, quotes: true))\"\(style(["a"]))>\(Self.escape(entry.text))</a>"
-      openItem = true
+      if entry.level > levels[levels.count - 1] {
+        if !itemOpen[itemOpen.count - 1] { out += "<li>"; itemOpen[itemOpen.count - 1] = true }
+        out += "\n<ul\(style(["toc ul"]))>\n"
+        levels.append(entry.level)
+        itemOpen.append(false)
+      } else if itemOpen[itemOpen.count - 1] {
+        out += "</li>\n"
+      }
+      let words = Self.escape(entry.text)
+      if let href = href(PreviewAnchor.url(entry.anchor)) {
+        out += "<li><a href=\"\(Self.escape(href, quotes: true))\"\(style(["a"]))>\(words)</a>"
+      } else {
+        out += "<li>\(words)"
+      }
+      itemOpen[itemOpen.count - 1] = true
     }
-    if openItem { out += "</li>\n" }
-    while depth > 0 { out += "</ul>\n</li>\n"; depth -= 1 }
-    out += "</ul>\n</nav>\n"
+    while !levels.isEmpty {
+      if itemOpen.removeLast() { out += "</li>\n" }
+      levels.removeLast()
+      out += "</ul>\n"
+    }
+    out += "</nav>\n"
   }
 
   /// A table's cells, `first` the number of the first; the rows the clip leaves out are left out.
@@ -551,7 +597,6 @@ final class HTMLWriter {
   // MARK: inline
 
   private func writeInline(_ pieces: [PreviewRenderer.Piece], block: Int, literal: Bool = false) {
-    var afterSymbol = false
     for (index, piece) in pieces.enumerated() {
       if let clip {
         if block == clip.start.block, index < clip.start.piece { continue }
@@ -561,10 +606,9 @@ final class HTMLWriter {
         writePicture(url, alt: piece.text, link: piece.link, decoration: piece.decoration)
         continue
       }
-      // a callout's symbol: its title says what it is, without the space after the symbol
-      if piece.symbol != nil { afterSymbol = true; continue }
+      // a callout's symbol: its title says what it is
+      if piece.symbol != nil { continue }
       var text = piece.text
-      if afterSymbol { text = String(text.drop { $0 == " " }); afterSymbol = false }
       if piece.inline.contains(.softBreak) { text = "\n" }
       if piece.inline.contains(.lineBreak) { text = "\u{2028}" }
       if literal, text.hasSuffix("\n") { text.removeLast() }
@@ -575,6 +619,9 @@ final class HTMLWriter {
         if block == clip.end.block, index == clip.end.piece { to = max(from, min(length, clip.end.offset)) }
         if from > 0 || to < length { text = (text as NSString).substring(with: NSRange(location: from, length: to - from)) }
       }
+      // the title after a callout's symbol, without the space that stood between them; taken off after the clip, whose
+      // places count it
+      if index > 0, pieces[index - 1].symbol != nil { text = String(text.drop { $0 == " " }) }
       guard !text.isEmpty else { continue }
       var html = Self.escape(text).replacingOccurrences(of: "\u{2028}", with: "<br />")
       // the marks, innermost first
@@ -618,7 +665,12 @@ final class HTMLWriter {
   /// Where a link goes in the page: a place in it, the address written relative to the document's folder as it was
   /// written, or a web, mail or file address. Nil for anything that would run a script.
   private func href(_ url: URL) -> String? {
-    if let anchor = PreviewAnchor.name(of: url) { return "#" + (anchorIDs[anchor] ?? anchor) }
+    if let anchor = PreviewAnchor.name(of: url) {
+      let id = anchorIDs[anchor] ?? anchor
+      // a part copied links only to places in it
+      if let present, !present.contains(id) { return nil }
+      return "#" + id
+    }
     if url.baseURL != nil {
       let relative = url.relativeString
       let scheme = relative.prefix { $0 != ":" && $0 != "/" && $0 != "?" && $0 != "#" }.lowercased()
@@ -655,10 +707,39 @@ final class HTMLWriter {
     return css.isEmpty ? "" : " style=\"\(Self.escape(css.joined(separator: " "), quotes: true))\""
   }
 
-  /// An id for each heading of the document, from its words as GitHub makes them, each once; `[toc]`'s links go to them.
+  /// Whether the clip writes a block, and a piece of it.
+  private func writes(block: Int, piece: Int? = nil) -> Bool {
+    guard let clip else { return true }
+    guard block >= clip.start.block, block <= clip.end.block else { return false }
+    guard let piece else { return true }
+    return !(block == clip.start.block && piece < clip.start.piece) && !(block == clip.end.block && piece > clip.end.piece)
+  }
+
+  /// The ids the clip writes: its headings', its notes', and its footnotes' first references'.
+  private func idsWritten() -> Set<String> {
+    var ids = Set<String>(), first = 0
+    for part in parsed.parts {
+      defer { first += part.blocks.count }
+      for (index, block) in part.blocks.enumerated() where writes(block: first + index) {
+        if let id = headingIDs[first + index] { ids.insert(id) } else if let anchor = part.anchors[block.identity] { ids.insert(anchor) }
+        for (number, piece) in block.pieces.enumerated() where piece.anchor != nil && writes(block: first + index, piece: number) {
+          ids.insert(piece.anchor!)
+        }
+      }
+    }
+    return ids
+  }
+
+  /// An id for each heading of the document, from its words as GitHub makes them, each once and none a footnote's;
+  /// `[toc]`'s links go to them.
   private func nameHeadings() {
     var used = Set<String>(), first = 0
     var byAnchor: [String: String] = [:]
+    // the footnotes' ids: their notes' and their first references'
+    for part in parsed.parts {
+      if part.notes { used.formUnion(part.anchors.values) }
+      for block in part.blocks { for piece in block.pieces { if let anchor = piece.anchor { used.insert(anchor) } } }
+    }
     for part in parsed.parts {
       defer { first += part.blocks.count }
       for (index, block) in part.blocks.enumerated() {
@@ -733,11 +814,15 @@ enum RichText {
       if let url = value as? URL, PreviewAnchor.name(of: url) != nil { out.removeAttribute(.link, range: range) }
     }
     // lines as tall as the preview's, by the room between them rather than a fixed height other apps read differently
+    let measure = NSLayoutManager()
+    var natural: [NSFont: CGFloat] = [:]
     out.enumerateAttribute(.paragraphStyle, in: whole) { value, range, _ in
       guard let style = value as? NSParagraphStyle, style.minimumLineHeight > 1, style.minimumLineHeight == style.maximumLineHeight,
             let font = out.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
+      let height = natural[font] ?? measure.defaultLineHeight(for: font)
+      natural[font] = height
       let made = style.mutableCopy() as! NSMutableParagraphStyle
-      made.lineSpacing = max(0, style.minimumLineHeight - NSLayoutManager().defaultLineHeight(for: font))
+      made.lineSpacing = max(0, style.minimumLineHeight - height)
       made.minimumLineHeight = 0
       made.maximumLineHeight = 0
       out.addAttribute(.paragraphStyle, value: made, range: range)
@@ -794,11 +879,26 @@ enum RichText {
     return out
   }
 
-  /// The words of rich text, for apps that take plain text: a list's mark before its item's words, a line for a rule, no
-  /// pictures.
-  static func words(of rich: NSAttributedString) -> String {
+  /// The words of a rendering, for apps that take plain text: a list's mark before its item's words, a task's box as
+  /// the character of one, a line for a rule, no pictures.
+  static func words(of rendered: NSAttributedString) -> String {
+    let text = NSMutableString(string: rendered.string)
+    var changes: [(NSRange, String)] = []
+    let whole = NSRange(location: 0, length: rendered.length)
+    rendered.enumerateAttribute(.attachment, in: whole) { value, range, _ in
+      guard let attachment = value as? NSTextAttachment else { return }
+      let words = attachment.image?.accessibilityDescription
+      changes.append((range, words == PreviewRenderer.tickedBox ? "\u{2611}" : words == PreviewRenderer.emptyBox ? "\u{2610}" : ""))
+    }
+    rendered.enumerateAttribute(.previewRule, in: whole) { value, range, _ in
+      guard value != nil else { return }
+      var character = range
+      while character.length > 0, text.character(at: NSMaxRange(character) - 1) == 0x0A { character.length -= 1 }
+      changes.append((character, "\t"))
+    }
+    for (range, made) in changes.sorted(by: { $0.0.location > $1.0.location }) { text.replaceCharacters(in: range, with: made) }
     var lines: [String] = []
-    for line in rich.string.replacingOccurrences(of: "\u{FFFC}", with: "").replacingOccurrences(of: "\u{2028}", with: "\n")
+    for line in (text as String).replacingOccurrences(of: "\u{2028}", with: "\n")
       .components(separatedBy: "\n") {
       if line == "\t" { lines.append("* * *"); continue }
       // "\t•\tWords", "\t☐\tWords", "\t1.\t☐ Words"
@@ -826,37 +926,80 @@ final class HTMLSession {
   var showError: @MainActor (_ message: String, _ detail: String, NSWindow) -> Void = PrintSession.alert
   /// The pasteboard the copies go on.
   var pasteboard: @MainActor () -> NSPasteboard = { .general }
+  /// The number of the last copy asked for, in any window: a copy that took longer than a later one is dropped.
+  static var lastCopy = 0
+  /// The rich copy on a pasteboard, which makes its rich text and HTML when an app asks for them: held until the
+  /// pasteboard has another copy.
+  static var held: RichCopy?
   /// Writes the page beside the file it replaces.
   var write: @MainActor (Data, URL) throws -> Void = { data, url in try data.write(to: url) }
 }
 
-/// A copy, made: rich text, a page with its look on each element, the words, and the HTML source.
-struct HTMLCopy {
-  var rich: NSAttributedString
-  var styled: String
-  var words: String
-  var source: String
+/// What a copy command puts on the pasteboard.
+enum CopyKind { case richText, html }
 
-  /// Rich text, HTML and words, which other apps take the richest of they read; or the HTML source as text.
-  func put(on pasteboard: NSPasteboard, richText: Bool) {
+/// A copy, made: the HTML source, or a rich copy.
+enum HTMLCopy {
+  case source(String)
+  case rich(RichCopy)
+
+  func put(on pasteboard: NSPasteboard) {
     pasteboard.clearContents()
-    guard richText else {
-      pasteboard.declareTypes([.string], owner: nil)
+    switch self {
+    case .source(let source):
       pasteboard.setString(source, forType: .string)
-      return
+    case .rich(let copy):
+      // the words at once; rich text and HTML, which take longer, when an app asks for them
+      let item = NSPasteboardItem()
+      item.setDataProvider(copy, forTypes: [.rtfd, .rtf, .html])
+      item.setString(copy.words, forType: .string)
+      pasteboard.writeObjects([item])
+      HTMLSession.held = copy
     }
-    let range = NSRange(location: 0, length: rich.length)
-    var types: [NSPasteboard.PasteboardType] = []
-    let rtfd = rich.rtfd(from: range, documentAttributes: [:])
-    let rtf = rich.rtf(from: range, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-    if rtfd != nil { types.append(.rtfd) }
-    if rtf != nil { types.append(.rtf) }
-    types += [.html, .string]
-    pasteboard.declareTypes(types, owner: nil)
-    if let rtfd { pasteboard.setData(rtfd, forType: .rtfd) }
-    if let rtf { pasteboard.setData(rtf, forType: .rtf) }
-    pasteboard.setString(styled, forType: .html)
-    pasteboard.setString(words, forType: .string)
+  }
+}
+
+/// A rich copy: the part copied as the print look sets it, and its words. Its rich text and HTML are made the first
+/// time an app asks for them.
+final class RichCopy: NSObject, NSPasteboardItemDataProvider {
+  let rendered: NSAttributedString
+  let palette: Palette
+  let words: String
+  private let makeHTML: @MainActor () -> String
+  private var rich: NSAttributedString?
+
+  init(rendered: NSAttributedString, palette: Palette, html: @escaping @MainActor () -> String) {
+    self.rendered = rendered
+    self.palette = palette
+    words = RichText.words(of: rendered)
+    makeHTML = html
+  }
+
+  /// Rich text with its pictures, made once.
+  var richText: NSAttributedString {
+    if let rich { return rich }
+    let made = RichText.make(from: rendered, palette: palette)
+    rich = made
+    return made
+  }
+
+  func data(for type: NSPasteboard.PasteboardType) -> Data? {
+    switch type {
+    case .rtfd: return richText.rtfd(from: NSRange(location: 0, length: richText.length), documentAttributes: [:])
+    case .rtf: return richText.rtf(from: NSRange(location: 0, length: richText.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+    case .html: return Data(makeHTML().utf8)
+    default: return nil
+    }
+  }
+
+  nonisolated func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
+    // asked on the main thread, by the app that pastes it here, or by the pasteboard for another app
+    let made: Data? = MainActor.assumeIsolated { data(for: type) }
+    if let made { item.setData(made, forType: type) }
+  }
+
+  nonisolated func pasteboardFinishedWithDataProvider(_ pasteboard: NSPasteboard) {
+    MainActor.assumeIsolated { if HTMLSession.held === self { HTMLSession.held = nil } }
   }
 }
 
@@ -939,43 +1082,53 @@ extension DocumentWindowController {
   var copiesFromPreview: Bool { viewMode == .preview || window.firstResponder === preview.textView }
 
   /// Edit > Copy as Rich Text: the selection, or the whole text when nothing is selected, as rich text, HTML and words.
-  func copyAsRichText(done: @escaping @MainActor (Bool) -> Void = { _ in }) {
-    makeCopy { [weak self] copy in
-      guard let self else { return }
-      copy.put(on: self.html.pasteboard(), richText: true)
-      done(true)
-    }
-  }
+  func copyAsRichText(done: @escaping @MainActor (Bool) -> Void = { _ in }) { copy(.richText, done: done) }
 
   /// Edit > Copy as HTML: the selection, or the whole text, as HTML source, which the pasteboard holds as text.
-  func copyAsHTML(done: @escaping @MainActor (Bool) -> Void = { _ in }) {
-    makeCopy { [weak self] copy in
-      guard let self else { return }
-      copy.put(on: self.html.pasteboard(), richText: false)
+  func copyAsHTML(done: @escaping @MainActor (Bool) -> Void = { _ in }) { copy(.html, done: done) }
+
+  /// A copy goes on the pasteboard only while it is the last one asked for and nothing else has been put there since it
+  /// was asked for: one that waited for its pictures never lands over a newer copy, here or in another app. `done` is
+  /// told whether it was put there.
+  private func copy(_ kind: CopyKind, done: @escaping @MainActor (Bool) -> Void) {
+    HTMLSession.lastCopy += 1
+    let number = HTMLSession.lastCopy
+    let pasteboard = html.pasteboard()
+    let count = pasteboard.changeCount
+    makeCopy(kind) { copy in
+      guard number == HTMLSession.lastCopy, pasteboard.changeCount == count else { done(false); return }
+      copy.put(on: pasteboard)
       done(true)
     }
   }
 
-  /// The copy of what is selected: in the preview, the part of the page selected, read from the text the preview
-  /// shows; in the editor, the Markdown selected, read as a text of its own. Nothing selected is the whole text.
-  func makeCopy(_ done: @escaping @MainActor (HTMLCopy) -> Void) {
-    let palette = printLook, folder = documentFolder
-    func made(_ parsed: PreviewRenderer.Parsed, _ rendered: NSAttributedString, _ clip: HTMLClip?, _ images: PreviewImages) -> HTMLCopy {
+  /// The copy of what is selected: in the preview, the part of the page selected, found in the page as it is drawn; in
+  /// the editor, the Markdown selected, read as a text of its own. Nothing selected is the whole text. Only what the
+  /// command puts on the pasteboard is made: for HTML, no rich text.
+  func makeCopy(_ kind: CopyKind, _ done: @escaping @MainActor (HTMLCopy) -> Void) {
+    let palette = printLook, folder = documentFolder, title = htmlTitle
+    func made(_ parsed: PreviewRenderer.Parsed, _ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?, _ images: PreviewImages) -> HTMLCopy {
       let pictures = HTMLPictures(images: images)
-      let rich = RichText.make(from: rendered, palette: palette)
-      return HTMLCopy(rich: rich,
-                      styled: HTMLWriter(parsed: parsed, palette: palette, styling: .inline, pictures: pictures, clip: clip).page(title: htmlTitle),
-                      words: RichText.words(of: rich),
-                      source: HTMLWriter(parsed: parsed, palette: palette, styling: .bare, pictures: pictures, clip: clip).fragment())
+      switch kind {
+      case .html:
+        return .source(HTMLWriter(parsed: parsed, palette: palette, styling: .bare, pictures: pictures, clip: clip).fragment())
+      case .richText:
+        return .rich(RichCopy(rendered: rendered(), palette: palette) {
+          HTMLWriter(parsed: parsed, palette: palette, styling: .inline, pictures: pictures, clip: clip).page(title: title)
+        })
+      }
     }
     if copiesFromPreview {
-      // the page as the preview set it, each piece marked with where it was read from, and the selection found in it
-      let images = preview.readPictures
+      // the page as the preview drew it, with the pictures it had then, each piece marked with where it was read from,
+      // and the selection found in it; nothing of the preview is asked for, so it is not set again
+      let images = preview.readPictures.asDrawn()
       var renderer = PreviewRenderer(palette: palette, images: images, folder: folder)
       renderer.origins = PreviewOrigins()
       let parsed = renderer.parse(preview.renderedMarkdown)
+      let wanted = preview.textView.selectedRange()
+      if wanted.length == 0, kind == .html { done(made(parsed, NSAttributedString(), nil, images)); return }
       let marked = renderer.render(parsed)
-      let selected = NSIntersectionRange(preview.textView.selectedRange(), NSRange(location: 0, length: marked.length))
+      let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
       guard selected.length > 0 else { done(made(parsed, marked, nil, images)); return }
       // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
       let clip = HTMLClip.of(selected, in: marked)
@@ -985,8 +1138,11 @@ extension DocumentWindowController {
     }
     let range = textView.selectedRange()
     let markdown = range.length > 0 ? (textView.string as NSString).substring(with: range) : textView.string
-    parseWithPictures(markdown, webOnly: false, timeout: Self.printPictureTimeout) { renderer, parsed in
+    // HTML reads a file's picture from its file; rich text sets the pictures, which are read first, unless the window
+    // has them already
+    parseWithPictures(markdown, webOnly: kind == .html, timeout: Self.printPictureTimeout) { renderer, parsed in
       done(made(parsed, renderer.render(parsed), nil, renderer.images))
     }
   }
+
 }

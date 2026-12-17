@@ -212,19 +212,41 @@ import WebKit
     lines.append("5 MB of text (\(section) sections), 50 pictures of 1200x800 PNG: HTML \(mb(size(url))), \(String(format: "%.1f", seconds)) s; "
       + "footprint before \(mb(before)), highest while writing \(mb(peak.value)) (+\(mb(peak.value - before))), 2 s after \(mb(after)) (+\(mb(after - before)))")
 
-    // the whole of it copied as rich text
+    // copied as rich text: all of it, then one paragraph; the command's own time, then the time an app reading the
+    // rich text waits for it to be made
     let board = NSPasteboard(name: NSPasteboard.Name("writemd-numbers-\(UUID().uuidString)"))
     controller.html.pasteboard = { board }
-    let copyPeak = PrintMemoryTests.Peak()
-    copyPeak.start()
-    let copyStart = Date(), copyBefore = LinearBlurTests.footprint()
-    done = nil
-    controller.copyAsRichText { done = $0 }
-    _ = await window.wait(600) { done != nil }
-    let copySeconds = Date().timeIntervalSince(copyStart)
-    copyPeak.stopped = true
-    lines.append("the same, Copy as Rich Text of all of it: \(String(format: "%.1f", copySeconds)) s, highest footprint \(mb(copyPeak.value)) (+\(mb(copyPeak.value - copyBefore))); "
-      + "RTFD \(mb(board.data(forType: .rtfd)?.count ?? 0)), RTF \(mb(board.data(forType: .rtf)?.count ?? 0)), HTML \(mb(board.string(forType: .html)?.utf8.count ?? 0))")
+    func copy(_ what: String) async {
+      let peak = PrintMemoryTests.Peak()
+      peak.start()
+      let before = LinearBlurTests.footprint()
+      var started = Date()
+      done = nil
+      controller.copyAsRichText { done = $0 }
+      _ = await window.wait(600) { done != nil }
+      let command = Date().timeIntervalSince(started)
+      started = Date()
+      let rtf = board.data(forType: .rtf)?.count ?? 0
+      let rtfTime = Date().timeIntervalSince(started)
+      started = Date()
+      let rtfd = board.data(forType: .rtfd)?.count ?? 0
+      let rtfdTime = Date().timeIntervalSince(started)
+      started = Date()
+      let html = board.string(forType: .html)?.utf8.count ?? 0
+      let htmlTime = Date().timeIntervalSince(started)
+      peak.stopped = true
+      func ms(_ seconds: Double) -> String { String(format: "%.0f ms", seconds * 1000) }
+      func kb(_ bytes: Int) -> String { String(format: "%.1f KB", Double(bytes) / 1024) }
+      lines.append("Copy as Rich Text of \(what): the command \(ms(command)); then, when an app asks, RTF \(ms(rtfTime)) (\(kb(rtf))), "
+        + "RTFD \(ms(rtfdTime)) (\(kb(rtfd))), HTML \(ms(htmlTime)) (\(kb(html))); words \(kb(board.string(forType: .string)?.utf8.count ?? 0)); "
+        + "highest footprint +\(mb(peak.value - before))")
+    }
+    controller.textView.setSelectedRange(NSRange(location: 0, length: 0))
+    await copy("all of the 5 MB document")
+    let words = controller.textView.string as NSString
+    let start = words.range(of: "## Section 2\n\n").location + 15
+    controller.textView.setSelectedRange(NSRange(location: start, length: (String(repeating: paragraph, count: 4) as NSString).length))
+    await copy("one paragraph of it")
     board.releaseGlobally()
 
     let handle = FileHandle(forWritingAtPath: report) ?? {
