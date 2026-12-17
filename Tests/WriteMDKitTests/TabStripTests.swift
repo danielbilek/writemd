@@ -566,7 +566,8 @@ import Testing
     #expect(!made[0].tabStrip.isDetaching)
     send(.leftMouseUp, at: start, to: made[0])
     #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 3.md"])
-    #expect(chosen.tabs.isEmpty)
+    // let go where it was: a click, which chooses it
+    #expect(chosen.tabs.map(\.name) == ["note 2.md"])
     tests.closeAll([app])
   }
 
@@ -589,6 +590,105 @@ import Testing
     (made[0] as NSWindowDelegate).windowDidExitFullScreen?(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
     window.contentView?.layoutSubtreeIfNeeded()
     #expect(strip.convert(strip.bounds, to: nil).minX == DocumentWindowController.tabStripLeading)
+    tests.closeAll([app])
+  }
+
+  // MARK: dragging a tab out, found in review
+
+  @Test func inFullScreenATabDraggedOutStaysATab() async throws {
+    let made = tabs(4)
+    let delegate = made[0] as NSWindowDelegate
+    delegate.windowWillEnterFullScreen?(Notification(name: NSWindow.willEnterFullScreenNotification, object: made[0].window))
+    made[0].window.contentView?.layoutSubtreeIfNeeded()
+    let start = tab(2, in: made[0])
+    let drop = NSPoint(x: start.x + 30, y: start.y - 160)
+    send(.leftMouseDown, at: start, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: start.x + 10, y: start.y - 20), to: made[0])
+    send(.leftMouseDragged, at: drop, to: made[0])
+    // not coming out: not faded, and in its own place, not over the tab beside it
+    let strip = made[0].tabStrip
+    #expect(!strip.isDetaching)
+    #expect(strip.shownFrame(2) == strip.convert(strip.frames[2].offsetBy(dx: -strip.scrollOffset, dy: 0), from: strip.row))
+    send(.leftMouseUp, at: drop, to: made[0])
+    // still a tab of its group, its frame the group's, and nothing chosen
+    #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 3.md", "note 4.md"])
+    #expect(made[2].window.frame == made[0].window.frame)
+    #expect(chosen.tabs.isEmpty)
+    // out of full screen, it comes out again
+    delegate.windowDidExitFullScreen?(Notification(name: NSWindow.didExitFullScreenNotification, object: made[0].window))
+    send(.leftMouseDown, at: start, to: made[0])
+    send(.leftMouseDragged, at: drop, to: made[0])
+    send(.leftMouseUp, at: drop, to: made[0])
+    #expect(tests.tabs(of: made[2]).count == 1)
+    tests.closeAll([app])
+  }
+
+  @Test func aSmallWobbleOfThePointerIsStillAClick() {
+    let made = tabs(3)
+    let point = tab(2, in: made[0])
+    // up and down by a few points, then let go
+    send(.leftMouseDown, at: point, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: point.x + 1, y: point.y - 5), to: made[0])
+    send(.leftMouseUp, at: NSPoint(x: point.x + 1, y: point.y - 5), to: made[0])
+    #expect(chosen.tabs.map(\.name) == ["note 3.md"])
+    // sideways, not far enough to change its place: a click too
+    send(.leftMouseDown, at: point, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: point.x + 12, y: point.y), to: made[0])
+    send(.leftMouseUp, at: NSPoint(x: point.x + 12, y: point.y), to: made[0])
+    #expect(chosen.tabs.map(\.name) == ["note 3.md", "note 3.md"])
+    #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 3.md"])
+    tests.closeAll([app])
+  }
+
+  /// Two displays side by side: the Mac's own on the left, a larger one on the right, each with its menu bar.
+  static let displays: [(frame: NSRect, visible: NSRect)] = [
+    (NSRect(x: 0, y: 0, width: 1440, height: 900), NSRect(x: 0, y: 0, width: 1440, height: 875)),
+    (NSRect(x: 1440, y: 0, width: 1920, height: 1080), NSRect(x: 1440, y: 0, width: 1920, height: 1055)),
+  ]
+
+  @Test func aTabDroppedOnAnotherDisplayOpensThereFullyInside() throws {
+    app.screens = { Self.displays }
+    let made = tabs(4)
+    let visible = Self.displays[1].visible
+    // near the top of the right display, and near its right edge
+    for drop in [NSPoint(x: 2000, y: 1070), NSPoint(x: 3350, y: 600), NSPoint(x: 1450, y: 20)] {
+      let tabsNow = tests.tabs(of: made[0])
+      let moving = try #require(tabsNow.last)
+      app.detachTab(moving, at: drop)
+      let frame = moving.window.frame
+      #expect(visible.contains(frame), "dropped at \(drop), the window is at \(frame)")
+      // its title area under the pointer, as far as the display allows
+      let wanted = min(max(drop.y + moving.headerHeight / 2, visible.minY + frame.height), visible.maxY)
+      #expect(abs(frame.maxY - wanted) < 1)
+      #expect(tests.tabs(of: moving).count == 1)
+      #expect(tests.tabs(of: made[0]).count == tabsNow.count - 1)
+    }
+    tests.closeAll([app])
+  }
+
+  @Test func aTabDroppedBetweenDisplaysOpensOnTheNearest() throws {
+    app.screens = { Self.displays }
+    let made = tabs(2)
+    // left of both, below the Mac's own: the nearest is the left one
+    app.detachTab(made[1], at: NSPoint(x: -300, y: 400))
+    #expect(Self.displays[0].visible.contains(made[1].window.frame))
+    tests.closeAll([app])
+  }
+
+  @Test func theSelectedTabDraggedOutHandsTheGroupToAnotherTabFirst() throws {
+    final class Selected { var windows: [NSWindow] = [] }
+    let selected = Selected()
+    app.selectTab = { selected.windows.append($0) }
+    let made = tabs(3)
+    let group = try #require(made[0].window.tabGroup)
+    let current = try #require(group.selectedWindow)
+    let controller = try #require(app.controllers.first { $0.window === current })
+    app.detachTab(controller, at: NSPoint(x: 400, y: 400))
+    // the tab next to it is chosen to be shown in its place; while it is still the selected one (the test chooses
+    // nothing), it is not taken out of the group: taken out, it would show where it is now, before it moves
+    #expect(selected.windows.count == 1 && selected.windows.first !== current)
+    #expect(group.windows.contains(current))
+    #expect(chosen.tabs.isEmpty)
     tests.closeAll([app])
   }
 }

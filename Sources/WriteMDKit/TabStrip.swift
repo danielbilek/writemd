@@ -64,8 +64,16 @@ final class TabStripView: NSView {
   var onDetach: ((_ index: Int, _ screenPoint: NSPoint) -> Void)?
   /// Whether the tab being dragged is out of the strip now: let go there, it becomes a window of its own.
   fileprivate(set) var isDetaching = false
+  /// Whether the pointer dragging a tab is well above or below the row: the tab keeps its place in the row then.
+  fileprivate(set) var pointerIsOut = false
   /// How far above or below the row of tabs the pointer goes before the tab it drags comes out of the strip.
   static let detachDistance: CGFloat = 24
+  /// Whether a tab may come out of the strip now: not while the window is full screen, where it would take the full
+  /// screen's frame and Space with it (Move Tab to New Window does that the system's way).
+  var canDetach: () -> Bool = { true }
+  /// How far the pointer moves, sideways or up and down, before a press is a drag: a hand that shakes a little while
+  /// it clicks still clicks.
+  static let dragDistance = (sideways: CGFloat(4), upAndDown: CGFloat(8))
 
   let row = TabRowView()
   let plus = NSButton(title: "+", target: nil, action: nil)
@@ -127,6 +135,7 @@ final class TabStripView: NSView {
     press = nil
     dragOffset = nil
     isDetaching = false
+    pointerIsOut = false
     row.stopAutoScroll()
     row.needsDisplay = true
   }
@@ -254,7 +263,7 @@ final class TabStripView: NSView {
   func shownFrame(_ index: Int) -> NSRect {
     guard frames.indices.contains(index) else { return .zero }
     var frame = frames[index].offsetBy(dx: -scrollOffset, dy: 0)
-    if let dragOffset, press?.index == index { frame.origin.x += dragOffset }
+    if let dragOffset, press?.index == index, !pointerIsOut { frame.origin.x += dragOffset }
     return convert(frame, from: row)
   }
   /// Where a tab's × is, in the strip; it is drawn while the pointer is over the tab.
@@ -283,7 +292,7 @@ final class TabStripView: NSView {
   /// Each tab's place while one is dragged: the dragged one under the pointer, the others making room for it.
   fileprivate func dragFrames() -> [NSRect] {
     // out of the strip, the others stay where they are and the tab keeps its place, faded
-    guard let press, let dragOffset, !isDetaching, frames.indices.contains(press.index) else { return frames }
+    guard let press, let dragOffset, !pointerIsOut, frames.indices.contains(press.index) else { return frames }
     let target = targetIndex(dragging: press.index, offset: dragOffset)
     var order = Array(frames.indices)
     order.remove(at: press.index)
@@ -348,7 +357,12 @@ final class TabRowView: NSView {
 
   override func draw(_ dirtyRect: NSRect) {
     guard let strip, let palette = strip.palette else { return }
-    for (index, frame) in strip.dragFrames().enumerated() {
+    let frames = strip.dragFrames()
+    // a tab being dragged is drawn last, on a backing of its own: over the tabs it passes, not mixed with them
+    let dragged = strip.dragOffset != nil && !strip.pointerIsOut ? strip.press?.index : nil
+    let order = frames.indices.filter { $0 != dragged } + [dragged].compactMap { $0 }
+    for index in order {
+      let frame = frames[index]
       let shown = frame.offsetBy(dx: -strip.scrollOffset, dy: 0)
       guard shown.intersects(dirtyRect) else { continue }
       let isSelected = index == strip.selected, isHovered = index == strip.hoveredIndex
@@ -356,6 +370,10 @@ final class TabRowView: NSView {
       NSGraphicsContext.current?.saveGraphicsState()
       defer { NSGraphicsContext.current?.restoreGraphicsState() }
       if isLeaving { NSGraphicsContext.current?.cgContext.setAlpha(0.35) }
+      if index == dragged {
+        palette.bgGlassStrong.setFill()
+        NSBezierPath(roundedRect: shown, xRadius: 7, yRadius: 7).fill()
+      }
       // a faint wash of the strip's text colour: lighter on a dark strip, darker on a light one
       let wash: CGFloat = isSelected ? 0.13 : isHovered ? 0.06 : 0
       if wash > 0 {
@@ -432,14 +450,15 @@ final class TabRowView: NSView {
     guard let strip, let press = strip.press, !press.closing else { return }
     let at = point(event)
     let moved = at.x + strip.scrollOffset - press.startX
-    let fromPress = pressPoint.map { hypot(at.x - $0.x, at.y - $0.y) } ?? abs(moved)
-    guard strip.dragOffset != nil || fromPress >= 4 else { return }
+    let upAndDown = pressPoint.map { abs(at.y - $0.y) } ?? 0
+    guard strip.dragOffset != nil || abs(moved) >= TabStripView.dragDistance.sideways || upAndDown >= TabStripView.dragDistance.upAndDown else { return }
     dragPoint = at
     strip.dragOffset = moved
     needsDisplay = true
     // well above or below the row: the tab is coming out of the strip, and nothing scrolls under it
-    strip.isDetaching = at.y < -TabStripView.detachDistance || at.y > bounds.height + TabStripView.detachDistance
-    if strip.isDetaching { return stopAutoScroll() }
+    strip.pointerIsOut = isOutOfStrip(at)
+    strip.isDetaching = strip.pointerIsOut && strip.canDetach()
+    if isOutOfStrip(at) { return stopAutoScroll() }
     // held near an edge with tabs past it: the row scrolls under the tab, which stays under the pointer
     let near = dragPoint!.x < TabStripView.fadeWidth || dragPoint!.x > bounds.maxX - TabStripView.fadeWidth
     if near, strip.overflows, autoScroll == nil {
@@ -475,17 +494,26 @@ final class TabRowView: NSView {
     needsDisplay = true
     let detaching = strip.isDetaching
     strip.isDetaching = false
+    strip.pointerIsOut = false
     guard strip.items.indices.contains(press.index) else { return }
     if detaching, offset != nil {
       if let window { strip.onDetach?(press.index, window.convertPoint(toScreen: event.locationInWindow)) }
     } else if press.closing {
       if onClose(press.index, at: point(event)) { strip.onClose?(press.index) }
     } else if let offset {
+      // let go out of the strip where a tab may not come out of it: nothing; in it, the tab goes where it is shown,
+      // and a drag that did not take it to another place is a click
+      guard !isOutOfStrip(point(event)) else { return }
       let target = strip.targetIndex(dragging: press.index, offset: offset)
-      if target != press.index { strip.onMove?(press.index, target) }
+      if target != press.index { strip.onMove?(press.index, target) } else { strip.onSelect?(press.index) }
     } else {
       strip.onSelect?(press.index)
     }
+  }
+
+  /// Whether a point is well above or below the row of tabs.
+  private func isOutOfStrip(_ point: NSPoint) -> Bool {
+    point.y < -TabStripView.detachDistance || point.y > bounds.height + TabStripView.detachDistance
   }
 
   /// The middle button closes the tab, as in a browser.
