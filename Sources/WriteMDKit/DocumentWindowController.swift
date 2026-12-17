@@ -923,6 +923,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     lastCheckedText = nil
     closeCorrectionPopup()
     textView.corrections = []
+    // nor its count: the new text is to be checked
+    statusBar.correctionsStatus = store.settings.correctionsEnabled ? .checking : nil
   }
 
   /// nil: each paragraph in its own language. Remembered for the file, when the text has one.
