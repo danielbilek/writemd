@@ -238,6 +238,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       let anchor = after.flatMap { $0.window.tabGroup === tabOf.window.tabGroup ? $0 : nil } ?? tabOf
       anchor.window.addTabbedWindow(controller.window, ordered: .above)
       tabsChanged([controller.window])
+    } else {
+      // its strip as its group has it, now that the window hears of changes: a window on its own shows its name
+      refreshTabs(of: [controller.window])
     }
     if visibly { controller.showWindow() }
     return controller
@@ -272,20 +275,28 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     recordWindows()
   }
 
-  /// A tab dragged in a strip, from `from` to `to` among the tabs of `controller`'s group. The selected tab's window
-  /// stays in the group while the others are put around it: taken out, it would be put on screen as a window of its own.
+  /// A tab dragged in a strip, from `from` to `to` among the tabs of `controller`'s group. Only the tabs that change
+  /// place are moved, each taken out of the group and put back: a tab behind the selected one is moved itself; the
+  /// selected tab's window stays in the group, and the tabs it passes are moved to its other side, since taken out it
+  /// would be put on screen as a window of its own.
   func moveTab(from: Int, to: Int, besides controller: DocumentWindowController) {
     guard let group = controller.window.tabGroup, from != to, group.windows.indices.contains(from), group.windows.indices.contains(to) else { return }
-    var order = group.windows
-    order.insert(order.remove(at: from), at: to)
-    let kept = group.selectedWindow ?? group.windows[0]
-    for window in group.windows where window !== kept { group.removeWindow(window) }
-    var placed = [kept]
-    let rank = Dictionary(uniqueKeysWithValues: order.enumerated().map { (ObjectIdentifier($1), $0) })
-    for window in order where window !== kept {
-      let mine = rank[ObjectIdentifier(window)]!
-      group.insertWindow(window, at: placed.filter { rank[ObjectIdentifier($0)]! < mine }.count)
-      placed.append(window)
+    let moved = group.windows[from]
+    if moved !== group.selectedWindow {
+      group.removeWindow(moved)
+      group.insertWindow(moved, at: to)
+    } else if to > from {
+      // the tabs it passes, in their order, each put just before it
+      for window in group.windows[(from + 1)...to] {
+        group.removeWindow(window)
+        group.insertWindow(window, at: group.windows.firstIndex(of: moved) ?? 0)
+      }
+    } else {
+      // the tabs it passes, in their order, each put after it and after those put there before
+      for (count, window) in group.windows[to..<from].enumerated() {
+        group.removeWindow(window)
+        group.insertWindow(window, at: (group.windows.firstIndex(of: moved) ?? 0) + 1 + count)
+      }
     }
     tabsChanged(group.windows)
   }
@@ -865,7 +876,8 @@ extension WriteMDApp: NSMenuItemValidation {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
     case #selector(moveTabToNewWindowAction(_:)): return (keyController?.window.tabGroup?.windows.count ?? 0) > 1
     case #selector(mergeAllWindowsAction(_:)):
-      // more than one window or tab group to put together
+      // a document window in front, to merge into, and more than one window or tab group to put together
+      guard keyController != nil else { return false }
       let groups = controllers.map { controller in controller.window.tabGroup.map(ObjectIdentifier.init) ?? ObjectIdentifier(controller.window) }
       return Set(groups).count > 1
     case #selector(printAction(_:)), #selector(exportPDFAction(_:)), #selector(pageSetupAction(_:)):

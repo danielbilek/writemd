@@ -72,7 +72,8 @@ final class TabStripView: NSView {
   private(set) var scrollOffset: CGFloat = 0
   /// The tab under the pointer, which shows its ×.
   var hoveredIndex: Int? { didSet { if hoveredIndex != oldValue { row.needsDisplay = true } } }
-  /// The tab pressed, where, and whether on its ×; how far it has been dragged, nil before it moves a few points.
+  /// The tab pressed, where in the row of tabs (not as scrolled), and whether on its ×; how far it has been dragged,
+  /// nil before it moves a few points.
   fileprivate var press: (index: Int, startX: CGFloat, closing: Bool)?
   fileprivate var dragOffset: CGFloat?
   /// Each title's width as drawn, kept until the look changes: a strip is laid out with every tab of its group, and
@@ -104,10 +105,22 @@ final class TabStripView: NSView {
   func show(_ items: [TabItem], selected: Int) {
     guard items != self.items || selected != self.selected else { return }
     if items.count != self.items.count { revealSelectedOnLayout = true }
+    // a tab came, went or moved while one was being dragged: the drag ends, and moves nothing
+    if press != nil, items.map(\.tooltip) != self.items.map(\.tooltip) { cancelPress() }
     self.items = items
     self.selected = min(max(0, selected), max(0, items.count - 1))
     if let hovered = hoveredIndex, hovered >= items.count { hoveredIndex = nil }
+    // the tabs' places at once, so that there are never more or fewer of them than tabs
+    placeTabs()
     needsLayout = true
+    row.needsDisplay = true
+  }
+
+  /// The press or drag in progress let go of, without choosing or moving anything.
+  func cancelPress() {
+    press = nil
+    dragOffset = nil
+    row.stopAutoScroll()
     row.needsDisplay = true
   }
 
@@ -167,8 +180,8 @@ final class TabStripView: NSView {
 
   // MARK: layout and scrolling
 
-  override func layout() {
-    super.layout()
+  /// Each tab's place, and the row's and the +'s, for the strip as wide as it is now.
+  private func placeTabs() {
     let room = max(0, bounds.width - Self.plusWidth - Self.gap)
     let widths = Self.widths(natural: items.indices.map(naturalWidth), room: room)
     var x: CGFloat = 0
@@ -183,6 +196,12 @@ final class TabStripView: NSView {
     let shown = min(contentWidth, room)
     row.frame = NSRect(x: 0, y: y, width: shown, height: Self.pillHeight)
     plus.frame = NSRect(x: shown + Self.gap, y: y, width: Self.plusWidth, height: Self.pillHeight)
+    scrollOffset = min(scrollOffset, max(0, contentWidth - shown))
+  }
+
+  override func layout() {
+    super.layout()
+    placeTabs()
     if revealSelectedOnLayout {
       revealSelectedOnLayout = false
       revealSelected()
@@ -217,6 +236,8 @@ final class TabStripView: NSView {
     row.updateFade()
     row.updateToolTips()
     row.needsDisplay = true
+    // the tab under the pointer is another one now
+    if let pointer = row.pointer { hoveredIndex = row.index(at: pointer) }
   }
 
   /// Whether each edge is faded now: where tabs are cut off, and only there.
@@ -224,6 +245,7 @@ final class TabStripView: NSView {
 
   /// A tab's place in the strip, as it is shown now.
   func shownFrame(_ index: Int) -> NSRect {
+    guard frames.indices.contains(index) else { return .zero }
     var frame = frames[index].offsetBy(dx: -scrollOffset, dy: 0)
     if let dragOffset, press?.index == index { frame.origin.x += dragOffset }
     return convert(frame, from: row)
@@ -241,6 +263,7 @@ final class TabStripView: NSView {
   /// Where a dragged tab goes: after each of the others whose middle is left of its own, the others counted in their
   /// order without it.
   fileprivate func targetIndex(dragging index: Int, offset: CGFloat) -> Int {
+    guard frames.indices.contains(index) else { return index }
     let middle = frames[index].midX + offset
     var target = 0, left: CGFloat = 0
     for (other, frame) in frames.enumerated() where other != index {
@@ -272,6 +295,11 @@ final class TabStripView: NSView {
 final class TabRowView: NSView {
   weak var strip: TabStripView?
   private let fade = CAGradientLayer()
+  /// Where the pointer is over the row, while it is.
+  private(set) var pointer: NSPoint?
+  /// Where the pointer was in the last drag, and what scrolls the row while it is held near an edge.
+  private var dragPoint: NSPoint?
+  private var autoScroll: Timer?
 
   override init(frame: NSRect) {
     super.init(frame: frame)
@@ -351,7 +379,7 @@ final class TabRowView: NSView {
 
   /// The tooltip of the tab under the pointer: its file's whole path.
   func toolTip(at point: NSPoint) -> String {
-    guard let strip, let index = index(at: point) else { return "" }
+    guard let strip, let index = index(at: point), strip.items.indices.contains(index) else { return "" }
     return strip.items[index].tooltip
   }
 
@@ -363,9 +391,15 @@ final class TabRowView: NSView {
 
   private func point(_ event: NSEvent) -> NSPoint { convert(event.locationInWindow, from: nil) }
 
-  override func mouseMoved(with event: NSEvent) { strip?.hoveredIndex = index(at: point(event)) }
-  override func mouseEntered(with event: NSEvent) { strip?.hoveredIndex = index(at: point(event)) }
-  override func mouseExited(with event: NSEvent) { strip?.hoveredIndex = nil }
+  override func mouseMoved(with event: NSEvent) {
+    pointer = point(event)
+    strip?.hoveredIndex = index(at: point(event))
+  }
+  override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
+  override func mouseExited(with event: NSEvent) {
+    pointer = nil
+    strip?.hoveredIndex = nil
+  }
 
   private func onClose(_ index: Int, at point: NSPoint) -> Bool {
     guard let strip, strip.hoveredIndex == index else { return false }
@@ -374,24 +408,51 @@ final class TabRowView: NSView {
 
   override func mouseDown(with event: NSEvent) {
     guard let strip, let index = index(at: point(event)) else { return }
-    strip.press = (index, point(event).x, onClose(index, at: point(event)))
+    strip.press = (index, point(event).x + strip.scrollOffset, onClose(index, at: point(event)))
     strip.dragOffset = nil
   }
 
   override func mouseDragged(with event: NSEvent) {
     guard let strip, let press = strip.press, !press.closing else { return }
-    let moved = point(event).x - press.startX
+    let moved = point(event).x + strip.scrollOffset - press.startX
     guard strip.dragOffset != nil || abs(moved) >= 4 else { return }
+    dragPoint = point(event)
     strip.dragOffset = moved
+    needsDisplay = true
+    // held near an edge with tabs past it: the row scrolls under the tab, which stays under the pointer
+    let near = dragPoint!.x < TabStripView.fadeWidth || dragPoint!.x > bounds.maxX - TabStripView.fadeWidth
+    if near, strip.overflows, autoScroll == nil {
+      autoScroll = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+        MainActor.assumeIsolated { self?.scrollWhileDragging() }
+      }
+    } else if !near {
+      stopAutoScroll()
+    }
+  }
+
+  private func scrollWhileDragging() {
+    guard let strip, let press = strip.press, let dragPoint, strip.dragOffset != nil else { return stopAutoScroll() }
+    let step: CGFloat = dragPoint.x < TabStripView.fadeWidth ? -8 : 8
+    let before = strip.scrollOffset
+    strip.scroll(to: before + step)
+    guard strip.scrollOffset != before else { return stopAutoScroll() }
+    strip.dragOffset = dragPoint.x + strip.scrollOffset - press.startX
     needsDisplay = true
   }
 
+  func stopAutoScroll() {
+    autoScroll?.invalidate()
+    autoScroll = nil
+  }
+
   override func mouseUp(with event: NSEvent) {
+    stopAutoScroll()
     guard let strip, let press = strip.press else { return }
     let offset = strip.dragOffset
     strip.press = nil
     strip.dragOffset = nil
     needsDisplay = true
+    guard strip.items.indices.contains(press.index) else { return }
     if press.closing {
       if onClose(press.index, at: point(event)) { strip.onClose?(press.index) }
     } else if let offset {
@@ -422,9 +483,13 @@ final class TabRowView: NSView {
   override func isAccessibilityElement() -> Bool { false }
   override func accessibilityChildren() -> [Any]? {
     guard let strip else { return [] }
-    return strip.items.indices.map { index in
+    return (0..<min(strip.items.count, strip.frames.count)).map { index in
       let element = TabAccessibilityElement()
       element.onPress = { [weak strip] in strip?.onSelect?(index) }
+      element.setAccessibilityCustomActions([NSAccessibilityCustomAction(name: "Close Tab") { [weak strip] in
+        strip?.onClose?(index)
+        return true
+      }])
       element.setAccessibilityParent(self)
       element.setAccessibilityRole(.radioButton)
       element.setAccessibilityLabel(strip.items[index].title + (strip.items[index].isEdited ? ", edited" : ""))

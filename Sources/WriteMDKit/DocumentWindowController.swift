@@ -50,12 +50,21 @@ final class DocumentWindow: NSWindow {
   /// The app adds no accessory to the title area; the one the system adds is its tab bar, which is kept hidden: the
   /// window's own strip shows its tabs (TabStrip.swift).
   override func addTitlebarAccessoryViewController(_ childViewController: NSTitlebarAccessoryViewController) {
-    childViewController.isHidden = true
+    keepHidden(childViewController)
     super.addTitlebarAccessoryViewController(childViewController)
   }
   override func insertTitlebarAccessoryViewController(_ childViewController: NSTitlebarAccessoryViewController, at index: Int) {
-    childViewController.isHidden = true
+    keepHidden(childViewController)
     super.insertTitlebarAccessoryViewController(childViewController, at: index)
+  }
+
+  /// Hidden, and hidden again whenever the system shows it: after Show All Tabs, or a change of full screen.
+  private var hiddenAccessories: [NSKeyValueObservation] = []
+  private func keepHidden(_ accessory: NSTitlebarAccessoryViewController) {
+    accessory.isHidden = true
+    hiddenAccessories.append(accessory.observe(\.isHidden) { accessory, _ in
+      MainActor.assumeIsolated { if !accessory.isHidden { accessory.isHidden = true } }
+    })
   }
 
   /// The system's tab bar hidden again, should it have been shown.
@@ -102,8 +111,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   let headerTitle = HeaderTitleView()
   /// The window's tabs, in the strip in place of the file's name, while it has more than one.
   let tabStrip = TabStripView()
-  /// Where the tabs start: clear of the three buttons.
-  static let tabStripLeading: CGFloat = 84
+  /// Where the tabs start: clear of the three buttons; in full screen, which has none, at the strip's left edge.
+  static let tabStripLeading: CGFloat = 84, tabStripFullScreenLeading: CGFloat = 12
+  private lazy var tabStripLeadingConstraint = tabStrip.leadingAnchor.constraint(equalTo: window.contentView!.leadingAnchor, constant: Self.tabStripLeading)
   private let borderView = ColorView()
   private let panes = NSStackView()
   private let editorPane = NSView()
@@ -309,6 +319,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panes.addArrangedSubview(previewPane)
 
     // the find panel over the panes, not in them: the soft edge at their top does not fade it
+    tabStrip.isHidden = true   // until the window has a second tab
     for view in [glass, media, tint, contentTint, headerTint, headerTitle, tabStrip, outline, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
@@ -354,7 +365,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       headerTitle.centerXAnchor.constraint(equalTo: root.centerXAnchor),
       headerTitle.centerYAnchor.constraint(equalTo: root.topAnchor, constant: headerHeight / 2),
       headerTitle.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -2 * HeaderTitleView.sideClearance),
-      tabStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Self.tabStripLeading),
+      tabStripLeadingConstraint,
       tabStrip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
       tabStrip.topAnchor.constraint(equalTo: root.topAnchor),
       tabStrip.heightAnchor.constraint(equalToConstant: headerHeight),
@@ -1509,6 +1520,21 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     bounds.origin.y = line.minY + text.textContainerOrigin.y - margin
     clip.scroll(to: clip.constrainBoundsRect(bounds).origin)
     scroll.reflectScrolledClipView(clip)
+  }
+
+  // full screen: the three buttons go, and the tabs start at the left; the system's tab bar stays hidden either way
+  public func windowWillEnterFullScreen(_ notification: Notification) {
+    tabStripLeadingConstraint.constant = Self.tabStripFullScreenLeading
+  }
+  public func windowDidEnterFullScreen(_ notification: Notification) {
+    (window as? DocumentWindow)?.hideSystemTabBar()
+  }
+  public func windowWillExitFullScreen(_ notification: Notification) {
+    tabStripLeadingConstraint.constant = Self.tabStripLeading
+  }
+  public func windowDidExitFullScreen(_ notification: Notification) {
+    tabStripLeadingConstraint.constant = Self.tabStripLeading
+    (window as? DocumentWindow)?.hideSystemTabBar()
   }
 
   public func windowDidResize(_ notification: Notification) {

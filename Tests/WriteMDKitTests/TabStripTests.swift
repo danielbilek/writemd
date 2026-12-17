@@ -365,4 +365,187 @@ import Testing
     }
     tests.closeAll([app])
   }
+
+  // MARK: found in the second review
+
+  @Test func aWindowOnItsOwnShowsNoStripAndNoPlusHoweverItIsMade() async throws {
+    let alone = DocumentWindowController(store: tests.store)
+    #expect(alone.tabStrip.isHidden)
+    let made = app.newWindow(visibly: false)
+    made.open(path: tests.file("one.md"))
+    #expect(made.tabStrip.isHidden && !made.headerTitle.isHidden)
+    // the windows put back at launch, the app not in front
+    let other = app.newWindow(visibly: false)
+    other.open(path: tests.file("two.md"))
+    app.recordWindows()
+    let again = tests.relaunch()
+    #expect(again.controllers.count == 2)
+    #expect(again.controllers.allSatisfy { $0.tabStrip.isHidden && !$0.headerTitle.isHidden })
+    alone.window.close()
+    tests.closeAll([app, again])
+  }
+
+  @Test func aTabClosedDuringADragEndsTheDragAndMovesNothing() async throws {
+    let made = tabs(4)
+    let strip = made[0].tabStrip
+    let start = tab(3, in: made[0])
+    send(.leftMouseDown, at: start, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: start.x - 60, y: start.y), to: made[0])
+    // an agent, or an error, closes another tab while the last is dragged
+    made[1].window.close()
+    made[0].window.contentView?.layoutSubtreeIfNeeded()
+    #expect(strip.items.count == 3 && strip.frames.count == 3)
+    send(.leftMouseUp, at: NSPoint(x: start.x - 60, y: start.y), to: made[0])
+    #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 3.md", "note 4.md"])
+    #expect(chosen.tabs.isEmpty)
+    tests.closeAll([app])
+  }
+
+  @Test func theTabsAndTheirPlacesAreAlwaysAsManyAsEachOther() {
+    let made = tabs(5)
+    let strip = made[0].tabStrip
+    // fewer tabs shown, before the strip is laid out again: what is asked of it then still answers
+    strip.show(Array(strip.items.prefix(2)), selected: 0)
+    #expect(strip.frames.count == 2)
+    let far = strip.row.convert(tab(1, in: made[0]), from: nil)
+    _ = strip.row.toolTip(at: NSPoint(x: far.x + 400, y: far.y))
+    #expect((strip.row.accessibilityChildren() ?? []).count == 2)
+    tests.closeAll([app])
+  }
+
+  @Test func movingATabMovesOnlyTheTabsThatChangePlaceAndShowsNoWindow() throws {
+    let made = tabs(10)
+    let group = try #require(made[0].window.tabGroup)
+    let selected = try #require(group.selectedWindow)
+    var changes = 0
+    let watching = group.observe(\.windows) { _, _ in changes += 1 }
+    defer { watching.invalidate() }
+    // a tab that is not the selected one: taken out and put back, once
+    app.moveTab(from: 7, to: 2, besides: made[0])
+    #expect(tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 8.md", "note 3.md", "note 4.md", "note 5.md", "note 6.md", "note 7.md", "note 9.md", "note 10.md"])
+    #expect(changes <= 2)
+    #expect(app.controllers.allSatisfy { !$0.window.isVisible })
+    // the selected one, three places on: only the three it passes move, around it
+    changes = 0
+    let at = try #require(group.windows.firstIndex(of: selected))
+    app.moveTab(from: at, to: at + 3, besides: made[0])
+    #expect(group.windows.firstIndex(of: selected) == at + 3)
+    #expect(changes <= 6)
+    #expect(group.selectedWindow === selected)
+    #expect(app.controllers.allSatisfy { !$0.window.isVisible })
+    // and back, then a run of moves: still in order, no window ever shown
+    var order = tests.names(tests.tabs(of: made[0]))
+    for (from, to) in [(3, 0), (0, 9), (9, 4), (5, 6), (6, 5), (2, 8)] {
+      app.moveTab(from: from, to: to, besides: made[0])
+      order.insert(order.remove(at: from), at: to)
+      #expect(tests.names(tests.tabs(of: made[0])) == order)
+      #expect(app.controllers.allSatisfy { !$0.window.isVisible })
+      #expect(group.selectedWindow === selected)
+    }
+    tests.closeAll([app])
+  }
+
+  @Test func theSystemsTabBarIsHiddenAgainWhateverShowsIt() async throws {
+    let made = tabs(2)
+    let accessory = try #require(made[0].window.titlebarAccessoryViewControllers.first)
+    // the system shows its bar again: after Show All Tabs, or a change of full screen
+    accessory.isHidden = false
+    #expect(accessory.isHidden)
+    for notification in [NSWindow.didEnterFullScreenNotification, NSWindow.didExitFullScreenNotification] {
+      made[0].window.titlebarAccessoryViewControllers.forEach { $0.isHidden = false }
+      let delegate = made[0] as NSWindowDelegate
+      if notification == NSWindow.didEnterFullScreenNotification {
+        delegate.windowDidEnterFullScreen?(Notification(name: notification, object: made[0].window))
+      } else {
+        delegate.windowDidExitFullScreen?(Notification(name: notification, object: made[0].window))
+      }
+      #expect(made[0].window.titlebarAccessoryViewControllers.allSatisfy { $0.isHidden })
+    }
+    tests.closeAll([app])
+  }
+
+  @Test func eachTabCanBeClosedWithVoiceOver() async throws {
+    let made = tabs(1) + [app.newTab(visibly: false)]
+    made.forEach { $0.window.contentView?.layoutSubtreeIfNeeded() }
+    let person = WindowTabsTests.Person()
+    made.forEach { tests.listen($0, as: person) }
+    made[1].textView.insertText("Words. ", replacementRange: NSRange(location: 0, length: 0))
+    await tests.settle()
+    let elements = try #require(made[0].tabStrip.row.accessibilityChildren() as? [NSAccessibilityElement])
+    #expect(elements.count == 2)
+    let close = try #require(elements[1].accessibilityCustomActions()?.first)
+    #expect(close.name == "Close Tab")
+    person.answers = [.dontSave]
+    _ = close.handler?()
+    await tests.settle()
+    #expect(person.asked.count == 1)
+    #expect(app.controllers.count == 1)
+    tests.closeAll([app])
+  }
+
+  @Test func pressesInTheTitleAreaReachTheTabs() throws {
+    let made = tabs(3)
+    let strip = made[0].tabStrip
+    // the window's hit test, which a press goes by, finds the row of tabs over the title area and its toolbar, and the
+    // row neither moves the window nor needs the window in front first
+    for index in 0..<3 { #expect(target(at: tab(index, in: made[0]), in: made[0]) === strip.row) }
+    #expect(!strip.mouseDownCanMoveWindow && !strip.row.mouseDownCanMoveWindow)
+    #expect(strip.row.acceptsFirstMouse(for: nil))
+    tests.closeAll([app])
+  }
+
+  @Test func theTabUnderThePointerFollowsTheWheel() throws {
+    let made = tabs(30, width: 500)
+    let strip = made[0].tabStrip
+    let point = tab(1, in: made[0])
+    hover(at: point, in: made[0])
+    #expect(strip.hoveredIndex == 1)
+    let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: 0, wheel2: -Int32(TabStripView.minimumPillWidth + TabStripView.gap), wheel3: 0))
+    strip.row.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
+    #expect(strip.scrollOffset > 0)
+    #expect(strip.hoveredIndex == strip.row.index(at: strip.row.convert(point, from: nil)))
+    #expect(strip.hoveredIndex == 2)
+    tests.closeAll([app])
+  }
+
+  @Test func draggingATabToAnEdgeScrollsTheTabs() async throws {
+    let made = tabs(30, width: 500)
+    let strip = made[0].tabStrip
+    #expect(strip.scrollOffset == 0)
+    let start = tab(0, in: made[0])
+    let edge = strip.row.convert(NSPoint(x: strip.row.bounds.maxX - 4, y: strip.row.bounds.midY), to: nil)
+    send(.leftMouseDown, at: start, to: made[0])
+    send(.leftMouseDragged, at: NSPoint(x: start.x + 20, y: start.y), to: made[0])
+    send(.leftMouseDragged, at: edge, to: made[0])
+    await tests.settle(0.5)
+    #expect(strip.scrollOffset > 0)
+    let scrolled = strip.scrollOffset
+    // let go there: the tab goes where it is shown, past the tabs scrolled by
+    send(.leftMouseUp, at: edge, to: made[0])
+    let moved = try #require(tests.tabs(of: made[0]).firstIndex { $0.name == "note 1.md" })
+    #expect(moved > Int((scrolled) / (TabStripView.minimumPillWidth + TabStripView.gap)))
+    tests.closeAll([app])
+  }
+
+  @Test func mergeAllWindowsWaitsForADocumentWindowInFront() throws {
+    _ = (tests.window(tests.file("one.md")), tests.window(tests.file("two.md")))
+    let item = try #require(tests.menu("Window").items.first { $0.action == #selector(WriteMDApp.mergeAllWindowsAction(_:)) })
+    // no document window has the keys (the tests' never do)
+    #expect(!app.validateMenuItem(item))
+    tests.closeAll([app])
+  }
+
+  @Test func inFullScreenTheTabsStartAtTheLeftEdge() {
+    let made = tabs(3)
+    let window = made[0].window
+    let strip = made[0].tabStrip
+    #expect(strip.convert(strip.bounds, to: nil).minX == DocumentWindowController.tabStripLeading)
+    (made[0] as NSWindowDelegate).windowWillEnterFullScreen?(Notification(name: NSWindow.willEnterFullScreenNotification, object: window))
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(strip.convert(strip.bounds, to: nil).minX == DocumentWindowController.tabStripFullScreenLeading)
+    (made[0] as NSWindowDelegate).windowDidExitFullScreen?(Notification(name: NSWindow.didExitFullScreenNotification, object: window))
+    window.contentView?.layoutSubtreeIfNeeded()
+    #expect(strip.convert(strip.bounds, to: nil).minX == DocumentWindowController.tabStripLeading)
+    tests.closeAll([app])
+  }
 }
