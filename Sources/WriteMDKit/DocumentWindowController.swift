@@ -320,6 +320,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
     // the find panel over the panes, not in them: the soft edge at their top does not fade it
     tabStrip.isHidden = true   // until the window has a second tab
+    tabStrip.canDetach = { [weak self] in !(self?.isFullScreen ?? false) }
     for view in [glass, media, tint, contentTint, headerTint, headerTitle, tabStrip, outline, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
@@ -1523,7 +1524,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   // full screen: the three buttons go, and the tabs start at the left; the system's tab bar stays hidden either way
+  /// Whether the window is full screen, or on its way there.
+  private var enteringFullScreen = false
+  var isFullScreen: Bool { enteringFullScreen || window.styleMask.contains(.fullScreen) }
+
   public func windowWillEnterFullScreen(_ notification: Notification) {
+    enteringFullScreen = true
     tabStripLeadingConstraint.constant = Self.tabStripFullScreenLeading
   }
   public func windowDidEnterFullScreen(_ notification: Notification) {
@@ -1533,6 +1539,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     tabStripLeadingConstraint.constant = Self.tabStripLeading
   }
   public func windowDidExitFullScreen(_ notification: Notification) {
+    enteringFullScreen = false
     tabStripLeadingConstraint.constant = Self.tabStripLeading
     (window as? DocumentWindow)?.hideSystemTabBar()
   }

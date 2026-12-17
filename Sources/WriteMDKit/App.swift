@@ -28,6 +28,11 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     weak var tabGroup: NSWindowTabGroup?
     var tabIndex: Int
   }
+  /// The displays: each one's whole frame, and the part of it windows go in. The tests give their own.
+  var screens: @MainActor () -> [(frame: NSRect, visible: NSRect)] = { NSScreen.screens.map { ($0.frame, $0.visibleFrame) } }
+  /// Makes a tab the one its group shows, in place of the one it shows now. The tests listen themselves: it puts the
+  /// tab's window on screen.
+  var selectTab: @MainActor (NSWindow) -> Void = { window in window.tabGroup?.selectedWindow = window }
   /// Brings a tab chosen in a window's strip to the front, which selects it. The tests listen themselves: choosing a
   /// tab puts its window on screen.
   var showTab: @MainActor (DocumentWindowController) -> Void = { $0.showWindow() }
@@ -279,22 +284,41 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     recordWindows()
   }
 
-  /// A tab dragged out of its strip and let go at `point` on the screen: a window of its own there, its title area under
-  /// the pointer. The selected tab leaves as Move Tab to New Window takes it; a tab behind it is taken out of the group,
-  /// which leaves it off screen until it is shown where it was dropped.
+  /// A tab dragged out of its strip and let go at `point` on the screen: a window of its own there, on the display under
+  /// the pointer, its title area under it. It is taken out of its group while it is a tab behind the one shown, which
+  /// leaves it off screen until it is shown where it was dropped: the selected tab first hands its place to the tab next
+  /// to it, so that it never shows where it was before it moves. Never from full screen, where it would take the full
+  /// screen's frame and Space with it; Move Tab to New Window does that the system's way.
   func detachTab(_ tab: DocumentWindowController, at point: NSPoint) {
-    guard let group = tab.window.tabGroup, group.windows.count > 1 else { return }
-    let others = group.windows.filter { $0 !== tab.window }
+    guard let group = tab.window.tabGroup, group.windows.count > 1, !tab.isFullScreen,
+          let at = group.windows.firstIndex(of: tab.window) else { return }
     if group.selectedWindow === tab.window {
-      tab.window.moveTabToNewWindow(nil)
-    } else {
-      group.removeWindow(tab.window)
+      selectTab(group.windows[at + 1 < group.windows.count ? at + 1 : at - 1])
+      // still the one shown: taken out now, it would show where it is
+      guard group.selectedWindow !== tab.window else { return }
     }
-    var frame = tab.window.frame
-    frame.origin = NSPoint(x: point.x - DocumentWindowController.tabStripLeading - 40, y: point.y + tab.headerHeight / 2 - frame.height)
-    tab.window.setFrame(DocumentWindowController.reachable(frame, titleBar: tab.headerHeight), display: false)
+    let others = group.windows.filter { $0 !== tab.window }
+    group.removeWindow(tab.window)
+    tab.window.setFrame(Self.frame(droppedAt: point, size: tab.window.frame.size, titleBar: tab.headerHeight, on: screens()), display: false)
     tabsChanged(others + [tab.window])
     showTab(tab)
+  }
+
+  /// Where a window of `size` goes for a tab dropped at `point`: on the display under the point, or the nearest one, its
+  /// title area under the point, and wholly in the part of that display windows go in.
+  static func frame(droppedAt point: NSPoint, size: NSSize, titleBar: CGFloat, on screens: [(frame: NSRect, visible: NSRect)]) -> NSRect {
+    func distance(_ rect: NSRect) -> CGFloat {
+      hypot(max(rect.minX - point.x, 0, point.x - rect.maxX), max(rect.minY - point.y, 0, point.y - rect.maxY))
+    }
+    let left = point.x - DocumentWindowController.tabStripLeading - 40, top = point.y + titleBar / 2
+    guard let screen = screens.first(where: { $0.frame.contains(point) }) ?? screens.min(by: { distance($0.frame) < distance($1.frame) }) else {
+      return NSRect(x: left, y: top - size.height, width: size.width, height: size.height)
+    }
+    let visible = screen.visible
+    let width = min(size.width, visible.width), height = min(size.height, visible.height)
+    let x = min(max(left, visible.minX), visible.maxX - width)
+    let y = min(max(top, visible.minY + height), visible.maxY) - height
+    return NSRect(x: x, y: y, width: width, height: height)
   }
 
   /// A tab dragged in a strip, from `from` to `to` among the tabs of `controller`'s group. Only the tabs that change
