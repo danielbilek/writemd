@@ -879,7 +879,7 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
   func reveal(_ range: NSRange) {
     // in Typewriter Mode the match's line goes to the middle, where the caret's line is kept
     if let editor = target as? MarkdownTextView, editor.typewriterMode {
-      editor.centerLine(at: range.location, animated: true)
+      editor.centerLine(at: range.location, animated: true, clearance: panelClearance)
       return
     }
     guard let target, let scroll = target.enclosingScrollView, let layout = target.layoutManager,

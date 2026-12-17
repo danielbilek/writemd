@@ -417,7 +417,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard viewMode == .split, !syncingScroll else { return }
     let from = fromEditor ? scrollView : preview.scrollView
     let target = fromEditor ? preview.scrollView : scrollView
-    func room(_ scroll: NSScrollView) -> CGFloat { (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height }
+    // the editor's room under its text in Typewriter Mode is left out: the preview is at its end where the text ends
+    func room(_ scroll: NSScrollView) -> CGFloat {
+      (scroll.documentView?.frame.height ?? 0) - scroll.contentView.bounds.height - (scroll === scrollView ? textView.typewriterRoom : 0)
+    }
     let sourceRoom = room(from), targetRoom = room(target)
     guard sourceRoom > 0, targetRoom > 0 else { return }
     let ratio = min(1, max(0, from.contentView.bounds.origin.y / sourceRoom))
