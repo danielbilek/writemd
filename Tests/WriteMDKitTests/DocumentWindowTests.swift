@@ -367,7 +367,7 @@ import VimMode
     #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
     #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "Show Outline", "-",
                           "Focus Mode", "Typewriter Mode", "-",
-                          "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Show Tab Bar", "Show All Tabs", "-", "Toggle Full Screen"])
+                          "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Show All Tabs", "-", "Toggle Full Screen"])
     // Outline: OutlineTests; Focus Mode and Typewriter Mode: FocusTypewriterTests; Zoom: TextZoomTests; tabs: WindowTabsTests
     #expect(titles(5) == ["Minimize", "Zoom", "-", "Show Previous Tab", "Show Next Tab", "Move Tab to New Window", "Merge All Windows",
                           "-", "Bring All to Front"])

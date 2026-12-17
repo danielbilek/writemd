@@ -1,0 +1,447 @@
+/* The tabs of a window, drawn by the app in the strip at the top, beside the window's three buttons, where the file's
+   name is while the window has one tab. Each tab is a window of a real tab group (App.swift): the system's own tab bar
+   is kept hidden, and this strip shows the group in the profile's colours. Many tabs do not break it: the tabs narrow
+   down to a least width, their names losing their middle, and past that the strip scrolls sideways, keeping the
+   selected tab in view, with its cut edges faded.
+   The tabs are drawn, not made of a view each: every tab of a group has a strip of its own, mostly in windows that are
+   not on screen, and a group of 60 tabs made of views held 60 times 60 of them. */
+import AppKit
+
+/// What a tab shows: its title, its tooltip (the file's whole path), and whether its text has unsaved changes.
+struct TabItem: Equatable {
+  var title: String
+  var tooltip: String
+  var isEdited: Bool
+}
+
+enum TabTitles {
+  /// The titles for tabs showing these files: each file's name, and for names that more than one tab has, the folders
+  /// that tell them apart after it and a dash, as few as do (notes.md, then Lisbon or Porto). Untitled texts are named
+  /// alike and have no folder: they keep their name.
+  static func titles(_ files: [(name: String, path: String?)]) -> [String] {
+    var titles = files.map(\.name)
+    let byName = Dictionary(grouping: files.indices.filter { files[$0].path != nil }, by: { files[$0].name })
+    for (_, indices) in byName where indices.count > 1 {
+      let folders = indices.map { index -> [String] in
+        let parts = (files[index].path! as NSString).deletingLastPathComponent.split(separator: "/").map(String.init)
+        return Array(parts.reversed())
+      }
+      let deepest = folders.map(\.count).max() ?? 0
+      // the fewest folders, from the nearest, that are not the same for any two of them
+      var depth = 1
+      while depth < deepest {
+        let shown = folders.map { $0.prefix(depth).reversed().joined(separator: "/") }
+        if Set(shown).count == shown.count { break }
+        depth += 1
+      }
+      for (position, index) in indices.enumerated() {
+        let shown = folders[position].prefix(depth).reversed().joined(separator: "/")
+        if !shown.isEmpty { titles[index] = files[index].name + " — " + shown }
+      }
+    }
+    return titles
+  }
+}
+
+/// The strip of tabs: the row of tabs, and the + after it. Its empty room is not a target: a press there moves the
+/// window, as the strip does without tabs.
+final class TabStripView: NSView {
+  static let pillHeight: CGFloat = 26, gap: CGFloat = 4, plusWidth: CGFloat = 26
+  /// A tab is as wide as its title, between these; with more tabs than fit, they narrow to the least, then scroll.
+  static let minimumPillWidth: CGFloat = 96, maximumPillWidth: CGFloat = 220
+  static let padding: CGFloat = 10, closeSize: CGFloat = 16
+  /// How far the cut edges fade.
+  static let fadeWidth: CGFloat = 18
+
+  private(set) var items: [TabItem] = []
+  /// The tab of the window the strip is in: the one shown selected.
+  private(set) var selected = 0
+  var onSelect: ((Int) -> Void)?
+  var onClose: ((Int) -> Void)?
+  var onMove: ((_ from: Int, _ to: Int) -> Void)?
+  var onNewTab: (() -> Void)?
+
+  let row = TabRowView()
+  let plus = NSButton(title: "+", target: nil, action: nil)
+  fileprivate var palette: Palette?
+
+  /// Each tab's place in the row of tabs, from the row's left, as if it were not scrolled.
+  private(set) var frames: [NSRect] = []
+  /// The row's whole width, and how far it is scrolled.
+  private(set) var contentWidth: CGFloat = 0
+  private(set) var scrollOffset: CGFloat = 0
+  /// The tab under the pointer, which shows its ×.
+  var hoveredIndex: Int? { didSet { if hoveredIndex != oldValue { row.needsDisplay = true } } }
+  /// The tab pressed, where, and whether on its ×; how far it has been dragged, nil before it moves a few points.
+  fileprivate var press: (index: Int, startX: CGFloat, closing: Bool)?
+  fileprivate var dragOffset: CGFloat?
+  /// Each title's width as drawn, kept until the look changes: a strip is laid out with every tab of its group, and
+  /// measuring each title again each time would be work done for nothing.
+  private var measured: [String: CGFloat] = [:]
+  private var revealSelectedOnLayout = true
+
+  init() {
+    super.init(frame: .zero)
+    row.strip = self
+    plus.isBordered = false
+    plus.target = self
+    plus.action = #selector(plusPressed)
+    plus.toolTip = "New Tab"
+    plus.setAccessibilityLabel("New Tab")
+    addSubview(row)
+    addSubview(plus)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  /// Only the tabs and the + take presses.
+  override func hitTest(_ point: NSPoint) -> NSView? {
+    let hit = super.hitTest(point)
+    if hit === row { return row.index(at: row.convert(point, from: superview)) == nil ? nil : row }
+    return hit === self ? nil : hit
+  }
+  override var mouseDownCanMoveWindow: Bool { false }
+
+  func show(_ items: [TabItem], selected: Int) {
+    guard items != self.items || selected != self.selected else { return }
+    if items.count != self.items.count { revealSelectedOnLayout = true }
+    self.items = items
+    self.selected = min(max(0, selected), max(0, items.count - 1))
+    if let hovered = hoveredIndex, hovered >= items.count { hoveredIndex = nil }
+    needsLayout = true
+    row.needsDisplay = true
+  }
+
+  func apply(_ palette: Palette) {
+    self.palette = palette
+    measured = [:]
+    plus.attributedTitle = NSAttributedString(string: "+", attributes: [
+      .font: NSFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: palette.headerTextMuted,
+    ])
+    needsLayout = true
+    row.needsDisplay = true
+  }
+
+  // MARK: titles
+
+  private static let titleFont = NSFont.systemFont(ofSize: 12, weight: .medium)
+  private static let selectedTitleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+
+  /// A tab's title as drawn: the dot first while unsaved, the name losing its middle when it does not fit.
+  func title(_ index: Int) -> NSAttributedString {
+    let item = items[index], isSelected = index == selected
+    let color = (isSelected ? palette?.headerTextSecondary : palette?.headerTextMuted) ?? .labelColor
+    let oneLine = NSMutableParagraphStyle()
+    oneLine.lineBreakMode = .byTruncatingMiddle
+    oneLine.alignment = .center
+    let title = NSMutableAttributedString()
+    if item.isEdited {
+      title.append(NSAttributedString(string: "● ", attributes: [.font: NSFont.systemFont(ofSize: 8), .foregroundColor: palette?.headerTextMuted ?? color, .baselineOffset: 1.5]))
+    }
+    title.append(NSAttributedString(string: item.title, attributes: [.font: isSelected ? Self.selectedTitleFont : Self.titleFont, .foregroundColor: color]))
+    title.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: title.length))
+    return title
+  }
+
+  /// How wide a tab would be for its whole title, with room for the × beside it.
+  func naturalWidth(_ index: Int) -> CGFloat {
+    let key = (items[index].isEdited ? "●" : "") + (index == selected ? "B" : "R") + items[index].title
+    let width: CGFloat
+    if let known = measured[key] {
+      width = known
+    } else {
+      width = title(index).size().width.rounded(.up)
+      measured[key] = width
+    }
+    return width + 2 * Self.padding + Self.closeSize
+  }
+
+  /// Each tab's width, as many as fit in `room`: their own, or all narrowed alike, but never under the least width.
+  static func widths(natural: [CGFloat], room: CGFloat) -> [CGFloat] {
+    guard !natural.isEmpty else { return [] }
+    let own = natural.map { min(maximumPillWidth, max(minimumPillWidth, $0)) }
+    let gaps = gap * CGFloat(own.count - 1)
+    if own.reduce(0, +) + gaps <= room { return own }
+    let alike = max(minimumPillWidth, ((room - gaps) / CGFloat(own.count)).rounded(.down))
+    return own.map { min($0, alike) }
+  }
+
+  // MARK: layout and scrolling
+
+  override func layout() {
+    super.layout()
+    let room = max(0, bounds.width - Self.plusWidth - Self.gap)
+    let widths = Self.widths(natural: items.indices.map(naturalWidth), room: room)
+    var x: CGFloat = 0
+    var placed: [NSRect] = []
+    for width in widths {
+      placed.append(NSRect(x: x, y: 0, width: width, height: Self.pillHeight))
+      x += width + Self.gap
+    }
+    frames = placed
+    contentWidth = max(0, x - Self.gap)
+    let y = ((bounds.height - Self.pillHeight) / 2).rounded()
+    let shown = min(contentWidth, room)
+    row.frame = NSRect(x: 0, y: y, width: shown, height: Self.pillHeight)
+    plus.frame = NSRect(x: shown + Self.gap, y: y, width: Self.plusWidth, height: Self.pillHeight)
+    if revealSelectedOnLayout {
+      revealSelectedOnLayout = false
+      revealSelected()
+    } else {
+      scroll(to: scrollOffset)
+    }
+    row.updateFade()
+    row.updateToolTips()
+    row.needsDisplay = true
+  }
+
+  /// Whether the tabs are more than the strip shows at once.
+  var overflows: Bool { contentWidth > row.frame.width + 0.5 }
+  /// The part of the row of tabs that is shown, in the row's own places.
+  var shownRect: NSRect { NSRect(x: scrollOffset, y: 0, width: row.frame.width, height: Self.pillHeight) }
+
+  /// The selected tab scrolled into view, clear of the faded edges, if it is not.
+  func revealSelected() {
+    guard frames.indices.contains(selected) else { return }
+    let frame = frames[selected], width = row.frame.width
+    var x = scrollOffset
+    if frame.minX - Self.fadeWidth < x { x = frame.minX - Self.fadeWidth }
+    if frame.maxX + Self.fadeWidth > x + width { x = frame.maxX + Self.fadeWidth - width }
+    scroll(to: x)
+  }
+
+  func scroll(to x: CGFloat) {
+    let limit = max(0, contentWidth - row.frame.width)
+    let offset = min(max(0, x), limit).rounded()
+    guard offset != scrollOffset else { return }
+    scrollOffset = offset
+    row.updateFade()
+    row.updateToolTips()
+    row.needsDisplay = true
+  }
+
+  /// Whether each edge is faded now: where tabs are cut off, and only there.
+  var fadedEdges: (left: Bool, right: Bool) { (scrollOffset > 0.5, scrollOffset + row.frame.width < contentWidth - 0.5) }
+
+  /// A tab's place in the strip, as it is shown now.
+  func shownFrame(_ index: Int) -> NSRect {
+    var frame = frames[index].offsetBy(dx: -scrollOffset, dy: 0)
+    if let dragOffset, press?.index == index { frame.origin.x += dragOffset }
+    return convert(frame, from: row)
+  }
+  /// Where a tab's × is, in the strip; it is drawn while the pointer is over the tab.
+  func closeFrame(_ index: Int) -> NSRect {
+    let frame = shownFrame(index)
+    return NSRect(x: frame.maxX - Self.padding / 2 - Self.closeSize, y: frame.midY - Self.closeSize / 2, width: Self.closeSize, height: Self.closeSize)
+  }
+
+  @objc private func plusPressed() { onNewTab?() }
+
+  // MARK: dragging
+
+  /// Where a dragged tab goes: after each of the others whose middle is left of its own, the others counted in their
+  /// order without it.
+  fileprivate func targetIndex(dragging index: Int, offset: CGFloat) -> Int {
+    let middle = frames[index].midX + offset
+    var target = 0, left: CGFloat = 0
+    for (other, frame) in frames.enumerated() where other != index {
+      if middle > left + frame.width / 2 { target += 1 }
+      left += frame.width + Self.gap
+    }
+    return target
+  }
+
+  /// Each tab's place while one is dragged: the dragged one under the pointer, the others making room for it.
+  fileprivate func dragFrames() -> [NSRect] {
+    guard let press, let dragOffset, frames.indices.contains(press.index) else { return frames }
+    let target = targetIndex(dragging: press.index, offset: dragOffset)
+    var order = Array(frames.indices)
+    order.remove(at: press.index)
+    order.insert(press.index, at: target)
+    var placed = frames, left: CGFloat = 0
+    for index in order {
+      if index != press.index { placed[index].origin.x = left }
+      left += frames[index].width + Self.gap
+    }
+    placed[press.index].origin.x = min(max(0, frames[press.index].minX + dragOffset), max(0, contentWidth - frames[press.index].width))
+    return placed
+  }
+}
+
+/// The row of tabs, drawn, with its cut edges faded. A press on a tab selects it; on its ×, closes it; a drag moves it;
+/// the middle button closes it. A trackpad's sideways swipe scrolls the row, and a mouse's wheel does too.
+final class TabRowView: NSView {
+  weak var strip: TabStripView?
+  private let fade = CAGradientLayer()
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    wantsLayer = true
+    layer?.masksToBounds = true
+    fade.startPoint = CGPoint(x: 0, y: 0.5)
+    fade.endPoint = CGPoint(x: 1, y: 0.5)
+    layer?.mask = fade
+    addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self))
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  override var mouseDownCanMoveWindow: Bool { false }
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+  /// The tab at a point in the row, as shown.
+  func index(at point: NSPoint) -> Int? {
+    guard let strip, bounds.contains(point) else { return nil }
+    let x = point.x + strip.scrollOffset
+    return strip.frames.firstIndex { $0.minX <= x && x < $0.maxX }
+  }
+
+  func updateFade() {
+    guard let strip else { return }
+    let width = max(1, bounds.width)
+    let (left, right) = strip.fadedEdges
+    let edge = min(0.45, TabStripView.fadeWidth / width)
+    CATransaction.begin()
+    CATransaction.setDisableActions(true)
+    fade.frame = bounds
+    fade.colors = [left ? NSColor.clear.cgColor : NSColor.black.cgColor, NSColor.black.cgColor, NSColor.black.cgColor,
+                   right ? NSColor.clear.cgColor : NSColor.black.cgColor]
+    fade.locations = [0, NSNumber(value: Double(edge)), NSNumber(value: Double(1 - edge)), 1]
+    CATransaction.commit()
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let strip, let palette = strip.palette else { return }
+    for (index, frame) in strip.dragFrames().enumerated() {
+      let shown = frame.offsetBy(dx: -strip.scrollOffset, dy: 0)
+      guard shown.intersects(dirtyRect) else { continue }
+      let isSelected = index == strip.selected, isHovered = index == strip.hoveredIndex
+      // a faint wash of the strip's text colour: lighter on a dark strip, darker on a light one
+      let wash: CGFloat = isSelected ? 0.13 : isHovered ? 0.06 : 0
+      if wash > 0 {
+        palette.headerTextSecondary.withAlphaComponent(wash).setFill()
+        NSBezierPath(roundedRect: shown, xRadius: 7, yRadius: 7).fill()
+      }
+      let title = strip.title(index)
+      let height = title.size().height.rounded(.up)
+      let room: CGFloat = isHovered ? TabStripView.closeSize : 0
+      title.draw(with: NSRect(x: shown.minX + TabStripView.padding, y: (shown.midY - height / 2).rounded(),
+                              width: max(0, shown.width - 2 * TabStripView.padding - room), height: height),
+                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+      if isHovered {
+        let close = convert(strip.closeFrame(index), from: strip)
+        let mark = NSAttributedString(string: "×", attributes: [
+          .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+          .foregroundColor: isSelected ? palette.headerTextSecondary : palette.headerTextMuted,
+        ])
+        let size = mark.size()
+        mark.draw(at: NSPoint(x: close.midX - size.width / 2, y: close.midY - size.height / 2))
+      }
+    }
+  }
+
+  // MARK: tooltips: each tab's file
+
+  func updateToolTips() {
+    removeAllToolTips()
+    guard let strip else { return }
+    for index in strip.frames.indices {
+      let shown = strip.frames[index].offsetBy(dx: -strip.scrollOffset, dy: 0).intersection(bounds)
+      if !shown.isEmpty { addToolTip(shown, owner: self, userData: nil) }
+    }
+  }
+
+  /// The tooltip of the tab under the pointer: its file's whole path.
+  func toolTip(at point: NSPoint) -> String {
+    guard let strip, let index = index(at: point) else { return "" }
+    return strip.items[index].tooltip
+  }
+
+  @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+    toolTip(at: point)
+  }
+
+  // MARK: the pointer
+
+  private func point(_ event: NSEvent) -> NSPoint { convert(event.locationInWindow, from: nil) }
+
+  override func mouseMoved(with event: NSEvent) { strip?.hoveredIndex = index(at: point(event)) }
+  override func mouseEntered(with event: NSEvent) { strip?.hoveredIndex = index(at: point(event)) }
+  override func mouseExited(with event: NSEvent) { strip?.hoveredIndex = nil }
+
+  private func onClose(_ index: Int, at point: NSPoint) -> Bool {
+    guard let strip, strip.hoveredIndex == index else { return false }
+    return convert(strip.closeFrame(index), from: strip).insetBy(dx: -2, dy: -2).contains(point)
+  }
+
+  override func mouseDown(with event: NSEvent) {
+    guard let strip, let index = index(at: point(event)) else { return }
+    strip.press = (index, point(event).x, onClose(index, at: point(event)))
+    strip.dragOffset = nil
+  }
+
+  override func mouseDragged(with event: NSEvent) {
+    guard let strip, let press = strip.press, !press.closing else { return }
+    let moved = point(event).x - press.startX
+    guard strip.dragOffset != nil || abs(moved) >= 4 else { return }
+    strip.dragOffset = moved
+    needsDisplay = true
+  }
+
+  override func mouseUp(with event: NSEvent) {
+    guard let strip, let press = strip.press else { return }
+    let offset = strip.dragOffset
+    strip.press = nil
+    strip.dragOffset = nil
+    needsDisplay = true
+    if press.closing {
+      if onClose(press.index, at: point(event)) { strip.onClose?(press.index) }
+    } else if let offset {
+      let target = strip.targetIndex(dragging: press.index, offset: offset)
+      if target != press.index { strip.onMove?(press.index, target) }
+    } else {
+      strip.onSelect?(press.index)
+    }
+  }
+
+  /// The middle button closes the tab, as in a browser.
+  override func otherMouseUp(with event: NSEvent) {
+    // an event the mouse sends with no window has its place on the screen
+    let place = event.window == nil ? window.map { convert($0.convertPoint(fromScreen: event.locationInWindow), from: nil) } : point(event)
+    guard event.buttonNumber == 2, let place, let index = index(at: place) else { return super.otherMouseUp(with: event) }
+    strip?.onClose?(index)
+  }
+
+  override func scrollWheel(with event: NSEvent) {
+    let sideways = abs(event.scrollingDeltaX) >= abs(event.scrollingDeltaY) ? event.scrollingDeltaX : event.scrollingDeltaY
+    let step = event.hasPreciseScrollingDeltas ? sideways : sideways * 12
+    guard let strip, step != 0 else { return }
+    strip.scroll(to: strip.scrollOffset - step)
+  }
+
+  // MARK: VoiceOver: each tab a button of its own
+
+  override func isAccessibilityElement() -> Bool { false }
+  override func accessibilityChildren() -> [Any]? {
+    guard let strip else { return [] }
+    return strip.items.indices.map { index in
+      let element = TabAccessibilityElement()
+      element.onPress = { [weak strip] in strip?.onSelect?(index) }
+      element.setAccessibilityParent(self)
+      element.setAccessibilityRole(.radioButton)
+      element.setAccessibilityLabel(strip.items[index].title + (strip.items[index].isEdited ? ", edited" : ""))
+      element.setAccessibilityValue(index == strip.selected)
+      element.setAccessibilityFrameInParentSpace(convert(strip.shownFrame(index), from: strip))
+      return element
+    }
+  }
+}
+
+/// A tab as VoiceOver finds it: pressed, it is chosen.
+nonisolated final class TabAccessibilityElement: NSAccessibilityElement {
+  /// Run on the main thread, where VoiceOver's press comes.
+  nonisolated(unsafe) var onPress: (@MainActor () -> Void)?
+  override func accessibilityPerformPress() -> Bool {
+    let press = onPress
+    MainActor.assumeIsolated { press?() }
+    return true
+  }
+}

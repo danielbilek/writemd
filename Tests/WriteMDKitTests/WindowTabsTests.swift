@@ -397,38 +397,125 @@ import Testing
     closeAll([app])
   }
 
-  // MARK: the window with a tab bar
+  // MARK: found in review
 
-  @Test func withTheTabBarShownTheTextStartsUnderItAndTheStripKeepsItsPlace() async throws {
+  @Test func aTabSavedInAnswerToTheQuitQuestionComesBackAsATabOfItsGroup() async throws {
+    let person = Person()
+    let notes = window(file("notes.md")), draft = app.newTab(visibly: false)
+    [notes, draft].forEach { listen($0, as: person) }
+    let saved = folder.appendingPathComponent("saved at quit.md")
+    draft.chooseSaveLocation = { saved }
+    draft.textView.insertText("Kept at quit.", replacementRange: NSRange(location: 0, length: 0))
+    await settle()
+    person.answers = [.save]
+    _ = (app as NSApplicationDelegate).applicationShouldTerminate?(NSApp)
+    await settle()
+    #expect(person.quitReplies == [true])
+    let kept = SettingsStore(fileURL: store.fileURL).openWindows
+    #expect(kept.compactMap { $0.path.map { ($0 as NSString).lastPathComponent } }.sorted() == ["notes.md", "saved at quit.md"])
+    #expect(kept.map(\.tab?.group) == [0, 0])
+    #expect(kept.first { $0.path == notes.path }?.tab?.selected == true)
+    #expect(kept.first { $0.path == saved.path }?.tab?.selected == false)
+    let again = relaunch()
+    let restored = try #require(again.controllers.first { $0.name == "notes.md" })
+    #expect(names(tabs(of: restored, in: again)) == ["notes.md", "saved at quit.md"])
+    closeAll([app, again])
+  }
+
+  @Test func filesOpenedTogetherAsTabsKeepTheirOrder() async throws {
+    app.tabbingPreference = { .always }
+    let notes = window(file("notes.md"))
+    app.openDropped([file("one.md"), file("two.md"), file("three.md")], on: notes)
+    #expect(names(tabs(of: notes)) == ["notes.md", "one.md", "two.md", "three.md"])
+    // from Finder at once, into the window in front
+    app.openDropped([file("four.md"), file("five.md")], on: notes)
+    #expect(names(tabs(of: notes)) == ["notes.md", "one.md", "two.md", "three.md", "four.md", "five.md"])
+    closeAll([app])
+  }
+
+  @Test func aFileThatCannotBeReadAddsNoTabNotEvenForAMoment() throws {
+    app.tabbingPreference = { .always }
+    let notes = window(file("notes.md"))
+    let group = try #require(notes.window.tabGroup)
+    var changes = 0
+    let watching = group.observe(\.windows) { _, _ in changes += 1 }
+    #expect(app.open(path: folder.appendingPathComponent("not there.md").path, from: notes, visibly: false) == nil)
+    let unreadable = file("locked.md")
+    try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: unreadable)
+    #expect(app.open(path: unreadable, from: notes, visibly: false) == nil)
+    try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: unreadable)
+    watching.invalidate()
+    #expect(changes == 0)
+    #expect(app.controllers.count == 1)
+    closeAll([app])
+  }
+
+  @Test func aTabBehindTheSelectedOneComesBackScrolledForTheWidthItIsShownAt() async throws {
+    let paragraph = String(repeating: "A long paragraph that wraps at every width the window can have, ", count: 6)
+    let text = (1...300).map { "\($0). " + paragraph }.joined(separator: "\n\n")
+    let path = file("long.md", text), other = file("other.md", "# Other\n")
+    // the place of paragraph 200's start: a line's start at any width
+    let top = (text as NSString).range(of: "\n\n200. ").location + 2
+    let narrow = NSRect(x: 100, y: 100, width: 520, height: 500), wide = NSRect(x: 100, y: 100, width: 1100, height: 500)
+    let places: [[String: Any]] = [
+      ["path": path, "x": narrow.minX, "y": narrow.minY, "width": narrow.width, "height": narrow.height, "selectionStart": top,
+       "selectionLength": 0, "top": top, "tabGroup": 0, "tabIndex": 0, "tabSelected": false],
+      ["path": other, "x": wide.minX, "y": wide.minY, "width": wide.width, "height": wide.height, "selectionStart": 0,
+       "selectionLength": 0, "top": 0, "tabGroup": 0, "tabIndex": 1, "tabSelected": true],
+    ]
+    try FileManager.default.createDirectory(at: store.fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try JSONSerialization.data(withJSONObject: ["openWindows": places]).write(to: store.fileURL)
+    let again = relaunch()
+    let behind = try #require(again.controllers.first { $0.name == "long.md" })
+    #expect(names(tabs(of: behind, in: again)) == ["long.md", "other.md"])
+    behind.window.contentView?.layoutSubtreeIfNeeded()
+    #expect(behind.window.frame.width == wide.width)
+    #expect(ReopenWindowsTests.topCharacter(behind) == top)
+    closeAll([again])
+  }
+
+  @Test func theWindowsAreKeptForTheNextLaunchAsSoonAsTheirTabsChange() throws {
+    let one = window(file("one.md")), two = window(file("two.md"))
+    app.recordWindows()
+    #expect(SettingsStore(fileURL: store.fileURL).openWindows.allSatisfy { $0.tab == nil })
+    // a tab added to the first, with no window coming to the front
+    let three = app.newTab(visibly: false, from: one)
+    three.open(path: file("three.md"))
+    var kept = SettingsStore(fileURL: store.fileURL).openWindows
+    #expect(kept.filter { $0.tab != nil }.count == 2)
+    // the tabs put in another order
+    app.moveTab(from: 0, to: 1, besides: one)
+    kept = SettingsStore(fileURL: store.fileURL).openWindows
+    let order = kept.filter { $0.tab != nil }.sorted { $0.tab!.index < $1.tab!.index }.map { ($0.path! as NSString).lastPathComponent }
+    #expect(order == ["three.md", "one.md"])
+    _ = two
+    closeAll([app])
+  }
+
+  // MARK: the window with tabs
+
+  @Test func withTabsTheSystemsTabBarStaysHiddenAndTheTextStartsUnderTheStripAsBefore() async throws {
     let notes = window(file("notes.md", "# Heading\n\nText.\n"))
     store.setOutlineShown(true)
     let header = notes.headerHeight
     #expect(notes.panesTopForTests == header)
-    let titleCentre = notes.headerTitle.frame.midY
-    let tab = app.newTab(visibly: false)
+    let tab = app.newTab(visibly: false), third = app.newTab(visibly: false)
     await settle(0.2)
-    for controller in [notes, tab] {
+    for controller in [notes, tab, third] {
       let root = try #require(controller.window.contentView)
       root.layoutSubtreeIfNeeded()
-      let titleArea = root.bounds.height - controller.window.contentLayoutRect.maxY
-      #expect(titleArea > header)   // the tab bar under the title area
-      #expect(controller.panesTopForTests == titleArea)
-      // the file's name stays in the middle of the strip at the top, above the tab bar
-      #expect(controller.headerTitle.frame.midY == titleCentre)
-      // the outline starts where the text does
-      #expect(root.bounds.height - controller.outline.frame.maxY == titleArea)
+      // no second row: the system's tab bar is hidden, and the title area is the strip alone
+      #expect(controller.window.titlebarAccessoryViewControllers.allSatisfy { $0.isHidden })
+      #expect(root.bounds.height - controller.window.contentLayoutRect.maxY == header)
+      #expect(controller.panesTopForTests == header)
+      // the outline and the find panel where they were
+      #expect(root.bounds.height - controller.outline.frame.maxY == header)
       #expect(controller.isOutlineVisible)
-      // the find panel, over the pane, is under the tab bar
       controller.find.show(for: controller.textView, replace: false)
       root.layoutSubtreeIfNeeded()
-      #expect(root.bounds.height - controller.find.panel.frame.maxY >= titleArea)
+      #expect(root.bounds.height - controller.find.panel.frame.maxY >= header)
       controller.find.close()
     }
-    // the second tab closed: the bar goes, and the text moves back up under the strip
-    tab.window.close()
-    await settle(0.2)
-    notes.window.contentView?.layoutSubtreeIfNeeded()
-    #expect(notes.panesTopForTests == header)
     closeAll([app])
   }
 
@@ -474,19 +561,15 @@ import Testing
     #expect(previous.title == "Show Previous Tab" && next.title == "Show Next Tab")
     #expect(next.keyEquivalent == "\t" && next.keyEquivalentModifierMask == [.control])
     #expect(previous.keyEquivalent == "\t" && previous.keyEquivalentModifierMask == [.control, .shift])
-    #expect(find(window, #selector(NSWindow.moveTabToNewWindow(_:)))?.title == "Move Tab to New Window")
-    #expect(find(window, #selector(NSWindow.mergeAllWindows(_:)))?.title == "Merge All Windows")
+    // by the app, which shows the strips again after
+    let move = try #require(find(window, #selector(WriteMDApp.moveTabToNewWindowAction(_:))))
+    let merge = try #require(find(window, #selector(WriteMDApp.mergeAllWindowsAction(_:))))
+    #expect(move.title == "Move Tab to New Window" && move.target === app)
+    #expect(merge.title == "Merge All Windows" && merge.target === app)
     let view = try menu("View").items
-    let bar = try #require(find(view, #selector(NSWindow.toggleTabBar(_:))))
-    #expect(bar.title == "Show Tab Bar")
-    // the window names it after whether its tab bar is shown
-    let notes = app.newWindow(visibly: false)
-    _ = notes.window.validateMenuItem(bar)
-    #expect(bar.title == "Show Tab Bar")
-    _ = app.newTab(visibly: false)
-    _ = notes.window.validateMenuItem(bar)
-    #expect(bar.title == "Hide Tab Bar")
-    closeAll([app])
+    // the system's tab bar is never shown, so there is nothing for Show Tab Bar to do
+    #expect(find(view, #selector(NSWindow.toggleTabBar(_:))) == nil)
+    #expect(!view.contains { $0.title.hasSuffix("Tab Bar") })
     let overview = try #require(find(view, #selector(NSWindow.toggleTabOverview(_:))))
     #expect(overview.title == "Show All Tabs")
     #expect(overview.keyEquivalent == "\\" && overview.keyEquivalentModifierMask == [.command, .shift])

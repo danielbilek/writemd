@@ -46,6 +46,22 @@ final class DocumentWindow: NSWindow {
     beforeClosing?()
     super.close()
   }
+
+  /// The app adds no accessory to the title area; the one the system adds is its tab bar, which is kept hidden: the
+  /// window's own strip shows its tabs (TabStrip.swift).
+  override func addTitlebarAccessoryViewController(_ childViewController: NSTitlebarAccessoryViewController) {
+    childViewController.isHidden = true
+    super.addTitlebarAccessoryViewController(childViewController)
+  }
+  override func insertTitlebarAccessoryViewController(_ childViewController: NSTitlebarAccessoryViewController, at index: Int) {
+    childViewController.isHidden = true
+    super.insertTitlebarAccessoryViewController(childViewController, at: index)
+  }
+
+  /// The system's tab bar hidden again, should it have been shown.
+  func hideSystemTabBar() {
+    for accessory in titlebarAccessoryViewControllers where !accessory.isHidden { accessory.isHidden = true }
+  }
 }
 
 public final class DocumentWindowController: NSObject, NSWindowDelegate {
@@ -84,6 +100,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private let contentTint = ColorView()
   private let headerTint = ColorView()
   let headerTitle = HeaderTitleView()
+  /// The window's tabs, in the strip in place of the file's name, while it has more than one.
+  let tabStrip = TabStripView()
+  /// Where the tabs start: clear of the three buttons.
+  static let tabStripLeading: CGFloat = 84
   private let borderView = ColorView()
   private let panes = NSStackView()
   private let editorPane = NSView()
@@ -289,7 +309,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     panes.addArrangedSubview(previewPane)
 
     // the find panel over the panes, not in them: the soft edge at their top does not fade it
-    for view in [glass, media, tint, contentTint, headerTint, headerTitle, outline, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
+    for view in [glass, media, tint, contentTint, headerTint, headerTitle, tabStrip, outline, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -334,6 +354,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       headerTitle.centerXAnchor.constraint(equalTo: root.centerXAnchor),
       headerTitle.centerYAnchor.constraint(equalTo: root.topAnchor, constant: headerHeight / 2),
       headerTitle.widthAnchor.constraint(lessThanOrEqualTo: root.widthAnchor, constant: -2 * HeaderTitleView.sideClearance),
+      tabStrip.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: Self.tabStripLeading),
+      tabStrip.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -10),
+      tabStrip.topAnchor.constraint(equalTo: root.topAnchor),
+      tabStrip.heightAnchor.constraint(equalToConstant: headerHeight),
 
       statusBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -554,6 +578,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     outline.apply(palette)
     find.apply(palette, seeThrough: theme.backdropMode == .glass || theme.backgroundMedia != nil || theme.backgroundOpacity < 0.95)
     headerTitle.apply(palette)
+    tabStrip.apply(palette)
     vimBar.useColors(text: palette.text, secondary: palette.textSecondary, separator: palette.border)
 
     var editor = EditorTheme()
@@ -1136,9 +1161,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let dirty = isDirty
     window.title = (dirty ? "● " : "") + name + " — Write.md"
     window.isDocumentEdited = false   // the Electron app's close button never showed a dot
-    // the tab, when the window is one, says the file's name, with the dot while it has unsaved changes
+    // the tab, when the window is one, says the file's name, with the dot while it has unsaved changes: in the system's
+    // own lists of tabs (Show All Tabs), and in the strip, which the app is told of when it changes
     let tabTitle = (dirty ? "● " : "") + name
     if window.tab.title != tabTitle { window.tab.title = tabTitle }
+    let info = TabInfo(name: name, path: path, isEdited: dirty)
+    if info != tabInfo {
+      tabInfo = info
+      onTabsChange?(self)
+    }
     headerTitle.name = name
     headerTitle.isEdited = dirty
   }
@@ -1180,11 +1211,16 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   @discardableResult
   public func open(path: String, remember: Bool = true) -> Bool {
     guard let content = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
+    open(path: path, text: content, remember: remember)
+    return true
+  }
+
+  /// The file in this window, its text already read.
+  func open(path: String, text content: String, remember: Bool = true) {
     // an emptied untitled text taking the file: nothing names its draft's pictures any more
     if isEmptyUntitled { trashDraftPictures(countingOwnText: false) }
     if remember { store.addRecentFile(path: path) }
     show(path: path, content: content)
-    return true
   }
 
   /// ⌘S: to the file, or to one asked for when the text has none yet.
@@ -1343,6 +1379,25 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return false
   }
 
+  /// What the window's tab shows, as it was last told to the app.
+  private struct TabInfo: Equatable { var name: String; var path: String?; var isEdited: Bool }
+  private var tabInfo: TabInfo?
+  /// Whether the text had unsaved changes when its title was last shown: what its tab shows, without reading the text
+  /// again for each of the group's strips.
+  var tabIsEdited: Bool { tabInfo?.isEdited ?? isDirty }
+  /// After a change to what this window's tab shows, or when it comes to the front: the app shows the tabs of its group
+  /// again in each of the group's strips.
+  var onTabsChange: ((DocumentWindowController) -> Void)?
+
+  /// The tabs of the window's group in its strip, `selected` its own; with one tab, the file's name as before.
+  func showTabs(_ items: [TabItem], selected: Int) {
+    let several = items.count > 1
+    tabStrip.isHidden = !several
+    headerTitle.isHidden = several
+    tabStrip.show(several ? items : [], selected: selected)
+    (window as? DocumentWindow)?.hideSystemTabBar()
+  }
+
   /// Whether the window shows itself: it is on its own, or the tab selected in its group, not one behind it.
   var isShownTab: Bool {
     guard let group = window.tabGroup, group.windows.count > 1 else { return true }
@@ -1356,6 +1411,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   public func windowDidBecomeKey(_ notification: Notification) {
     frontedAt = Self.nextFront()
+    onTabsChange?(self)
     onPlaceChange?(self)
   }
 
