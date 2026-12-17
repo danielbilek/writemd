@@ -907,16 +907,44 @@ final class PreviewImages {
     (PreviewImageCell.maxWidth * max(2, NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)).rounded(.up)
   }
 
+  /// What the last rendering was given for each picture it asked for: the page as it is drawn now, which may be
+  /// behind a picture that has come in since. Set between `beginRendering` and `endRendering` only.
+  private var drawn: [URL: State] = [:]
+  private var rendering = false
+  /// For pictures made by `asDrawn`: answers from `drawn`, and never reads.
+  private var frozen = false
+
   /// Before a rendering: what it asks for is what is kept after it.
-  func beginRendering() { used.removeAll(keepingCapacity: true) }
+  func beginRendering() {
+    used.removeAll(keepingCapacity: true)
+    drawn.removeAll(keepingCapacity: true)
+    rendering = true
+  }
 
   /// After a rendering: the pictures it did not ask for are let go.
   func endRendering() {
+    rendering = false
     guard entries.count > used.count else { return }
     entries = entries.filter { used.contains($0.key) }
   }
 
+  /// The pictures as the last rendering had them, which never read one: a text set with them is set as the page drawn
+  /// now is, and asking them for a picture changes nothing here (copying from the preview finds its selection so).
+  func asDrawn() -> PreviewImages {
+    let made = PreviewImages()
+    made.drawn = drawn
+    made.frozen = true
+    return made
+  }
+
   func state(of url: URL) -> State {
+    if frozen { return drawn[url] ?? .loading }
+    let state = lookUp(url)
+    if rendering { drawn[url] = state }
+    return state
+  }
+
+  private func lookUp(_ url: URL) -> State {
     used.insert(url)
     if let entry = entries[url] {
       if !reading.contains(url), url.isFileURL {
