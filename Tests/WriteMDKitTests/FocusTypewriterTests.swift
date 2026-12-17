@@ -3,6 +3,7 @@ import Foundation
 import Testing
 @testable import WriteMDKit
 import WriteMDEditor
+import VimMode
 
 /// View > Focus Mode and View > Typewriter Mode, as a person uses them: chosen from the View menu, kept for the next
 /// launch, followed by every window. Focus Mode is checked by what the editor draws (the text outside the caret's block
@@ -269,7 +270,7 @@ import WriteMDEditor
 
   // MARK: keys
 
-  enum Key { case returnKey, down, up, right }
+  enum Key { case returnKey, down, up, right, pageDown, end }
 
   func press(_ key: Key) {
     let (character, code): (Int, UInt16) = switch key {
@@ -277,9 +278,15 @@ import WriteMDEditor
     case .down: (NSDownArrowFunctionKey, 125)
     case .up: (NSUpArrowFunctionKey, 126)
     case .right: (NSRightArrowFunctionKey, 124)
+    case .pageDown: (NSPageDownFunctionKey, 121)
+    case .end: (NSEndFunctionKey, 119)
     }
     let characters = String(UnicodeScalar(UInt32(character))!)
-    let flags: NSEvent.ModifierFlags = key == .returnKey ? [] : [.numericPad, .function]
+    let flags: NSEvent.ModifierFlags = switch key {
+    case .returnKey: []
+    case .pageDown, .end: [.function]
+    default: [.numericPad, .function]
+    }
     let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
                                  windowNumber: controller.window.windowNumber, context: nil, characters: characters,
                                  charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)!
@@ -287,7 +294,17 @@ import WriteMDEditor
     RunLoop.main.run(until: Date())
   }
 
-  static let codes: [Character: UInt16] = ["j": 38, "k": 40, "G": 5, "g": 5, "i": 34, "n": 45, "w": 13, " ": 49, "x": 7]
+  static let codes: [Character: UInt16] = ["j": 38, "k": 40, "G": 5, "g": 5, "i": 34, "n": 45, "w": 13, " ": 49, "x": 7, "z": 6, "t": 17]
+
+  /// Control and a letter, as Vim's <C-e> and <C-y>.
+  func control(_ letter: Character, code: UInt16) {
+    let raw = String(UnicodeScalar(UInt8(letter.asciiValue! - 96)))
+    let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.control], timestamp: ProcessInfo.processInfo.systemUptime,
+                                 windowNumber: controller.window.windowNumber, context: nil, characters: raw,
+                                 charactersIgnoringModifiers: String(letter), isARepeat: false, keyCode: code)!
+    view.keyDown(with: event)
+    RunLoop.main.run(until: Date())
+  }
 
   func type(_ keys: String) {
     for c in keys {
@@ -452,5 +469,181 @@ import WriteMDEditor
     type("x")
     // as before: the caret is shown, not moved to the middle
     #expect(abs(caretOffCentre()) > 20)
+  }
+
+  // MARK: after the review
+
+  @Test func keysThatOnlyScrollAreLeftToScroll() async throws {
+    await openLong()
+    await tests.choose("Typewriter Mode")
+    view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Section 4").location, length: 0))
+    type("x")
+    #expect(isCentred())
+    let caret = view.selectedRange()
+    // Page Down scrolls the text and leaves the caret where it is: the text stays where it put it
+    let before = clip.bounds.minY
+    press(.pageDown)
+    await tests.settle(0.3)
+    #expect(view.selectedRange() == caret)
+    #expect(clip.bounds.minY > before + 200, "Page Down scrolled \(clip.bounds.minY - before)")
+    // a letter brings the caret back
+    type("y")
+    #expect(isCentred("after a letter"))
+    // Vim's zt puts the cursor's line at the top, and <C-e> scrolls a line: both stay so
+    controller.toggleVim()
+    defer { controller.toggleVim() }
+    view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Section 6").location, length: 0))
+    type("j")
+    #expect(isCentred("after j"))
+    type("zt")
+    await tests.settle(0.2)
+    #expect(caretOffCentre() < -100, "zt left the caret's line \(caretOffCentre()) from the middle")
+    let top = clip.bounds.minY
+    control("e", code: 14)
+    await tests.settle(0.2)
+    #expect(clip.bounds.minY > top + 5, "<C-e> scrolled \(clip.bounds.minY - top)")
+  }
+
+  /// Every place the pane is scrolled to while `body` runs.
+  func scrolls(during body: () -> Void) -> [CGFloat] {
+    var seen: [CGFloat] = []
+    clip.postsBoundsChangedNotifications = true
+    let observer = NotificationCenter.default.addObserver(forName: NSView.boundsDidChangeNotification, object: clip, queue: nil) { [clip] _ in
+      MainActor.assumeIsolated { seen.append(clip.bounds.minY) }
+    }
+    body()
+    NotificationCenter.default.removeObserver(observer)
+    return seen
+  }
+
+  @Test func vimsJumpsGoStraightToTheMiddle() async throws {
+    await openLong()
+    await tests.choose("Typewriter Mode")
+    controller.toggleVim()
+    defer { controller.toggleVim() }
+    view.setSelectedRange(NSRange(location: 0, length: 0))
+    await tests.settle(0.1)
+    // G from the top and again after gg: one move, to the middle, not to the pane's foot first. (gg's place is the
+    // top whichever way it goes, and AppKit moves the pane as it lays the text out, so it is not counted.)
+    for keys in ["G", "gg", "G"] {
+      let seen = scrolls { type(keys) }
+      guard keys == "G" else { continue }
+      #expect(isCentred("after G"))
+      let final = clip.bounds.minY
+      #expect(seen.allSatisfy { abs($0 - final) < 1 }, "G scrolled through \(seen) to \(final)")
+    }
+  }
+
+  @Test func theCurrentMatchStaysReadableInADimmedBlock() async throws {
+    controller.open(path: tests.file("blocks.md", Self.blocks))
+    let find = controller.find
+    caret(at: "# Focus")
+    find.performFind(.showFindInterface, for: view)
+    controller.window.makeFirstResponder(find.panel.searchField)
+    let field = try #require(controller.window.firstResponder as? NSTextView)
+    field.selectAll(nil)
+    field.insertText("Quote line two", replacementRange: field.selectedRange())
+    await tests.settle(0.3)
+    let match = try #require(find.currentRange)
+    func picture() -> NSBitmapImageRep {
+      _ = Self.ink(match, in: controller)
+      let layout = view.layoutManager!
+      let box = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: match, actualCharacterRange: nil), in: view.textContainer!)
+        .offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y).integral
+      let rep = view.bitmapImageRepForCachingDisplay(in: box)!
+      view.cacheDisplay(in: box, to: rep)
+      return rep
+    }
+    let plain = picture()
+    await tests.choose("Focus Mode")
+    #expect(isDimmed("Quote line one"))
+    let focused = picture()
+    var largest: CGFloat = 0
+    for y in 0..<plain.pixelsHigh {
+      for x in 0..<plain.pixelsWide {
+        guard let a = plain.colorAt(x: x, y: y), let b = focused.colorAt(x: x, y: y) else { continue }
+        largest = max(largest, abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent), abs(a.blueComponent - b.blueComponent))
+      }
+    }
+    #expect(largest < 0.05, "the current match differs by \(largest) with Focus Mode on")
+    find.performFind(.hideFindInterface, for: view)
+  }
+
+  @Test func aSetextHeadingIsABlockOfItsOwn() async throws {
+    controller.open(path: tests.file("setext.md", "Intro line\n\nTitle of it\n===========\nBody right under it\nand on\n\nLast\n"))
+    await tests.choose("Focus Mode")
+    caret(at: "Body right")
+    #expect(isDimmed("Title of it"))
+    #expect(isDimmed("======"))
+    #expect(!isDimmed("and on"))
+    caret(at: "Title of it")
+    #expect(!isDimmed("======"))
+    #expect(isDimmed("Body right"))
+  }
+
+  @Test func inSplitViewThePreviewReachesItsEndWithTheEditorsText() async throws {
+    controller.window.setContentSize(NSSize(width: 1300, height: 900))
+    await openLong()
+    controller.toggleSplitView()
+    await tests.settle(0.5)
+    await tests.choose("Typewriter Mode")
+    await tests.settle(0.2)
+    let previewScroll = controller.preview.scrollView
+    // the editor scrolled to where its text would end without the room Typewriter Mode adds under it
+    let extra = max(0, (clip.bounds.height / 2).rounded(.up) - 200)
+    #expect(extra > 100)
+    let y = view.bounds.height - extra - clip.bounds.height
+    clip.scroll(to: NSPoint(x: 0, y: y))
+    view.enclosingScrollView!.reflectScrolledClipView(clip)
+    await tests.settle(0.3)
+    let previewEnd = (previewScroll.documentView?.frame.height ?? 0) - previewScroll.contentView.bounds.height
+    #expect(abs(previewScroll.contentView.bounds.minY - previewEnd) < 2, "the preview is at \(previewScroll.contentView.bounds.minY) of \(previewEnd)")
+    controller.toggleSplitView()
+  }
+
+  @Test func pasteAndAnAgentsEditKeepTheCaretsLineInTheMiddle() async throws {
+    let clipboard = NSPasteboard(name: NSPasteboard.Name("FocusTypewriterTests"))
+    let kept = VimTextView.pasteboard
+    VimTextView.pasteboard = clipboard
+    defer { VimTextView.pasteboard = kept }
+    await openLong()
+    await tests.choose("Typewriter Mode")
+    view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Section 5").location, length: 0))
+    type("x")
+    #expect(isCentred())
+    clipboard.clearContents()
+    clipboard.setString(String(repeating: "Pasted words on a line of their own.\n", count: 12), forType: .string)
+    view.paste(nil)
+    await tests.settle(0.3)
+    #expect(isCentred("after a paste"))
+    // an agent puts lines in above the caret, as the agent's edit_document does
+    view.replaceExternally(NSRange(location: 0, length: 0), with: String(repeating: "A line from an agent.\n", count: 15))
+    await tests.settle(0.3)
+    #expect(isCentred("after an agent's edit"))
+  }
+
+  @Test func findNextKeepsTheMatchClearOfThePanel() async throws {
+    controller.window.setContentSize(NSSize(width: 900, height: 400))
+    await openLong()
+    tests.store.setTextZoom(300)
+    await tests.settle(0.2)
+    await tests.choose("Typewriter Mode")
+    view.setSelectedRange(NSRange(location: 0, length: 0))
+    let find = controller.find
+    find.performFind(.showReplaceInterface, for: view)
+    controller.window.makeFirstResponder(find.panel.searchField)
+    let field = try #require(controller.window.firstResponder as? NSTextView)
+    field.selectAll(nil)
+    field.insertText("Section 9", replacementRange: field.selectedRange())
+    await tests.settle(0.3)
+    let match = try #require(find.currentRange)
+    controller.window.contentView?.layoutSubtreeIfNeeded()
+    let layout = view.layoutManager!
+    let line = layout.lineFragmentRect(forGlyphAt: layout.glyphIndexForCharacter(at: match.location), effectiveRange: nil)
+      .offsetBy(dx: 0, dy: view.textContainerOrigin.y)
+    let panelBottom = view.convert(find.panel.convert(find.panel.bounds, to: nil), from: nil).maxY
+    #expect(line.minY >= panelBottom, "the match's line starts at \(line.minY), the panel ends at \(panelBottom)")
+    find.performFind(.hideFindInterface, for: view)
+    tests.store.setTextZoom(100)
   }
 }
