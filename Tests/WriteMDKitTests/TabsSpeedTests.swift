@@ -4,23 +4,27 @@ import Testing
 @testable import WriteMDKit
 
 /// The numbers the pull request reports, measured only when asked, best in a release build
-/// (`swift test -c release -Xswiftc -enable-testing`): typing in a 5 MB text with the tab bar shown and without it
-/// (WRITEMD_SPEED), and the memory of ten tabs against ten windows, each with a 70 KB document (WRITEMD_TABS_MEMORY set
-/// to `tabs` or `windows`, one run each, so that neither counts what the other left behind). The windows are never on
-/// screen, so what an on-screen window adds, its picture for the screen, is not in the memory measured.
+/// (`swift test -c release -Xswiftc -enable-testing`): typing in a 5 MB text in a window of its own and in one of 30
+/// tabs (WRITEMD_SPEED), and the memory of tabs against as many windows, each with a 70 KB document
+/// (WRITEMD_TABS_MEMORY set to `tabs` or `windows`, WRITEMD_TABS_COUNT to how many, one run each, so that neither counts
+/// what the other left behind). The windows are never on screen, so what an on-screen window adds, its picture for the
+/// screen, is not in the memory measured.
 @MainActor struct TabsSpeedTests {
-  @Test func typingInALargeTextWithAndWithoutTheTabBar() async throws {
+  @Test func typingInALargeTextAloneAndAmongThirtyTabs() async throws {
     guard ProcessInfo.processInfo.environment["WRITEMD_SPEED"] != nil else { return }
     let line = "The cat sat on the mat while the dog slept by the door, and the rain went on through the night.\n\n"
     let text = "# A long text\n\nA first paragraph, typed in.\n\n" + String(repeating: line, count: 5_000_000 / line.utf8.count)
     /// The median and the slowest of eight letters typed in the first paragraph, after three that are not counted.
-    func letters(withTabBar: Bool) async throws -> (median: Double, slowest: Double) {
+    func letters(amongTabs: Bool) async throws -> (median: Double, slowest: Double) {
       let tests = WindowTabsTests()
       try tests.store.mutate(.correctionsEnabled(false))
       let controller = tests.window(tests.file("large.md", text))
-      if withTabBar { _ = tests.app.newTab(visibly: false) }
+      if amongTabs {
+        for index in 1..<30 { tests.app.newTab(visibly: false, from: controller).open(path: tests.file("other \(index).md", Self.document)) }
+      }
       tests.bringToFront(controller)
-      #expect((controller.panesTopForTests > controller.headerHeight) == withTabBar)
+      controller.window.contentView?.layoutSubtreeIfNeeded()
+      #expect(controller.tabStrip.items.count == (amongTabs ? 30 : 0))
       await tests.settle(1)
       let view = controller.textView
       view.setSelectedRange(NSRange(location: (text as NSString).range(of: "first").location, length: 0))
@@ -37,12 +41,12 @@ import Testing
     // each twice, in turn, so that neither is always the first
     var without: [Double] = [], with: [Double] = [], slowestWithout = 0.0, slowestWith = 0.0
     for _ in 0..<2 {
-      let alone = try await letters(withTabBar: false), tabbed = try await letters(withTabBar: true)
+      let alone = try await letters(amongTabs: false), tabbed = try await letters(amongTabs: true)
       without.append(alone.median); with.append(tabbed.median)
       slowestWithout = max(slowestWithout, alone.slowest); slowestWith = max(slowestWith, tabbed.slowest)
     }
     print(String(format: "SPEED letter in 5 MB, a window on its own: median %.2f ms (runs %.2f, %.2f), slowest %.2f ms", without.sorted()[0], without[0], without[1], slowestWithout))
-    print(String(format: "SPEED letter in 5 MB, a tab with the tab bar shown: median %.2f ms (runs %.2f, %.2f), slowest %.2f ms", with.sorted()[0], with[0], with[1], slowestWith))
+    print(String(format: "SPEED letter in 5 MB, one of 30 tabs: median %.2f ms (runs %.2f, %.2f), slowest %.2f ms", with.sorted()[0], with[0], with[1], slowestWith))
   }
 
   /// About 70 KB of Markdown, as a long note is: headings, paragraphs, lists, a table and code.
@@ -75,7 +79,7 @@ import Testing
     return text
   }()
 
-  @Test func memoryOfTenTabsAgainstTenWindows() async throws {
+  @Test func memoryOfTabsAgainstAsManyWindows() async throws {
     guard let kind = ProcessInfo.processInfo.environment["WRITEMD_TABS_MEMORY"], ["tabs", "windows"].contains(kind) else { return }
     let tests = WindowTabsTests()
     // a first window, opened and closed, so that what the first window of a process loads once is not counted
@@ -84,8 +88,9 @@ import Testing
     warm.window.close()
     await tests.settle(2)
     let before = LinearBlurTests.footprint()
+    let count = Int(ProcessInfo.processInfo.environment["WRITEMD_TABS_COUNT"] ?? "") ?? 10
     var made: [DocumentWindowController] = []
-    for index in 1...10 {
+    for index in 1...count {
       let controller = kind == "tabs" && !made.isEmpty ? tests.app.newTab(visibly: false) : tests.app.newWindow(visibly: false)
       controller.open(path: tests.file("note \(index).md", Self.document))
       controller.window.contentView?.layoutSubtreeIfNeeded()
@@ -96,7 +101,7 @@ import Testing
     let after = LinearBlurTests.footprint()
     let groups = Set(made.map { ObjectIdentifier($0.window.tabGroup!) }).count
     func mb(_ bytes: Int) -> String { String(format: "%.1f MB", Double(bytes) / 1_048_576) }
-    print("MEMORY 10 \(kind) (\(groups) tab group\(groups == 1 ? "" : "s")) of a \(Self.document.utf8.count / 1000) KB document: footprint before \(mb(before)), with them \(mb(after)), \(mb(after - before)) for the ten, \(mb((after - before) / 10)) each")
+    print("MEMORY \(count) \(kind) (\(groups) tab group\(groups == 1 ? "" : "s")) of a \(Self.document.utf8.count / 1000) KB document: footprint before \(mb(before)), with them \(mb(after)), \(mb(after - before)) for the \(count), \(mb((after - before) / count)) each")
     tests.closeAll([tests.app])
   }
 }

@@ -4,98 +4,87 @@ import Testing
 @testable import WriteMDKit
 
 /// Pictures of window tabs for the pull request: real windows that are never put on screen, drawn two pixels to a
-/// point. One window before it has tabs, then three tabs with the outline and the find panel in a dark, a light, a
-/// picture and a two-colour profile, and the menus' tab items. Then a loop of ⌃Tab going through the tabs. Written only
-/// when WRITEMD_PROOF_DIR is set.
+/// point. The tabs are in the strip at the top, in the row of the three buttons: one tab as before, then 2, 5, 12, 30 and
+/// 60 tabs in narrow and wide windows, in dark, light, picture and Regions profiles, with unsaved dots, a hovered tab,
+/// files of the same name, and the menus. Then a loop of tabs chosen in turn. Written only when WRITEMD_PROOF_DIR is set.
 @MainActor struct TabsProofTests {
-  static let texts: [(String, String)] = [
-    ("Lisbon.md", OutlineProofTests.text),
-    ("Reading list.md", """
-      # Reading list
+  static let names = ["Lisbon.md", "Reading list.md", "Standup.md", "Budget 2027.md", "Ideas.md", "Garden plan.md",
+                      "Meeting notes with the design team about the new onboarding.md", "todo.md", "Letters.md", "Recipes.md"]
 
-      Books for the winter, the short ones first.
-
-      ## Novels
-
-      - *The Remains of the Day*
-      - *Stoner*
-      - *A Month in the Country*
-
-      ## Essays
-
-      Something on walking, and something on cities.
-
-      """),
-    ("Standup.md", """
-      # Standup notes
-
-      ## Done
-
-      The export to PDF, and the print look with it.
-
-      ## Next
-
-      Window tabs: ⌘T, the tab bar under the strip, and tabs that come back at launch.
-
-      ## Blocked
-
-      Nothing today.
-
-      """),
-  ]
+  /// The `index`th name: the ten in turn, then again with a number ("Standup 2.md").
+  static func name(_ index: Int) -> String {
+    let base = names[index % names.count]
+    return index < names.count ? base : (base as NSString).deletingPathExtension + " \(index / names.count + 1).md"
+  }
 
   @Test func proof() async throws {
     guard let directory = ProcessInfo.processInfo.environment["WRITEMD_PROOF_DIR"] else { return }
     let out = URL(fileURLWithPath: directory)
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
-    let tests = WindowTabsTests()
-    let app = tests.app
+    let strips = TabStripTests()
+    let tests = strips.tests
     tests.store.setOutlineShown(true)
-    /// The three files in tabs of one window, the one at `selected` the tab selected (a group is built around its
-    /// selected tab: choosing another tab would put that window on screen).
-    func tabs(selected: Int) -> [DocumentWindowController] {
-      let made = Self.texts.map { name, text in tests.window(tests.file(name, text)) }
-      made[selected].window.setContentSize(NSSize(width: 960, height: 600))
-      tests.group(made, selected: selected)
-      return made
+    var made = 0
+    /// `count` tabs in a window `width` wide, the window of the tab at `shown` with the Lisbon text in it, as it shows.
+    func window(_ count: Int, width: CGFloat, shown: Int, names: ((Int) -> String)? = nil) -> DocumentWindowController {
+      made += 1
+      let folder = "set \(made)"
+      let name = { (index: Int) in "\(folder)/" + (names?(index) ?? Self.name(index)) }
+      for index in 0..<count {
+        let parent = tests.folder.appendingPathComponent(name(index)).deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+      }
+      let tabs = strips.tabs(count, width: width, name: name)
+      let controller = tabs[shown]
+      controller.textView.load("")
+      controller.open(path: tests.file(name(shown), OutlineProofTests.text))
+      controller.window.setContentSize(NSSize(width: width, height: 420))
+      return controller
     }
     func shot(_ controller: DocumentWindowController, _ name: String) async throws -> NSImage {
       controller.window.contentView?.layoutSubtreeIfNeeded()
-      await tests.settle(0.4)
+      await tests.settle(0.3)
+      controller.window.contentView?.layoutSubtreeIfNeeded()
       let picture = MarketingShotsTests.picture(of: controller.window, scale: 2)
       try FindProofTests.writePNG(picture, scale: 2, to: out.appendingPathComponent(name))
       return picture
     }
 
-    // one window, no tab bar: the strip at the top as it was
-    let alone = tests.window(tests.file("Alone.md", Self.texts[0].1))
-    alone.window.setContentSize(NSSize(width: 960, height: 600))
-    _ = try await shot(alone, "1-one-window-no-tab-bar.png")
-
-    // three tabs, the first selected, its find panel open
-    let all = tabs(selected: 0)
-    let first = all[0]
-    first.find.show(for: first.textView, replace: false)
-    first.find.panel.searchField.stringValue = "train"
-    _ = try await shot(first, "2-tabs-dark-glass.png")
-
+    // one tab: the strip as on main, the file's name in its middle
+    _ = try await shot(window(1, width: 900, shown: 0), "01-one-tab.png")
+    // two tabs, dark (glass)
+    _ = try await shot(window(2, width: 900, shown: 0), "02-two-tabs-dark.png")
+    // five, one unsaved and one under the pointer, with its ×
+    let five = window(5, width: 900, shown: 1)
+    let fiveTabs = tests.tabs(of: five)
+    fiveTabs[3].textView.insertText("New words. ", replacementRange: NSRange(location: 0, length: 0))
+    await tests.settle(0.2)
+    five.tabStrip.hoveredIndex = 2
+    _ = try await shot(five, "03-five-tabs-unsaved-and-hover-dark.png")
     // light
     try tests.store.mutate(.activeProfileCustomTheme(.light))
     try tests.store.mutate(.activeProfileTheme(.light))
-    _ = try await shot(first, "3-tabs-light-glass.png")
-
+    _ = try await shot(five, "04-five-tabs-light.png")
+    // twelve in a wide window, two files called notes.md told apart by their folders
+    let twelve = window(12, width: 1100, shown: 4, names: { $0 == 2 ? "Lisbon/notes.md" : $0 == 7 ? "Porto/notes.md" : Self.name($0) })
+    _ = try await shot(twelve, "05-twelve-tabs-same-names-light.png")
+    try tests.store.mutate(.activeProfileCustomTheme(.dark))
+    try tests.store.mutate(.activeProfileTheme(.dark))
+    // thirty in a narrow window (500 points), the one shown in the middle: both edges faded
+    _ = try await shot(window(30, width: 500, shown: 15), "06-thirty-tabs-narrow-dark.png")
+    // sixty, narrow and wide, the one shown near the end
+    _ = try await shot(window(60, width: 500, shown: 52), "07-sixty-tabs-narrow-dark.png")
+    _ = try await shot(window(60, width: 1400, shown: 2), "08-sixty-tabs-wide-dark.png")
     // a picture behind a see-through background
     var pictured = CustomTheme.dark
     pictured.backdropMode = .clear
     pictured.backgroundOpacity = 0.45
     pictured.accentColor = "#ffb26b"
     pictured.backgroundMedia = BackgroundMedia(id: "dusk", name: "dusk.png", path: try FindProofTests.dusk(in: tests.folder).path, kind: .image)
-    try tests.store.mutate(.activeProfileTheme(.dark))
     try tests.store.mutate(.activeProfileCustomTheme(pictured))
     await tests.settle(0.5)
-    _ = try await shot(first, "4-tabs-picture.png")
-
-    // a header colour of its own (Regions): the tab bar sits on it
+    _ = try await shot(five, "09-five-tabs-picture.png")
+    // Regions, a header colour of its own
     var regions = CustomTheme.dark
     regions.backgroundMode = .regions
     regions.backdropMode = .clear
@@ -106,36 +95,30 @@ import Testing
     regions.headerBackgroundOpacity = 1
     regions.footerBackgroundOpacity = 1
     try tests.store.mutate(.activeProfileCustomTheme(regions))
-    first.find.close()
-    _ = try await shot(first, "5-tabs-header-colour.png")
-
-    // the tabs again, the second selected, with an unsaved change: its dot, in the strip and on its tab
+    _ = try await shot(five, "10-five-tabs-header-colour.png")
     try tests.store.mutate(.activeProfileCustomTheme(.dark))
-    let others = tabs(selected: 1)
-    let second = others[1]
-    second.textView.insertText("\nAnd one more on rivers.\n", replacementRange: NSRange(location: (second.textView.string as NSString).length, length: 0))
-    await tests.settle(0.3)
-    _ = try await shot(second, "6-unsaved-tab.png")
-    second.save()
 
     // the menus' tab items
-    try FindProofTests.writePNG(Self.menusPicture(app.makeMenu()), scale: 2, to: out.appendingPathComponent("7-menus.png"))
+    try FindProofTests.writePNG(Self.menusPicture(tests.app.makeMenu()), scale: 2, to: out.appendingPathComponent("11-menus.png"))
 
-    // ⌃Tab through the three tabs: each picture the window of the tab selected then, a loop of a second and a half a
-    // picture
-    var frames: [NSImage] = []
-    for step in 0..<3 {
-      let shown = step == 0 ? all[0] : tabs(selected: step)[step]
-      frames.append(try await shot(shown, "8-tab-\(step + 1).png"))
+    // tabs chosen in turn: each picture the window of the tab chosen then, its tab marked in its strip
+    let loop = tests.tabs(of: window(4, width: 900, shown: 0))
+    for (index, controller) in loop.enumerated() where index > 0 {
+      controller.open(path: tests.file("loop \(index).md", OutlineProofTests.text))
+      controller.window.setContentSize(NSSize(width: 900, height: 420))
     }
-    try FindProofTests.writeGIF(frames, scale: 1, delay: 1.5, to: out.appendingPathComponent("tabs-control-tab.gif"))
+    var frames: [NSImage] = []
+    for (index, controller) in loop.enumerated() {
+      frames.append(try await shot(controller, "12-choose-\(index + 1).png"))
+    }
+    try FindProofTests.writeGIF(frames, scale: 1, delay: 1.5, to: out.appendingPathComponent("tabs-chosen-in-turn.gif"))
     NSApp.appearance = nil
-    tests.closeAll([app])
+    tests.closeAll([tests.app])
   }
 
   /// File, View and Window as the menus show them, the items about tabs standing out.
   static func menusPicture(_ menu: NSMenu) -> NSImage {
-    let tabItems: Set<String> = ["New Tab", "Show Tab Bar", "Show All Tabs", "Show Previous Tab", "Show Next Tab", "Move Tab to New Window", "Merge All Windows"]
+    let tabItems: Set<String> = ["New Tab", "Show All Tabs", "Show Previous Tab", "Show Next Tab", "Move Tab to New Window", "Merge All Windows"]
     let columns: [(heading: String, rows: [NSMenuItem])] = ["File", "View", "Window"].map { (name: String) in
       (heading: name, rows: menu.items.first { $0.submenu?.title == name }!.submenu!.items.filter { !$0.isHidden })
     }
