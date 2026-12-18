@@ -12,8 +12,12 @@ import Testing
   let store: SettingsStore
   let app: WriteMDApp
   let controller: DocumentWindowController
-  /// The clipboard Link reads, one of the tests' own, not the Mac's.
-  static let clipboard = NSPasteboard(name: NSPasteboard.Name("WriteMDFormattingTests"))
+  /// The clipboard Link reads: this test's own, never the Mac's. A named pasteboard is the whole Mac's, so tests that
+  /// share a name, in this run or in another run going on at the same time, share one clipboard and each overwrites
+  /// what the others put there.
+  let clipboard = NSPasteboard(name: NSPasteboard.Name("writemd-test-\(UUID().uuidString)"))
+  /// The clipboard the editor read before this test's own was put in its place.
+  private let keptClipboard: NSPasteboard
 
   init() {
     _ = NSApplication.shared
@@ -23,8 +27,16 @@ import Testing
     app = WriteMDApp(store: store)
     controller = app.newWindow(visibly: false)
     controller.window.makeFirstResponder(controller.textView)
-    VimTextView.pasteboard = Self.clipboard
-    Self.clipboard.clearContents()
+    keptClipboard = VimTextView.pasteboard
+    VimTextView.pasteboard = clipboard
+    clipboard.clearContents()
+  }
+
+  /// Lets this test's clipboard go and puts back the one the editor read before. Every test calls it in a defer: a
+  /// named pasteboard stays the Mac's until it is released, so without it every test would leave one behind.
+  func letGoOfTheClipboard() {
+    VimTextView.pasteboard = keptClipboard
+    clipboard.releaseGlobally()
   }
 
   func file(_ name: String, _ content: String) -> String {
@@ -139,6 +151,7 @@ import Testing
   // MARK: the menu
 
   @Test func theFormatMenuSitsBetweenEditAndViewWithItsShortcuts() throws {
+    defer { letGoOfTheClipboard() }
     let menu = app.makeMenu()
     #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "Format", "View", "Window"])
     let format = try #require(formatMenu)
@@ -152,6 +165,7 @@ import Testing
   }
 
   @Test func theFormatItemsAreOnInTheEditorAndOffInThePreview() async throws {
+    defer { letGoOfTheClipboard() }
     await start("some text")
     let item = try #require(formatMenu?.items.first { $0.title == "Bold" })
     #expect(isEnabled(item))
@@ -164,6 +178,7 @@ import Testing
   // MARK: with a selection
 
   @Test func boldWrapsTheSelectionKeepsItSelectedAndIsAnEditLikeTyping() async throws {
+    defer { letGoOfTheClipboard() }
     let path = file("note.md", "a word here")
     controller.open(path: path)
     controller.window.makeFirstResponder(controller.textView)
@@ -184,6 +199,7 @@ import Testing
   }
 
   @Test func eachMarkWrapsTheSelectionAndTakesItOffAgain() async {
+    defer { letGoOfTheClipboard() }
     let cases: [(String, () async -> Void)] = [("**", bold), ("*", italic), ("~~", strikethrough), ("`", inlineCode)]
     for (mark, action) in cases {
       await start("a word here", selecting: NSRange(location: 2, length: 4))
@@ -198,6 +214,7 @@ import Testing
   }
 
   @Test func aSelectionWithItsMarksInsideItLosesThemAndKeepsTheText() async {
+    defer { letGoOfTheClipboard() }
     await start("a **word** here", selecting: NSRange(location: 2, length: 8))
     await bold()
     #expect(text == "a word here")
@@ -209,6 +226,7 @@ import Testing
   }
 
   @Test func boldAndItalicTogetherAndEachComesOffAlone() async {
+    defer { letGoOfTheClipboard() }
     await start("a word here", selecting: NSRange(location: 2, length: 4))
     await bold()
     await italic()
@@ -222,6 +240,7 @@ import Testing
   // MARK: with no selection
 
   @Test func withNoSelectionThePairGoesInWithTheCaretBetween() async {
+    defer { letGoOfTheClipboard() }
     await start("a ", selecting: NSRange(location: 2, length: 0))
     await bold()
     #expect(text == "a ****")
@@ -238,6 +257,7 @@ import Testing
   }
 
   @Test func theWordUnderTheCaretIsFormattedAndTheCaretStaysInIt() async {
+    defer { letGoOfTheClipboard() }
     await start("one two three", selecting: NSRange(location: 5, length: 0))
     await italic()
     #expect(text == "one *two* three")
@@ -254,6 +274,7 @@ import Testing
   // MARK: links
 
   @Test func aLinkWithoutAWebAddressPutsTheCaretBetweenTheParentheses() async {
+    defer { letGoOfTheClipboard() }
     await start("see the site now", selecting: NSRange(location: 8, length: 4))
     await link()
     #expect(text == "see the [site]() now")
@@ -263,16 +284,17 @@ import Testing
     #expect(text == "[]()")
     #expect(selection == NSRange(location: 3, length: 0))
     // text on the clipboard that is not a web address is not used
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("not a link", forType: .string)
+    clipboard.clearContents()
+    clipboard.setString("not a link", forType: .string)
     await start("site", selecting: NSRange(location: 0, length: 4))
     await link()
     #expect(text == "[site]()")
   }
 
   @Test func aLinkTakesTheWebAddressOnTheClipboardAndSelectsTheText() async {
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    defer { letGoOfTheClipboard() }
+    clipboard.clearContents()
+    clipboard.setString("https://writemd.app/", forType: .string)
     await start("see the site now", selecting: NSRange(location: 8, length: 4))
     await link()
     #expect(text == "see the [site](https://writemd.app/) now")
@@ -286,6 +308,7 @@ import Testing
   // MARK: undo
 
   @Test func eachFormattingIsOneStepOfUndo() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("hello world")
     controller.textView.setSelectedRange(NSRange(location: 6, length: 5))
@@ -295,8 +318,8 @@ import Testing
     #expect(text == "hello world")
     await undo()
     #expect(text == "")
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    clipboard.clearContents()
+    clipboard.setString("https://writemd.app/", forType: .string)
     await start("a **word**", selecting: NSRange(location: 4, length: 4))
     await bold()
     await link()
@@ -310,6 +333,7 @@ import Testing
   // MARK: pairs as they are typed
 
   @Test func bracketsAndQuotesPairBeforeASpaceTheLinesEndOrAClosingBracket() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("(")
     #expect(text == "()")
@@ -333,6 +357,7 @@ import Testing
   }
 
   @Test func aDoubleQuoteAfterALetterOrDigitIsJustItself() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("word\"")
     #expect(text == "word\"")
@@ -346,6 +371,7 @@ import Testing
   }
 
   @Test func anApostropheAfterALetterIsJustItself() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("don't")
     #expect(text == "don't")
@@ -358,6 +384,7 @@ import Testing
   }
 
   @Test func typingTheClosingCharacterStepsOverIt() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("(")
     #expect(text == "()")
@@ -371,6 +398,7 @@ import Testing
   }
 
   @Test func backspaceAfterAnOpeningCharacterTakesItsPartnerToo() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("(")
     await backspace()
@@ -388,6 +416,7 @@ import Testing
   }
 
   @Test func marksTypedOnTheirOwnAreJustThemselves() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("* one\r")
     #expect(text == "* one\n* ")
@@ -397,6 +426,7 @@ import Testing
   }
 
   @Test func aMarkTypedOverASelectionWrapsItAndKeepsItSelected() async {
+    defer { letGoOfTheClipboard() }
     for mark in ["*", "_", "`", "~", "="] {
       await start("a word here", selecting: NSRange(location: 2, length: 4))
       await type(mark)
@@ -409,6 +439,7 @@ import Testing
   }
 
   @Test func aBracketOrQuoteTypedOverASelectionWrapsItAndKeepsItSelected() async {
+    defer { letGoOfTheClipboard() }
     for (open, close) in [("(", ")"), ("[", "]"), ("{", "}"), ("\"", "\""), ("'", "'")] {
       await start("a word here", selecting: NSRange(location: 2, length: 4))
       await type(open)
@@ -435,6 +466,7 @@ import Testing
   }
 
   @Test func quotesDoNotPairInCodeButBracketsDo() async {
+    defer { letGoOfTheClipboard() }
     await start("```\nx = \n```\n", selecting: NSRange(location: 8, length: 0))
     await type("\"")
     #expect(text == "```\nx = \"\n```\n")
@@ -456,6 +488,7 @@ import Testing
   }
 
   @Test func theTypedPairIsOneStepOfUndoWithTheTypingAroundIt() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("say (")
     #expect(text == "say ()")
@@ -466,6 +499,7 @@ import Testing
   }
 
   @Test func markedTextIsNeverPaired() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     // a dead key's mark, as Option-E or the Czech háček shows it, then a key typed while it is shown
     controller.textView.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -487,6 +521,7 @@ import Testing
   // MARK: Vim
 
   @Test func inVimPairsGoInOnlyInInsertMode() async {
+    defer { letGoOfTheClipboard() }
     await start("one two\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -505,6 +540,7 @@ import Testing
   }
 
   @Test func inVimNormalModeFormattingTakesTheWordUnderTheCursor() async {
+    defer { letGoOfTheClipboard() }
     await start("one two three\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -523,6 +559,7 @@ import Testing
   }
 
   @Test func inVimVisualModeFormattingTakesTheSelectionAndLeavesNormalMode() async {
+    defer { letGoOfTheClipboard() }
     await start("one two three\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -542,6 +579,7 @@ import Testing
   }
 
   @Test func inVimInsertModeFormattingIsAsWithoutVim() async {
+    defer { letGoOfTheClipboard() }
     await start("one two\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -556,6 +594,7 @@ import Testing
   // MARK: from the review
 
   @Test func withTheCaretInASpanOfSeveralWordsItsMarksComeOff() async {
+    defer { letGoOfTheClipboard() }
     await start("a **foo bar** b", selecting: NSRange(location: 5, length: 0))
     await bold()
     #expect(text == "a foo bar b")
@@ -572,6 +611,7 @@ import Testing
   }
 
   @Test func underscoresInAWordAreItsOwnNotMarks() async {
+    defer { letGoOfTheClipboard() }
     await start("a foo_bar_baz b", selecting: NSRange(location: 7, length: 0))
     await italic()
     #expect(text == "a *foo_bar_baz* b")
@@ -579,6 +619,7 @@ import Testing
   }
 
   @Test func marksAtTheEndsOfASelectionThatDoNotPairAreWrappedNotTakenOff() async {
+    defer { letGoOfTheClipboard() }
     await start("*a* and *b*", selecting: NSRange(location: 0, length: 11))
     await italic()
     #expect(text == "**a* and *b**")
@@ -592,6 +633,7 @@ import Testing
   }
 
   @Test func aSelectionOfLinesIsFormattedLineByLineWithItsMarksOutside() async {
+    defer { letGoOfTheClipboard() }
     // a line selected with its line break, as a triple click selects it
     await start("- one\n- two\n", selecting: NSRange(location: 0, length: 6))
     await bold()
@@ -610,6 +652,7 @@ import Testing
   }
 
   @Test func inVimLineAndBlockSelectionsAreFormattedLineByLine() async {
+    defer { letGoOfTheClipboard() }
     await start("- item\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -628,6 +671,7 @@ import Testing
   }
 
   @Test func aClosingCharacterTypedAsAnInputMethodEndsItsSyllableStillStepsOver() async {
+    defer { letGoOfTheClipboard() }
     await start("", selecting: NSRange(location: 0, length: 0))
     await type("(")
     controller.textView.setMarkedText("한", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -642,6 +686,7 @@ import Testing
   }
 
   @Test func onlyPartnersTheEditorPutInAreSteppedOverOrTakenByBackspace() async {
+    defer { letGoOfTheClipboard() }
     // typed by the person, not put in: a closing bracket typed is a new one
     await start("f(g(x)", selecting: NSRange(location: 5, length: 0))
     await type(")")
@@ -664,6 +709,7 @@ import Testing
   }
 
   @Test func inVimDotRepeatsTypedPairsSteppedOverAndRemoved() async {
+    defer { letGoOfTheClipboard() }
     await start("\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -687,6 +733,7 @@ import Testing
   }
 
   @Test func inVimInsertModeAFormatIsNotRepeatedAsTypedText() async {
+    defer { letGoOfTheClipboard() }
     await start("one\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -701,14 +748,15 @@ import Testing
   }
 
   @Test func anAddressWithAnUnbalancedParenthesisIsPutInAngleBrackets() async {
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("https://en.wikipedia.org/wiki/Foo_(bar", forType: .string)
+    defer { letGoOfTheClipboard() }
+    clipboard.clearContents()
+    clipboard.setString("https://en.wikipedia.org/wiki/Foo_(bar", forType: .string)
     await start("site", selecting: NSRange(location: 0, length: 4))
     await link()
     await settle(0.2)
     #expect(text == "[site](<https://en.wikipedia.org/wiki/Foo_(bar>)")
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("https://en.wikipedia.org/wiki/Foo_(bar)", forType: .string)
+    clipboard.clearContents()
+    clipboard.setString("https://en.wikipedia.org/wiki/Foo_(bar)", forType: .string)
     await start("site", selecting: NSRange(location: 0, length: 4))
     await link()
     await settle(0.2)
@@ -716,6 +764,7 @@ import Testing
   }
 
   @Test func whenTheClipboardIsAskedFirstOnlyAWebAddressIsRead() async {
+    defer { letGoOfTheClipboard() }
     guard #available(macOS 15.4, *) else { return }
     let before = MarkdownTextView.asksBeforeReading
     MarkdownTextView.asksBeforeReading = { _ in true }
@@ -724,15 +773,15 @@ import Testing
       let end = Date(timeIntervalSinceNow: 3)
       while text != expected, Date() < end { await settle(0.02) }
     }
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    clipboard.clearContents()
+    clipboard.setString("https://writemd.app/", forType: .string)
     await start("site", selecting: NSRange(location: 0, length: 4))
     await link()
     await linked("[site](https://writemd.app/)")
     #expect(text == "[site](https://writemd.app/)")
     #expect(selection == NSRange(location: 1, length: 4))
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("a shopping list", forType: .string)
+    clipboard.clearContents()
+    clipboard.setString("a shopping list", forType: .string)
     await start("site", selecting: NSRange(location: 0, length: 4))
     await link()
     await linked("[site]()")
@@ -742,6 +791,7 @@ import Testing
   // MARK: from the second review
 
   @Test func linesThatAreNotTextAreLeftAloneInASelectionOfLines() async {
+    defer { letGoOfTheClipboard() }
     await start("para\n\n```\ncode\n```\n\n    indented\n\nend\n", selecting: NSRange(location: 0, length: 0))
     controller.textView.setSelectedRange(NSRange(location: 0, length: (text as NSString).length))
     await bold()
@@ -761,6 +811,7 @@ import Testing
   }
 
   @Test func boldOrItalicOnASelectedBoldItalicWordTakesOnlyItsOwnMarksOff() async {
+    defer { letGoOfTheClipboard() }
     await start("a ***x*** b", selecting: NSRange(location: 2, length: 7))
     await bold()
     #expect(text == "a *x* b")
@@ -770,12 +821,13 @@ import Testing
   }
 
   @Test func aLinkGoesWhereTheSelectionWasWhenCommandKWasPressed() async {
+    defer { letGoOfTheClipboard() }
     guard #available(macOS 15.4, *) else { return }
     let before = MarkdownTextView.asksBeforeReading
     MarkdownTextView.asksBeforeReading = { _ in true }
     defer { MarkdownTextView.asksBeforeReading = before }
-    Self.clipboard.clearContents()
-    Self.clipboard.setString("https://writemd.app/", forType: .string)
+    clipboard.clearContents()
+    clipboard.setString("https://writemd.app/", forType: .string)
     let item = formatMenu!.items.first { $0.title == "Link" }!
     func linkNow() { _ = target(for: item)?.tryToPerform(item.action!, with: item) }
     func waitForChange(from old: String) async {
@@ -797,6 +849,7 @@ import Testing
   }
 
   @Test func inVimAPairClosedAsAnInputMethodEndsItsSyllableRepeatsInOrder() async {
+    defer { letGoOfTheClipboard() }
     await start("\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -822,6 +875,7 @@ import Testing
   }
 
   @Test func inVimTheLastInsertedTextIsWhatWasTyped() async {
+    defer { letGoOfTheClipboard() }
     await start("\n", selecting: NSRange(location: 0, length: 0))
     controller.toggleVim()
     await settle()
@@ -843,6 +897,20 @@ import Testing
     await type(".")
     await escape()
     #expect(text == "a[b]c\na[b]c\n")
+  }
+
+  // MARK: the clipboard
+
+  @Test func anotherTestBeginningDoesNotWriteToThisTestsClipboard() {
+    defer { letGoOfTheClipboard() }
+    clipboard.setString("https://writemd.app/", forType: .string)
+    // another test beginning, as a second run of this suite at the same time begins its tests, and the text that test
+    // copies going on what it takes for its clipboard
+    let other = FormattingTests()
+    defer { other.letGoOfTheClipboard() }
+    other.clipboard.clearContents()
+    other.clipboard.setString("not a link", forType: .string)
+    #expect(clipboard.string(forType: .string) == "https://writemd.app/")
   }
 }
 
