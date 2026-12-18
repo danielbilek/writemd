@@ -602,10 +602,15 @@ import VimMode
   }
 
   @Test func pasteAndAnAgentsEditKeepTheCaretsLineInTheMiddle() async throws {
-    let clipboard = NSPasteboard(name: NSPasteboard.Name("FocusTypewriterTests"))
+    // a clipboard of this test's own: a named pasteboard is the whole Mac's, so a name shared with other test runs
+    // makes one clipboard of them all. Let go at the end, as a named pasteboard stays the Mac's until it is released
+    let clipboard = NSPasteboard(name: NSPasteboard.Name("writemd-test-\(UUID().uuidString)"))
     let kept = VimTextView.pasteboard
     VimTextView.pasteboard = clipboard
-    defer { VimTextView.pasteboard = kept }
+    defer {
+      VimTextView.pasteboard = kept
+      clipboard.releaseGlobally()
+    }
     await openLong()
     await tests.choose("Typewriter Mode")
     view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Section 5").location, length: 0))

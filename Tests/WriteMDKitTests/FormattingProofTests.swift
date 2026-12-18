@@ -20,6 +20,7 @@ import Testing
     let out = URL(fileURLWithPath: directory)
     try FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
     let format = FormattingTests()
+    defer { format.letGoOfTheClipboard() }
     let controller = format.controller
     controller.window.setContentSize(NSSize(width: 640, height: 300))
     controller.open(path: format.file("Notes.md", Self.text))
@@ -55,14 +56,14 @@ import Testing
     try await shot("4-italic-after.png", frame: true)
 
     // ⌘K with a web address on the clipboard
-    FormattingTests.clipboard.clearContents()
-    FormattingTests.clipboard.setString("https://writemd.app/", forType: .string)
+    format.clipboard.clearContents()
+    format.clipboard.setString("https://writemd.app/", forType: .string)
     await reset(selecting: "plan")
     try await shot("5-link-before.png")
     await format.link()
     #expect(controller.textView.string.contains("the [plan](https://writemd.app/) today"))
     try await shot("6-link-after.png")
-    FormattingTests.clipboard.clearContents()
+    format.clipboard.clearContents()
 
     // ( and " typed: the partner goes in after the caret
     await reset(caretAfter: "send it.")
