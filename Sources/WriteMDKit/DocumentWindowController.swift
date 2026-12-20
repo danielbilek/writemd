@@ -847,7 +847,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   /// The caret at the start of the heading's title, the heading near the top of the text shown, and the keys back with
-  /// that text. Side by side, the preview follows the editor as it does when scrolled.
+  /// that text. In Typewriter Mode the heading's line goes to the middle of the pane instead, as it does for every move
+  /// of the caret, so that the next key does not move the text again. Side by side, the preview follows the editor as
+  /// it does when scrolled.
   func jump(to item: OutlineItem) {
     let text = textView.string as NSString
     textView.setSelectedRange(NSRange(location: Self.caretPlace(item.titleStart, in: text), length: 0))
@@ -857,6 +859,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       if let place = previewPlace(ofLine: item.line) {
         Self.scroll(preview.textView, in: preview.scrollView, toCharacter: place, margin: Self.topFadeHeight)
       }
+    } else if textView.typewriterMode {
+      textView.centerCaretLine()
     } else {
       Self.scroll(textView, in: scrollView, toCharacter: Self.caretPlace(item.location, in: text), margin: Self.topFadeHeight)
     }
