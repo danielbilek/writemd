@@ -51,12 +51,30 @@ enum FileActions {
     var picturesLeft: Bool
   }
 
+  /// Whether the pictures folder named for `url` (`<name>.assets`) is the file's own to take along: the file is a
+  /// Markdown document, and no other Markdown document beside it has the same name, for the folder may be theirs too.
+  /// A folder of that name, or a text file, is not the one the folder was named for.
+  static func ownsPicturesFolder(_ url: URL) -> Bool {
+    let manager = FileManager.default
+    var isFolder: ObjCBool = false
+    guard !manager.fileExists(atPath: url.path, isDirectory: &isFolder) || !isFolder.boolValue,
+          DocumentPictures.markdownExtensions.contains(url.pathExtension.lowercased()) else { return false }
+    let stem = url.deletingPathExtension().lastPathComponent
+    let names = (try? manager.contentsOfDirectory(atPath: url.deletingLastPathComponent().path)) ?? []
+    return !names.contains { name in
+      let other = name as NSString
+      return other.deletingPathExtension == stem && name != url.lastPathComponent
+        && DocumentPictures.markdownExtensions.contains(other.pathExtension.lowercased())
+    }
+  }
+
   /// Renames the file at `url` to `name`, in its own folder. Nothing is overwritten: a name that is taken, empty, a
   /// dot name, or has a slash in it is refused before anything moves. The file goes first.
   static func rename(_ url: URL, to name: String) throws -> Renamed {
     let manager = FileManager.default
     guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.contains("\0") else { throw CocoaError(.fileWriteInvalidFileName) }
     let to = url.deletingLastPathComponent().appendingPathComponent(name)
+    let ownsPictures = ownsPicturesFolder(url)   // read before anything moves
     if to.path == url.path { return Renamed(url: url, pictures: false, picturesLeft: false) }
     if name.caseInsensitiveCompare(url.lastPathComponent) == .orderedSame {
       // only the case differs: the same file on a disk that does not tell case apart
@@ -66,13 +84,14 @@ enum FileActions {
       guard !manager.fileExists(atPath: to.path) else { throw CocoaError(.fileWriteFileExistsError, userInfo: [NSFilePathErrorKey: to.path]) }
       try manager.moveItem(at: url, to: to)
     }
-    // Its pictures folder (`<name>.assets`, beside it) follows when there is one named for the old name and none
-    // for the new. When the new name has one already nothing is overwritten, and when it cannot be moved the file's
-    // renaming stands: either way the folder stays, and with it the links to it.
+    // Its pictures folder (`<name>.assets`, beside it) follows when the file is the Markdown document it was named
+    // for, there is one under the old name and none under the new. When the new name has one already nothing is
+    // overwritten, and when it cannot be moved the file's renaming stands: either way the folder stays, and with it
+    // the links to it.
     let old = DocumentPictures.assetsFolder(forDocument: url.path), new = DocumentPictures.assetsFolder(forDocument: to.path)
     var pictures = false, left = false
     var isFolder: ObjCBool = false
-    if old.path != new.path, manager.fileExists(atPath: old.path, isDirectory: &isFolder), isFolder.boolValue {
+    if ownsPictures, old.path != new.path, manager.fileExists(atPath: old.path, isDirectory: &isFolder), isFolder.boolValue {
       if manager.fileExists(atPath: new.path) {
         left = true
       } else {

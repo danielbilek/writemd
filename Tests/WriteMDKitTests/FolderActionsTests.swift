@@ -508,6 +508,42 @@ import Testing
     #expect(names(try #require(await rows(7, in: next))) == ["Lisbon", "Porto", "Projects", "later.md", "plan.md", "Ideas.md", "Inbox.md"])
   }
 
+  /// Only the Markdown document a pictures folder is named for takes it along: not a folder with the same name, and
+  /// not a text file with it.
+  @Test func aFolderOrATextFileNamedLikeADocumentDoesNotTakeItsPicturesFolder() async throws {
+    make("Notes.md", "# Notes\n\n![a](Notes.assets/a.png)\n")
+    make("Notes.assets/a.png", FilesViewTests.png)
+    make("Notes/keep", "")
+    make("Notes.txt", "Plain\n")
+    controller.open(path: url("Notes.md").path)
+    await showFiles()
+    let table = try #require(await rows(4))
+    // the folder
+    await choose("Rename", from: menu(row: try #require(row("Notes", in: table)), in: table))
+    await rename(to: "Archive")
+    #expect(folderExists("Archive") && folderExists("Notes.assets") && fileExists("Notes.assets/a.png") && !folderExists("Archive.assets"))
+    #expect(controller.textView.string == "# Notes\n\n![a](Notes.assets/a.png)\n" && !controller.isDirty)
+    // the text file
+    await choose("Rename", from: menu(row: try #require(row("Notes.txt", in: table)), in: table))
+    await rename(to: "Plain.txt")
+    #expect(fileExists("Plain.txt") && folderExists("Notes.assets") && fileExists("Notes.assets/a.png") && !folderExists("Plain.assets"))
+    #expect(controller.textView.string == "# Notes\n\n![a](Notes.assets/a.png)\n" && !controller.isDirty)
+  }
+
+  @Test func aSecondMarkdownDocumentWithTheSameNameKeepsThePicturesFolderWhereItIs() async throws {
+    make("Notes.md", "![a](Notes.assets/a.png)\n")
+    make("Notes.markdown", "Also ![a](Notes.assets/a.png)\n")
+    make("Notes.assets/a.png", FilesViewTests.png)
+    controller.open(path: url("Notes.md").path)
+    await showFiles()
+    let table = try #require(await rows(3))
+    await choose("Rename", from: menu(row: try #require(row("Notes.md", in: table)), in: table))
+    await rename(to: "Ideas.md")
+    // the folder may be the other document's too: it stays, and the links of both with it
+    #expect(fileExists("Ideas.md") && fileExists("Notes.markdown") && fileExists("Notes.assets/a.png") && !folderExists("Ideas.assets"))
+    #expect(controller.textView.string == "![a](Notes.assets/a.png)\n" && !controller.isDirty)
+  }
+
   @Test func renamingAFolderKeepsTheWindowsOfTheFilesInItOnTheirNewPaths() async throws {
     fixture()
     controller.open(path: url("Travel/Ideas.md").path)

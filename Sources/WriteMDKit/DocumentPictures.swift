@@ -22,6 +22,9 @@ nonisolated struct DocumentPictures: Sendable {
   /// Where an untitled text's pictures are kept.
   let draftFolder: URL
 
+  /// The kinds of file that keeps its pictures in such a folder: Markdown documents, not plain text.
+  nonisolated static let markdownExtensions: Set<String> = ["md", "markdown", "mdx"]
+
   /// `notes.md` → `notes.assets`, beside it.
   static func assetsFolder(forDocument path: String) -> URL {
     let file = URL(fileURLWithPath: path)
