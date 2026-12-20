@@ -89,12 +89,17 @@ enum FileActions {
     let to = url.deletingLastPathComponent().appendingPathComponent(name)
     let ownsPictures = ownsPicturesFolder(url)   // read before anything moves
     if to.path == url.path { return Renamed(url: url, pictures: false, picturesLeft: false) }
-    if name.caseInsensitiveCompare(url.lastPathComponent) == .orderedSame {
-      // only the case differs: the same file on a disk that does not tell case apart
+    if manager.fileExists(atPath: to.path) {
+      // the name is there. Only the case differing is the same file on a disk that does not tell cases apart, and
+      // the file is renamed under its new case; on a disk that does, the other file stays and nothing is overwritten
+      // (rename(2) would replace it)
+      let caseOnly = name.caseInsensitiveCompare(url.lastPathComponent) == .orderedSame
+      guard caseOnly, sameFile(url, to) else {
+        // the name as every SDK has it (a newer one calls it fileWriteFileExists)
+        throw CocoaError(.fileWriteFileExistsError, userInfo: [NSFilePathErrorKey: to.path])
+      }
       guard Darwin.rename(url.path, to.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     } else {
-      // the name as every SDK has it (a newer one calls it fileWriteFileExists)
-      guard !manager.fileExists(atPath: to.path) else { throw CocoaError(.fileWriteFileExistsError, userInfo: [NSFilePathErrorKey: to.path]) }
       try manager.moveItem(at: url, to: to)
     }
     // Its pictures folder (`<name>.assets`, beside it) follows when the file is the Markdown document it was named
