@@ -15,6 +15,19 @@ enum FileActions {
   nonisolated(unsafe) static var revealInFinder: @MainActor (URL) -> Void = FileActions.inFinder
   static func inFinder(_ url: URL) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
 
+  /// Whether two names are one file: the same name under another case on a disk that does not tell cases apart, or
+  /// two files on one that does. The tests give their own answer, as no such disk is made in a test.
+  nonisolated(unsafe) static var sameFile: @MainActor (URL, URL) -> Bool = FileActions.oneFile
+
+  /// One file when the disk gives both names the same identity.
+  static func oneFile(_ one: URL, _ other: URL) -> Bool {
+    func identity(_ url: URL) -> AnyObject? {
+      (try? url.resourceValues(forKeys: [.fileResourceIdentifierKey]))?.fileResourceIdentifier
+    }
+    guard let first = identity(one), let second = identity(other) else { return false }
+    return first.isEqual(second)
+  }
+
   /// Puts a path on the clipboard. The tests listen themselves.
   nonisolated(unsafe) static var copyPath: @MainActor (String) -> Void = FileActions.toTheClipboard
   static func toTheClipboard(_ path: String) {

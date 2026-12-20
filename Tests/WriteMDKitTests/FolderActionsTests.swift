@@ -510,6 +510,29 @@ import Testing
 
   /// Only the Markdown document a pictures folder is named for takes it along: not a folder with the same name, and
   /// not a text file with it.
+  /// On a disk that tells cases apart, Inbox.md and inbox.md are two files: renaming one to the other's name must
+  /// not overwrite it. No such disk is made in a test; the app is told, as the disk would tell it, that they are two.
+  @Test func aNameThatDiffersOnlyInCaseIsRefusedWhenItIsAnotherFile() async throws {
+    fixture()
+    controller.open(path: url("Travel/Ideas.md").path)
+    await showFiles()
+    let table = try #require(await rows(5))
+    var told: [String] = []
+    controller.tellPerson = { _, message, _ in told.append(message) }
+    FileActions.sameFile = { _, _ in false }
+    defer { FileActions.sameFile = FileActions.oneFile }
+    await choose("Rename", from: menu(row: try #require(row("Inbox.md", in: table)), in: table))
+    await rename(to: "inbox.md")
+    #expect(told == ["Inbox.md could not be renamed."])
+    #expect(text("Travel/Inbox.md") == "Words.\n")
+    #expect(names(try #require(table)).contains("Inbox.md"))
+    // the same name under another case on this Mac's disk, which does not tell cases apart: still allowed
+    FileActions.sameFile = FileActions.oneFile
+    await choose("Rename", from: menu(row: try #require(row("Inbox.md", in: table)), in: table))
+    await rename(to: "inbox.md")
+    #expect(told.count == 1 && text("Travel/inbox.md") == "Words.\n")
+  }
+
   @Test func aFolderOrATextFileNamedLikeADocumentDoesNotTakeItsPicturesFolder() async throws {
     make("Notes.md", "# Notes\n\n![a](Notes.assets/a.png)\n")
     make("Notes.assets/a.png", FilesViewTests.png)
