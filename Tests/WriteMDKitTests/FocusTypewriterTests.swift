@@ -651,4 +651,195 @@ import VimMode
     find.performFind(.hideFindInterface, for: view)
     tests.store.setTextZoom(100)
   }
+
+  // MARK: a jump without a key
+
+  /// `text`'s whole text laid out and its view sized to it, as it is once it has been scrolled through: until then the
+  /// layout guesses the place and the height of what it has not laid out yet.
+  static func layOutWhole(_ text: NSTextView) {
+    guard let layout = text.layoutManager, let container = text.textContainer else { return }
+    layout.ensureLayout(for: container)
+    text.sizeToFit()
+  }
+
+  /// Whether the line `character` is on is within 40 points of the top of the editor's pane.
+  func nearTop(_ character: Int) -> Bool {
+    let top = tests.fromTop(character)
+    let ok = top >= 0 && top <= 40
+    if !ok { Issue.record("the heading is \(top) points from the top") }
+    return ok
+  }
+
+  /// Whether the line `character` is on is shown in the upper half of the editor's pane.
+  func shownAboveTheMiddle(_ character: Int) -> Bool {
+    let top = tests.fromTop(character)
+    let ok = top >= 0 && top < clip.bounds.height / 2
+    if !ok { Issue.record("the heading is \(top) points from the top of the pane") }
+    return ok
+  }
+
+  /// A long text with a heading on its very first line, and one a few lines under it.
+  static let fromTheStart = "# Title\n\nAn intro line.\n\n## Near the top\n\n" + OutlineTests.long(12)
+
+  @Test func anOutlineClickBringsTheHeadingToTheMiddleInTypewriterMode() async throws {
+    controller.open(path: tests.file("from-the-start.md", Self.fromTheStart))
+    await tests.settle(0.2)
+    await tests.choose("Typewriter Mode")
+    await tests.showOutline()
+    controller.window.makeFirstResponder(nil)
+    let text = view.string as NSString
+    let title = text.range(of: "# Title").location + 2, near = text.range(of: "## Near the top").location + 3
+    // the middle of the text
+    await tests.click(row: 8)
+    #expect(view.selectedRange() == NSRange(location: tests.section(7).title, length: 0))
+    #expect(controller.window.firstResponder === view)
+    #expect(isCentred("after a click on Section 7"))
+    #expect(tests.marked == 8)
+    // the next key does not move the text again
+    let before = clip.bounds.minY
+    press(.right)
+    #expect(abs(clip.bounds.minY - before) < 1, "the key after the click moved the pane by \(clip.bounds.minY - before)")
+    // the last heading: the room Typewriter Mode keeps under the text lets its line reach the middle
+    await tests.click(row: 13)
+    #expect(view.selectedRange() == NSRange(location: tests.section(12).title, length: 0))
+    #expect(isCentred("after a click on Section 12"))
+    #expect(tests.marked == 13)
+    // near the very start there is not half a pane of text above the heading: the pane stays at its top and the heading
+    // as high as it is in the text
+    await tests.click(row: 1)
+    #expect(view.selectedRange() == NSRange(location: near, length: 0))
+    #expect(clip.bounds.minY == 0, "the pane is scrolled to \(clip.bounds.minY)")
+    #expect(shownAboveTheMiddle(near))
+    // the first line of all
+    await tests.click(row: 0)
+    #expect(view.selectedRange() == NSRange(location: title, length: 0))
+    #expect(clip.bounds.minY == 0, "the pane is scrolled to \(clip.bounds.minY)")
+    #expect(nearTop(title))
+    #expect(tests.marked == 0)
+    await tests.choose("Typewriter Mode")
+    #expect(tests.app.controllers.allSatisfy { !$0.window.isVisible }, "a window was put on screen")
+  }
+
+  /// Off, a click puts the heading near the top of the pane, as it always did; on, in the middle; off again, near the
+  /// top again.
+  @Test func withTypewriterModeOffAClickPutsTheHeadingNearTheTopOnItPutsItInTheMiddle() async throws {
+    await openLong()
+    await tests.showOutline()
+    controller.window.makeFirstResponder(nil)
+    await tests.click(row: 6)
+    #expect(view.selectedRange() == NSRange(location: tests.section(7).title, length: 0))
+    #expect(nearTop(tests.section(7).line))
+    await tests.choose("Typewriter Mode")
+    await tests.click(row: 2)
+    #expect(view.selectedRange().location == tests.section(3).title)
+    #expect(isCentred("after a click on Section 3"))
+    await tests.choose("Typewriter Mode")
+    #expect(item("Typewriter Mode")?.state == .off)
+    await tests.click(row: 8)
+    #expect(view.selectedRange() == NSRange(location: tests.section(9).title, length: 0))
+    #expect(nearTop(tests.section(9).line))
+  }
+
+  /// Side by side, the click centres the editor's pane and the preview follows it, as it follows every scroll of it.
+  @Test func inSplitViewAnOutlineClickCentresTheEditorAndThePreviewFollows() async throws {
+    controller.window.setContentSize(NSSize(width: 1300, height: 580))
+    await openLong()
+    controller.toggleSplitView()
+    await tests.choose("Typewriter Mode")
+    await tests.showOutline()
+    await tests.settle(0.3)
+    // both texts laid out whole, so that their lengths are known to the last line, and a turn of the app after it
+    Self.layOutWhole(view)
+    Self.layOutWhole(controller.preview.textView)
+    await tests.settle(0.1)
+    await tests.click(row: 6)
+    #expect(view.selectedRange().location == tests.section(7).title)
+    #expect(isCentred("after a click on Section 7"))
+    await tests.settle(0.3)
+    // as far down its own length as the editor is; the room Typewriter Mode adds under the text is left out of that
+    let previewScroll = controller.preview.scrollView, previewClip = previewScroll.contentView
+    let editorRoom = view.bounds.height - clip.bounds.height - view.typewriterRoom
+    let previewRoom = (previewScroll.documentView?.frame.height ?? 0) - previewClip.bounds.height
+    #expect(editorRoom > 1000 && previewRoom > 1000, "the editor has \(editorRoom) points to scroll, the preview \(previewRoom)")
+    let from = clip.bounds.minY / editorRoom, to = previewClip.bounds.minY / previewRoom
+    #expect(abs(from - to) < 0.01, "the editor is \(from) of the way down, the preview \(to)")
+    controller.toggleSplitView()
+    await tests.choose("Typewriter Mode")
+  }
+
+  /// In the preview alone there is no caret to keep in the middle: with Typewriter Mode on, a click scrolls the
+  /// preview to the heading as it does with it off. It did so before the fix too: this guards that it goes on so.
+  @Test func inThePreviewAloneAClickScrollsThePreviewWithTypewriterModeOnToo() async throws {
+    await openLong()
+    await tests.choose("Typewriter Mode")
+    controller.togglePreview()
+    await tests.showOutline()
+    await tests.settle(0.3)
+    await tests.click(row: 6)
+    let preview = controller.preview
+    #expect(controller.window.firstResponder === preview.textView)
+    let heading = tests.fromTop((preview.textView.string as NSString).range(of: "Section 7").location, in: preview.textView)
+    #expect(heading >= 0 && heading <= 40, "the heading is \(heading) points from the top")
+    #expect(tests.marked == 6)
+    controller.togglePreview()
+    await tests.choose("Typewriter Mode")
+  }
+
+  /// Edit > Find > Jump to Selection (⌘J) with Typewriter Mode on, the pane scrolled away from the caret by hand: the
+  /// caret's line goes to the middle. That is AppKit's own centring of the selection, which needs nothing from the
+  /// mode, so this passed before the fix too: it guards that a jump without a key keeps centring.
+  @Test func jumpToSelectionBringsTheCaretsLineToTheMiddleInTypewriterMode() async throws {
+    await openLong()
+    await tests.choose("Typewriter Mode")
+    Self.layOutWhole(view)
+    view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Section 5").location, length: 0))
+    // scrolled away by hand, as the wheel or the trackpad does, until the caret is out of sight
+    clip.scroll(to: NSPoint(x: clip.bounds.minX, y: 0))
+    view.enclosingScrollView!.reflectScrolledClipView(clip)
+    await tests.settle(0.2)
+    #expect(caretOffCentre() > 400, "the caret's line is \(caretOffCentre()) from the middle before the jump")
+    let menu = tests.app.makeMenu()
+    let find = try #require(menu.items.first { $0.submenu?.title == "Edit" }?.submenu?.items.first { $0.submenu?.title == "Find" }?.submenu)
+    let item = try #require(find.items.first { $0.title == "Jump to Selection" })
+    #expect(item.keyEquivalent == "j" && item.keyEquivalentModifierMask == [.command])
+    let caret = view.selectedRange()
+    let action = try #require(item.action)
+    #expect(NSApp.sendAction(action, to: view, from: item))
+    await tests.settle(0.2)
+    #expect(view.selectedRange() == caret)
+    #expect(isCentred("after Jump to Selection"))
+  }
+
+  /// Side by side with Typewriter Mode on, a click on a footnote's number in the preview scrolls the preview to its
+  /// note. The editor's caret is not moved, so no line of it is brought to the middle: the editor follows the preview
+  /// as it follows any scroll of it, and the caret's line stays where it was, out of sight. As before the fix: this
+  /// guards that a click in the preview does not start moving the editor's caret.
+  @Test func inSplitViewAFootnoteClickScrollsThePreviewAndLeavesTheEditorsCaret() async throws {
+    controller.window.setContentSize(NSSize(width: 1300, height: 580))
+    let filler = (1...60).map { "Paragraph \($0) of words that fill the page so that the note is far below." }.joined(separator: "\n\n")
+    controller.open(path: tests.file("notes.md", "A claim that needs a source.[^src]\n\n\(filler)\n\n[^src]: The source, at the end.\n"))
+    controller.toggleSplitView()
+    await tests.settle(0.5)
+    // the caret on the first line
+    view.setSelectedRange(NSRange(location: 0, length: 0))
+    await tests.choose("Typewriter Mode")
+    Self.layOutWhole(view)
+    Self.layOutWhole(controller.preview.textView)
+    await tests.settle(0.1)
+    let page = controller.preview.rendered
+    let shown = page.string as NSString
+    let reference = NSMaxRange(shown.range(of: "A claim that needs a source."))
+    let link = try #require(page.attribute(.link, at: reference, effectiveRange: nil), "no link at the footnote's number")
+    let before = clip.bounds.minY, caret = view.selectedRange()
+    #expect(before < 100, "the pane is at \(before) before the click")
+    controller.preview.textView.clicked(onLink: link, at: reference)
+    await tests.settle(0.4)
+    let note = tests.fromTop(shown.range(of: "The source, at the end.").location, in: controller.preview.textView)
+    #expect(note >= 0 && note <= controller.preview.scrollView.contentView.bounds.height, "the note is \(note) points from the top of the preview")
+    #expect(clip.bounds.minY > before + 1000, "the editor is at \(clip.bounds.minY), before the click \(before): it did not follow the preview")
+    #expect(view.selectedRange() == caret, "the caret moved to \(view.selectedRange().location)")
+    #expect(abs(caretOffCentre()) > 200, "the caret's line was brought to \(caretOffCentre()) from the middle")
+    controller.toggleSplitView()
+    await tests.choose("Typewriter Mode")
+  }
 }
