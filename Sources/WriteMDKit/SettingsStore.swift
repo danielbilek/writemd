@@ -44,8 +44,10 @@ public final class SettingsStore {
   public private(set) var outlineWidth: Double
   /// Which view the sidebar shows: the outline, until Files is chosen.
   public private(set) var sidebarView: SidebarViewKind
-  /// The folders left open in a Files view, by their whole paths, so that they open again.
+  /// The folders left open in a Files view, by their whole paths, so that they open again; the oldest first.
   private(set) var expandedFolders: [String]
+  /// The same as a set: a folder's lookup does not walk the list.
+  private var expanded: Set<String> = []
   static let keptExpandedFolders = 5_000
   public static let outlineWidthRange = 150.0...320.0, defaultOutlineWidth = 190.0
   /// View > Focus Mode and View > Typewriter Mode, in every window: the app's, as the outline is. Off until chosen.
@@ -99,6 +101,7 @@ public final class SettingsStore {
     typewriterMode = CustomTheme.bool(root["typewriterMode"]) ?? false
     sidebarView = (root["sidebarView"] as? String).flatMap(SidebarViewKind.init(rawValue:)) ?? .outline
     expandedFolders = (root["expandedFolders"] as? [Any])?.compactMap { $0 as? String } ?? []
+    expanded = Set(expandedFolders)
     openWindows = (root["openWindows"] as? [Any] ?? []).compactMap(WindowPlace.init(json:))
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
@@ -258,12 +261,13 @@ public final class SettingsStore {
 
   /// A folder was expanded or closed in a Files view: remembered, the oldest let go past a few thousand. Nothing any
   /// window shows changes now, so none is told.
-  public func setFolderExpanded(_ path: String, _ expanded: Bool) {
+  public func setFolderExpanded(_ path: String, _ open: Bool) {
     expandedFolders.removeAll { $0 == path }
-    if expanded {
+    if open {
       expandedFolders.append(path)
       if expandedFolders.count > Self.keptExpandedFolders { expandedFolders.removeFirst(expandedFolders.count - Self.keptExpandedFolders) }
     }
+    expanded = Set(expandedFolders)
     save()
   }
 
@@ -271,7 +275,10 @@ public final class SettingsStore {
   func renameExpandedFolders(from old: String, to new: String) {
     let before = expandedFolders
     expandedFolders = expandedFolders.map { $0 == old || $0.hasPrefix(old + "/") ? new + $0.dropFirst(old.count) : $0 }
-    if expandedFolders != before { save() }
+    if expandedFolders != before {
+      expanded = Set(expandedFolders)
+      save()
+    }
   }
 
   /// Remembers the windows that are open, for the next launch. Nothing a window shows changes, so none is told.

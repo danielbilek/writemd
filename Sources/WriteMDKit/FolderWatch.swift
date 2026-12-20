@@ -66,6 +66,8 @@ private nonisolated func folderWatchCallback(_ info: UnsafeMutableRawPointer?, _
 nonisolated final class StreamBox: @unchecked Sendable {
   private let stream: FSEventStreamRef
   private var started = false
+  /// Stopped and invalidated by `stop`: the deinit only releases the stream then.
+  private var finished = false
 
   init(_ stream: FSEventStreamRef) {
     self.stream = stream
@@ -81,13 +83,14 @@ nonisolated final class StreamBox: @unchecked Sendable {
   func stop() {
     guard started else { return }
     started = false
+    finished = true
     FSEventStreamStop(stream)
     FSEventStreamInvalidate(stream)
   }
 
   deinit {
-    FSEventStreamStop(stream)
-    FSEventStreamInvalidate(stream)
+    if started { FSEventStreamStop(stream) }
+    if !finished { FSEventStreamInvalidate(stream) }
     FSEventStreamRelease(stream)
   }
 }
