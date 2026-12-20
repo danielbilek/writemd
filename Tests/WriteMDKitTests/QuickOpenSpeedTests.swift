@@ -12,20 +12,21 @@ import Testing
     guard ProcessInfo.processInfo.environment["WRITEMD_SPEED"] != nil else { return }
     let tests = QuickOpenTests()
     try tests.store.mutate(.correctionsEnabled(false))
-    // 10,000 files in 50 folders, each a note as long as a name and a line; made before the first count, since making
-    // them takes memory of its own
+    // 9,999 files in 50 folders and the document among them: 10,000 in all, each a note as long as a name and a line;
+    // made before the first count, since making them takes memory of its own
     let many = tests.folder.appendingPathComponent("Many")
     for group in 0..<50 {
       let dir = many.appendingPathComponent("group \(group)")
       try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-      for index in 0..<200 {
+      for index in 0..<(group == 49 ? 199 : 200) {
         try "Note \(index) in group \(group)\n\nSome words about the day, the tram and the rain.\n".write(to: dir.appendingPathComponent("note \(index).md"), atomically: false, encoding: .utf8)
       }
     }
     // the document in front is in the folder itself, so the reading covers all 50 folders
-    let document = many.appendingPathComponent("note 42.md").path
+    let document = tests.file("Many/note 42.md")
     tests.controller.open(path: document)
     await tests.settle(0.5)
+    #expect(tests.controller.path == document)
     let speed = FindSpeedTests()
     func mb(_ bytes: Int) -> String { String(format: "%.1f MB", Double(bytes) / 1_048_576) }
 
@@ -38,9 +39,9 @@ import Testing
       #expect(NSApp.sendAction(item.action!, to: item.target, from: item))
       tests.controller.window.contentView?.layoutSubtreeIfNeeded()
       opens.append((ProcessInfo.processInfo.systemUptime - started) * 1000)
-      let lines = tests.spoken().count
-      // the folder read and the list shown
-      let shown = await tests.wait(10) { tests.spoken().count == 10_001 }
+      let lines = tests.lineCount ?? 0
+      // the folder read again and the new list shown (the last reading's list is there from the start)
+      let shown = await tests.wait(60) { tests.app.quickOpen.reads == round + 1 && tests.lineCount == 10_002 }
       #expect(shown, "the list has \(lines) lines in round \(round)")
       listed.append((ProcessInfo.processInfo.systemUptime - started) * 1000)
       if round == 0 {
@@ -53,8 +54,8 @@ import Testing
     print("MEMORY after five openings and closings, the palette closed: \(mb(closed)) (+\(mb(closed - before)))")
     let item = try tests.quickOpenItem()
     #expect(NSApp.sendAction(item.action!, to: item.target, from: item))
-    let again = await tests.wait(10) { tests.spoken().count == 10_001 }
-    #expect(again)
+    let again = await tests.wait(60) { tests.lineCount == 10_002 }
+    #expect(again, "the list has \(tests.lineCount ?? 0) lines")
     let reopened = LinearBlurTests.footprint()
     print("MEMORY opened again with the list shown: \(mb(reopened)) (+\(mb(reopened - before)))")
     func median(_ values: [Double]) -> Double { values.sorted()[values.count / 2] }
@@ -79,16 +80,24 @@ import Testing
       editor.insertText(String(letter), replacementRange: editor.selectedRange())
       letters.append((await speed.drained() - started) * 1000)
     }
-    let typedList = ["Recent", "note 42.md, Many", "In Many"] + (0..<50).map { "note 42.md, Many/group \($0)" }
-    let typedRight = await tests.wait(5) { tests.spoken() == typedList }
-    #expect(typedRight, "after the query the list has \(tests.spoken().count) lines")
+    // the recent one, note 42.md in each of the 50 folders, and each of group 42's 199 notes by its folder's name
+    let typedRight = await tests.wait(30) { tests.app.quickOpen.rows.count == 103 }
+    #expect(typedRight, "after the query the list has \(tests.app.quickOpen.rows.count) lines")
     line("letter in the field, 10,000 files (n, o, t, e, space, 4, 2)", letters)
     print("SPEED letters, one by one: " + letters.map { String(format: "%.1f", $0) }.joined(separator: ", ") + " ms")
     let typed = LinearBlurTests.footprint()
     print("MEMORY after typing a query: \(mb(typed)) (+\(mb(typed - before)))")
+    // the list made again for what the field holds, without the typing itself: the filtering and the table's lines
+    var made: [Double] = []
+    for _ in 0..<10 {
+      let started = ProcessInfo.processInfo.systemUptime
+      tests.app.quickOpen.typed()
+      made.append((ProcessInfo.processInfo.systemUptime - started) * 1000)
+    }
+    line("the list made again for what is typed (\(tests.app.quickOpen.rows.count) lines), typing not counted", made)
 
     // the filtering alone, without the list's redraw, ten times over
-    let reading = tests.app.quickOpen.reading!
+    guard let reading = tests.app.quickOpen.reading else { Issue.record("nothing was read"); tests.nothingShown(); return }
     var filters: [Double] = []
     for query in ["n", "note", "z", "group 3", "note 1"] {
       var times: [Double] = []

@@ -37,9 +37,12 @@ import Testing
 
   func codes(_ text: String) -> [UInt32] { Array(text.unicodeScalars.map(\.value)) }
 
-  func folded(_ text: String) -> (codes: [UInt32], starts: [Bool]) {
+  func folded(_ text: String) -> (codes: [UInt32], starts: [Bool]) { QuickOpenFolding().fold(text) }
+
+  /// The text as a file's name or way is kept: one code a character, the top bit where a word starts.
+  func merged(_ text: String) -> [UInt32] {
     var folding = QuickOpenFolding()
-    return folding.fold(text)
+    return folding.merged(text)
   }
 
   // MARK: reading
@@ -107,7 +110,7 @@ import Testing
   // MARK: folding
 
   @Test func foldingPaysNoHeedToCaseOrAccentsAndKnowsWhereAWordStarts() {
-    var folding = QuickOpenFolding()
+    let folding = QuickOpenFolding()
     let upper = folding.fold("Zpráva ČR notes-2025")
     let lower = folding.fold("zprava cr notes 2025")
     #expect(upper.codes.map { $0 == 45 ? 32 : $0 } == lower.codes)
@@ -131,8 +134,7 @@ import Testing
 
   @Test func theLettersAreFoundInOrderAndRunsOfThemNextToEachOtherScoreBest() {
     func places(_ query: String, in text: String) -> [Int]? {
-      let folded = self.folded(text)
-      return QuickOpenFiles.places(of: QuickOpenFiles.pattern(query), in: folded.codes, starts: folded.starts)
+      QuickOpenFiles.places(of: QuickOpenFiles.pattern(query), in: merged(text))
     }
     #expect(places("ls", in: "Lisbon.md") == [0, 2])
     #expect(places("ln", in: "Lisbon notes.md") == [0, 7])
@@ -150,7 +152,7 @@ import Testing
     #expect(places("nn", in: "notes.md") == nil)
 
     func score(_ places: [Int], of text: String) -> Int {
-      QuickOpenFiles.score(places, starts: folded(text).starts)
+      QuickOpenFiles.score(places, of: merged(text))
     }
     // a letter is 1, a word's first letter 9, one next to the letter before it 6 more, and a gap before a letter costs
     // as much as it is long, up to 8
@@ -167,11 +169,13 @@ import Testing
     file("Travel/Lisbon/Lisbon.md")
     // as read() makes it: the name, and the way it is matched by, its folders under the folder listed and the name
     let made = QuickOpenFiles.read(folder: folder.appendingPathComponent("Travel"), recent: []).files[0]
-    #expect(made.nameCodes == codes("lisbon.md"))
-    #expect(made.pathCodes == codes("lisbon/lisbon.md"))
-    #expect(made.nameStarts == [true, false, false, false, false, false, false, true, false])
-    #expect(made.pathStarts == [true, false, false, false, false, false, false, true, false, false, false, false, false, false, true, false])
+    // the codes without the top bit are the small letters; the top bit is where a word starts
+    #expect(made.nameCodes.map { $0 & ~QuickOpenFiles.wordStart } == codes("lisbon.md"))
+    #expect(made.pathCodes.map { $0 & ~QuickOpenFiles.wordStart } == codes("lisbon/lisbon.md"))
+    #expect(made.nameCodes.map(QuickOpenFiles.isWordStart) == [true, false, false, false, false, false, false, true, false])
+    #expect(made.pathCodes.map(QuickOpenFiles.isWordStart) == [true, false, false, false, false, false, false, true, false, false, false, false, false, false, true, false])
     #expect(made.nameAt == 7)
+    #expect(made.nameCodes == merged("Lisbon.md"))
     #expect(made.folder == "Travel/Lisbon")
 
     let name = QuickOpenFiles.match(QuickOpenFiles.pattern("lisb"), made)
