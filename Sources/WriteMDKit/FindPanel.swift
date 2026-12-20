@@ -155,7 +155,11 @@ final class FindPanel: NSView {
     body.layer?.borderColor = palette.borderStrong.cgColor
     for field in [searchField, replaceField] {
       field.textColor = palette.text
-      field.placeholderAttributedString = NSAttributedString(string: field.placeholderString ?? "", attributes: [
+      // the hint is the word the field was made with, the one VoiceOver reads it by. It is not read back from the
+      // field: once a hint is set with its colour the field no longer tells the word itself, and the panel is drawn
+      // again for every change of the profile.
+      let hint = field.accessibilityLabel() ?? ""
+      field.placeholderAttributedString = NSAttributedString(string: hint, attributes: [
         .foregroundColor: palette.textMuted, .font: field.font ?? .systemFont(ofSize: 12)])
     }
     for box in [searchBox, replaceBox] { box.layer?.backgroundColor = palette.text.withAlphaComponent(palette.darkBackground ? 0.08 : 0.06).cgColor }
