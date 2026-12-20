@@ -43,6 +43,9 @@ enum TabTitles {
   }
 }
 
+/// What the slot at a tab's left shows: nothing, the dot of a text with unsaved changes, or the × that closes the tab.
+enum TabSlotMark: Equatable { case none, dot, close }
+
 /// The strip of tabs: the row of tabs, and the + after it. Its empty room is not a target: a press there moves the
 /// window, as the strip does without tabs.
 final class TabStripView: NSView {
@@ -258,6 +261,14 @@ final class TabStripView: NSView {
 
   /// Whether each edge is faded now: where tabs are cut off, and only there.
   var fadedEdges: (left: Bool, right: Bool) { (scrollOffset > 0.5, scrollOffset + row.frame.width < contentWidth - 0.5) }
+
+  /// What the slot of tab `index` shows now: the × while the pointer is on the tab, else the dot while its text has
+  /// unsaved changes, else nothing.
+  func mark(_ index: Int) -> TabSlotMark {
+    guard items.indices.contains(index) else { return .none }
+    if index == hoveredIndex { return .close }
+    return items[index].isEdited ? .dot : .none
+  }
 
   /// A tab's place in the strip, as it is shown now.
   func shownFrame(_ index: Int) -> NSRect {
