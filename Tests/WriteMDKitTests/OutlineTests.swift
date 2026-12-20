@@ -119,7 +119,8 @@ import Testing
   /// The strip over the outline's right edge that VoiceOver calls a splitter.
   static func edge(in controller: DocumentWindowController) -> NSView? {
     func find(_ view: NSView) -> NSView? {
-      if view.accessibilityRole() == .splitter, view.accessibilityLabel() == "Outline width", !view.isHiddenOrHasHiddenAncestor { return view }
+      // the sidebar's edge, which resizes the outline: called the outline's before there were two views
+      if view.accessibilityRole() == .splitter, ["Sidebar width", "Outline width"].contains(view.accessibilityLabel() ?? ""), !view.isHiddenOrHasHiddenAncestor { return view }
       for sub in view.subviews { if let found = find(sub) { return found } }
       return nil
     }
@@ -474,9 +475,11 @@ import Testing
     let columnAfter = controller.textView.convert(NSPoint(x: controller.textView.textContainerOrigin.x, y: 0), to: nil).x
     #expect(columnAfter > columnBefore)
     #expect(columnAfter >= outline.frame.maxX + 42)
-    // the outline is between the strip at the top and the status bar
-    #expect(outline.frame.maxY == controller.window.contentView!.bounds.maxY - controller.headerHeight)
-    #expect(outline.frame.minY == StatusBarView.height)
+    // the outline is between the strip at the top and the status bar (its column is the window's, where the sidebar is)
+    let root = controller.window.contentView!
+    let outlineFrame = outline.convert(outline.bounds, to: root)
+    #expect(outlineFrame.maxY == root.bounds.maxY - controller.headerHeight)
+    #expect(outlineFrame.minY == StatusBarView.height)
     #expect(controller.statusBar.frame.minX == 0 && controller.statusBar.frame.width == controller.window.contentView!.bounds.width)
 
     // Find: the panel at the top right of the text's pane, over it

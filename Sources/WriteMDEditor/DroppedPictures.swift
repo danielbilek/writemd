@@ -15,7 +15,7 @@ public struct PastedContent {
   /// The kinds of file a picture is kept as, by their extensions.
   public static let pictureExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "heic", "tiff", "tif", "svg"]
   /// The kinds of file Write.md opens, as ⌘O does.
-  public static let documentExtensions: Set<String> = ["md", "markdown", "txt", "mdx"]
+  public nonisolated static let documentExtensions: Set<String> = ["md", "markdown", "txt", "mdx"]
   /// A picture's bytes, in the order they are preferred: PNG and JPEG, kept as they are, then TIFF, HEIC and WebP,
   /// written as PNG. GIF comes last: an app that offers it beside the others may have made it of 256 colours, and it is
   /// taken before them only when it moves (DocumentPictures.jobs), or when it is all there is.
@@ -25,10 +25,15 @@ public struct PastedContent {
   ]
   /// What a view that takes pictures and files registers for.
   public static let draggedTypes: [NSPasteboard.PasteboardType] = [.fileURL, .URL] + pictureDataTypes
+  /// What a file dragged from the app's Files view carries beside its address: it is to be linked where it is dropped,
+  /// not opened as a Markdown file is.
+  public static let linkFileType = NSPasteboard.PasteboardType("app.writemd.link-file")
 
   public var pictureFiles: [URL] = []
   public var documents: [URL] = []
   public var otherFiles: [URL] = []
+  /// The files dragged from the app's Files view that are not pictures (those are linked as pictures are): linked where they are dropped.
+  public var linkedFiles: [URL] = []
   /// The type of the picture's bytes, when there are some.
   public var pictureData: NSPasteboard.PasteboardType?
   /// The web address of a picture (its path ends in a picture's extension), with nothing else of a picture. The
@@ -39,10 +44,12 @@ public struct PastedContent {
   /// Reads the types and the files' addresses only, never a picture's bytes: it is cheap enough for each move of a drag.
   public init(_ pasteboard: NSPasteboard) {
     let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    let linked = pasteboard.types?.contains(Self.linkFileType) == true
     for url in urls {
       let kind = url.pathExtension.lowercased()
       if Self.pictureExtensions.contains(kind) { pictureFiles.append(url) }
-      else if Self.documentExtensions.contains(kind) { documents.append(url) }
+      else if Self.documentExtensions.contains(kind) && !linked { documents.append(url) }
+      else if linked { linkedFiles.append(url) }
       else { otherFiles.append(url) }
     }
     let types = pasteboard.types ?? []

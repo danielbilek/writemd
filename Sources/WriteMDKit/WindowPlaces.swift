@@ -18,6 +18,9 @@ struct WindowPlace: Equatable {
   /// The window was a tab, with others: of which group, in the list it is kept in, where among its tabs, and whether
   /// it was the tab selected. Nil for a window of its own, and in lists kept before there were tabs.
   var tab: Tab?
+  /// The folder opened in the window with File > Open Folder…, by its whole path; nil while its Files view shows the
+  /// folder of the document in it.
+  var folder: String?
 
   struct Tab: Equatable {
     var group: Int
@@ -25,8 +28,8 @@ struct WindowPlace: Equatable {
     var selected: Bool
   }
 
-  init(path: String?, draft: String?, frame: NSRect, selection: NSRange, top: Int, tab: Tab? = nil) {
-    self.path = path; self.draft = draft; self.frame = frame; self.selection = selection; self.top = top; self.tab = tab
+  init(path: String?, draft: String?, frame: NSRect, selection: NSRange, top: Int, tab: Tab? = nil, folder: String? = nil) {
+    self.path = path; self.draft = draft; self.frame = frame; self.selection = selection; self.top = top; self.tab = tab; self.folder = folder
   }
 
   init?(json value: Any?) {
@@ -45,6 +48,7 @@ struct WindowPlace: Equatable {
     if let group = number("tabGroup"), (0..<10_000).contains(group), (0..<10_000).contains(index) {
       tab = Tab(group: Int(group), index: Int(index), selected: source["tabSelected"] as? Bool ?? false)
     }
+    folder = source["folder"] as? String
   }
 
   var json: [String: Any] {
@@ -54,6 +58,7 @@ struct WindowPlace: Equatable {
     ]
     if let path { json["path"] = path }
     if let draft { json["draft"] = draft }
+    if let folder { json["folder"] = folder }
     if let tab {
       json["tabGroup"] = tab.group
       json["tabIndex"] = tab.index

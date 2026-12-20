@@ -45,6 +45,15 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private weak var lastOpenedFrom: DocumentWindowController?
   private weak var lastOpenedTab: DocumentWindowController?
   private var lastOpenedFromFront = 0
+  /// File > Open Folder…: the folder chosen, nil when the panel was cancelled. The tests choose it themselves.
+  var chooseFolder: @MainActor () -> URL? = {
+    let panel = NSOpenPanel()
+    panel.canChooseFiles = false
+    panel.canChooseDirectories = true
+    panel.allowsMultipleSelection = false
+    panel.prompt = "Open"
+    return panel.runModal() == .OK ? panel.url : nil
+  }
   /// The Mac's own setting, in Desktop & Dock: "Prefer tabs when opening documents". The tests give their own answer.
   var tabbingPreference: @MainActor () -> NSWindow.UserTabbingPreference = { NSWindow.userTabbingPreference }
   static let keptClosedFiles = 20
@@ -219,7 +228,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   func newWindow(visibly: Bool, tabOf: DocumentWindowController? = nil, after: DocumentWindowController? = nil) -> DocumentWindowController {
     let controller = DocumentWindowController(store: store)
     controller.onClose = { [weak self] closed in self?.closed(closed) }
-    controller.onTabsChange = { [weak self] changed in self?.refreshTabs(of: [changed.window]) }
+    controller.onTabsChange = { [weak self] changed in
+      self?.refreshTabs(of: [changed.window])
+      self?.filesMarksChanged()   // a file's unsaved dot in every Files view
+    }
     controller.tabStrip.onSelect = { [weak self, weak controller] index in
       guard let self, let tab = controller.flatMap({ self.tab(index, besides: $0) }) else { return }
       self.showTab(tab)
@@ -242,6 +254,16 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
     controller.onOpenFiles = { [weak self] paths, window in self?.openDropped(paths, on: window) }
     controller.fieldEditorFor = { [weak self] field in self?.quickOpen.fieldEditor(for: field) }
+    // the Files view of the open folder (FilesView.swift): a click opens, a rename or the Trash reaches every window
+    controller.files.openFile = { [weak self, weak controller] path, ownWindow in
+      guard let self else { return nil }
+      // shown when the window the file was chosen in is (the tests' are not)
+      let visibly = controller?.window.isVisible ?? false
+      return ownWindow ? self.openInOwnWindow(path: path, visibly: visibly) : self.open(path: path, from: controller, visibly: visibly)
+    }
+    controller.files.editedPaths = { [weak self] in self?.editedPaths() ?? [] }
+    controller.files.fileRenamed = { [weak self] old, new, pictures in self?.fileRenamed(from: old, to: new, pictures: pictures) }
+    controller.files.fileTrashed = { [weak self] path, folder in self?.fileTrashed(path, folder: folder) }
     controller.textsOfOtherWindows = { [weak self, weak controller] in
       guard let self else { return [] }
       return self.controllers.filter { $0 !== controller }.map(\.textView.string)
@@ -469,6 +491,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
     // the tabs left in its group, without it
     if let group = controller.closedFromTabGroup { refreshTabs(of: group.windows) }
+    filesMarksChanged()
     recordWindows()
   }
 
@@ -547,6 +570,44 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     return made
   }
 
+  /// Opens a file in a window of its own, whatever the Mac's tab setting: from the Files view's Open in New Window and
+  /// a ⌘-click. A window that shows it already is brought to the front, as one document has one window.
+  @discardableResult
+  func openInOwnWindow(path: String, visibly: Bool = true) -> DocumentWindowController? {
+    if let shown = controllers.first(where: { Self.same($0.path, path) }) {
+      if visibly { shown.showWindow() }
+      return shown
+    }
+    // read before any window is made for it: a file that cannot be read leaves nothing behind
+    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+    let made = newWindow(visibly: false)
+    made.open(path: path, text: text)
+    if visibly { made.showWindow() }
+    return made
+  }
+
+  /// The paths of the files shown in a window that have unsaved changes: what the Files view puts its dot on.
+  func editedPaths() -> Set<String> { Set(controllers.filter(\.tabIsEdited).compactMap(\.path)) }
+
+  /// Which files have unsaved changes changed: every Files view's dots again.
+  func filesMarksChanged() { controllers.forEach { $0.files.refreshMarks() } }
+
+  /// A file, or a folder, was renamed on disk from `old` to `new`: each window showing it, or a file in it, follows
+  /// (DocumentWindowController).
+  func fileRenamed(from old: String, to new: String, pictures: Bool) {
+    controllers.forEach { $0.fileRenamed(from: old, to: new, pictures: pictures) }
+    filesMarksChanged()
+    recordWindows()
+  }
+
+  /// A file, or a folder with what is in it, went to the Trash: a window showing one of them keeps its text as an
+  /// untitled text.
+  func fileTrashed(_ path: String, folder: Bool) {
+    controllers.forEach { $0.fileTrashed(path, wasFolder: folder) }
+    filesMarksChanged()
+    recordWindows()
+  }
+
   /// Markdown and text files dropped on a window, each opened as ⌘O opens it: the first in that window when it is an
   /// empty untitled one, the others in windows of their own. Shown when the window dropped on is (the tests' are not).
   func openDropped(_ paths: [String], on window: DocumentWindowController) {
@@ -615,6 +676,14 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func quickOpenAction(_ sender: Any?) {
     if let front = frontController { quickOpen.show(in: front) }
   }
+
+  /// File > Open Folder…: the folder goes to the window that has the keys, or the one in front, or a new window, and
+  /// the sidebar shows its Files view.
+  @objc func openFolderAction(_ sender: Any?) {
+    guard let url = chooseFolder() else { return }
+    store.setSidebarView(.files)
+    (keyController ?? frontController ?? newWindow()).open(folder: url)
+  }
   @objc func reopenClosedFileAction(_ sender: Any?) { reopenClosedFile() }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
   @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
@@ -627,8 +696,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @objc func toggleSplitAction(_ sender: Any?) { keyController?.toggleSplitView() }
   @objc func togglePreviewAction(_ sender: Any?) { keyController?.togglePreview() }
   @objc func toggleVimAction(_ sender: Any?) { keyController?.toggleVim() }
-  /// For every window, with or without one in front.
-  @objc func toggleOutlineAction(_ sender: Any?) { store.setOutlineShown(!store.outlineShown) }
+  /// View > Show Outline, View > Show Files: for every window, with or without one in front. Each shows the sidebar
+  /// on its view; the one already shown hides the sidebar.
+  @objc func toggleOutlineAction(_ sender: Any?) { store.toggleSidebar(.outline) }
+  @objc func toggleFilesAction(_ sender: Any?) { store.toggleSidebar(.files) }
   @objc func toggleFocusModeAction(_ sender: Any?) { store.setFocusMode(!store.focusMode) }
   @objc func toggleTypewriterModeAction(_ sender: Any?) { store.setTypewriterMode(!store.typewriterMode) }
   @objc func zoomInAction(_ sender: Any?) { store.setTextZoom(store.textZoom + SettingsStore.textZoomStep) }
@@ -770,6 +841,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item.isEnabled = false
       return item
     }
+    // View > Show Outline (⌃⌘O) and Show Files (⌃⌘E): the view shown reads Hide; a view added later adds a line here
+    func sidebarItem(_ view: SidebarViewKind) -> NSMenuItem {
+      let action = view == .outline ? #selector(toggleOutlineAction(_:)) : #selector(toggleFilesAction(_:))
+      let shown = store.outlineShown && store.sidebarView == view
+      return item(shown ? "Hide \(view.title)" : "Show \(view.title)", action, view.key, [.command, .control], target: self)
+    }
 
     // Write.md
     let profiles: [NSMenuItem] = store.settings.appearanceProfiles.isEmpty ? [disabled("No Profiles")]
@@ -817,6 +894,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("New Tab", #selector(newTabAction(_:)), "t", target: self),
       .separator(),
       item("Open...", #selector(openAction(_:)), "o", target: self),
+      // no shortcut: ⌘⇧O is kept for Quick Open
+      item("Open Folder...", #selector(openFolderAction(_:)), target: self),
       // ⇧⌘O: a capital letter is how a key equivalent says Shift is held, as the system's own menus write ⇧⌘Z
       item("Quick Open...", #selector(quickOpenAction(_:)), "O", target: self),
       submenu("Open Recent", recent),
@@ -880,7 +959,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Toggle Preview", #selector(togglePreviewAction(_:)), PrintKeys.togglePreview.key, PrintKeys.togglePreview.modifiers, target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
-      item(store.outlineShown ? "Hide Outline" : "Show Outline", #selector(toggleOutlineAction(_:)), "o", [.command, .control], target: self),
+      sidebarItem(.outline), sidebarItem(.files),
       .separator(),
       // the editor's two ways of writing, for every window; ticked while on
       checked(item("Focus Mode", #selector(toggleFocusModeAction(_:)), "j", [.command, .control], target: self), store.focusMode),

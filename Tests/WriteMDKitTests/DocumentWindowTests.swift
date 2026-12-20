@@ -361,18 +361,18 @@ import VimMode
     func titles(_ index: Int) -> [String] { menu.items[index].submenu!.items.map { $0.isSeparatorItem ? "-" : $0.title } }
     #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
-    #expect(titles(1) == ["New Window", "New Tab", "-", "Open...", "Quick Open...", "Open Recent", "Reopen Closed File", "-", "Close", "Save", "Save As...",
-                          "-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])   // PrintTests, HTMLMenuTests, QuickOpenTests
+    #expect(titles(1) == ["New Window", "New Tab", "-", "Open...", "Open Folder...", "Quick Open...", "Open Recent", "Reopen Closed File", "-", "Close", "Save", "Save As...",
+                          "-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])   // PrintTests, HTMLMenuTests, QuickOpenTests, FilesViewTests
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
     #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
-    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "Show Outline", "-",
+    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "Show Outline", "Show Files", "-",
                           "Focus Mode", "Typewriter Mode", "-",
                           "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Show All Tabs", "-", "Toggle Full Screen"])
-    // Outline: OutlineTests; Focus Mode and Typewriter Mode: FocusTypewriterTests; Zoom: TextZoomTests; tabs: WindowTabsTests
+    // Outline: OutlineTests; Files: FilesViewTests; Focus Mode and Typewriter Mode: FocusTypewriterTests; Zoom: TextZoomTests; tabs: WindowTabsTests
     #expect(titles(5) == ["Minimize", "Zoom", "-", "Show Previous Tab", "Show Next Tab", "Move Tab to New Window", "Merge All Windows",
                           "-", "Bring All to Front"])
-    let recent = menu.items[1].submenu!.items[5].submenu!.items
-    #expect(menu.items[1].submenu!.items[8].keyEquivalent == "w")
+    let recent = menu.items[1].submenu!.items[6].submenu!.items
+    #expect(menu.items[1].submenu!.items[9].keyEquivalent == "w")
     #expect(recent.map { $0.isSeparatorItem ? "-" : $0.title } == ["1  a.md", "-", "Clear Recent Files"])
     let profiles = menu.items[0].submenu!.items[4].submenu!.items
     #expect(profiles.map(\.title) == ["Default"])

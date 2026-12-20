@@ -508,8 +508,8 @@ import Testing
       #expect(controller.window.titlebarAccessoryViewControllers.allSatisfy { $0.isHidden })
       #expect(root.bounds.height - controller.window.contentLayoutRect.maxY == header)
       #expect(controller.panesTopForTests == header)
-      // the outline and the find panel where they were
-      #expect(root.bounds.height - controller.outline.frame.maxY == header)
+      // the outline and the find panel where they were (the outline's column is the sidebar's, read in the window)
+      #expect(root.bounds.height - controller.outline.convert(controller.outline.bounds, to: root).maxY == header)
       #expect(controller.isOutlineVisible)
       controller.find.show(for: controller.textView, replace: false)
       root.layoutSubtreeIfNeeded()

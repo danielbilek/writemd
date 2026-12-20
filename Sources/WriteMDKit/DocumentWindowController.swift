@@ -128,20 +128,33 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   static let topFadeHeight: CGFloat = 16
   private let vimBar: VimBar
   private var vimBarHeight: NSLayoutConstraint!
-  /// The headings at the window's left (View > Show Outline), between the strip at the top and the status bar.
-  let outline = OutlineView()
+  /// The sidebar at the window's left (View > Show Outline and Show Files), between the strip at the top and the
+  /// status bar: the outline of the text's headings, or the files of the open folder, as the switch at its top says
+  /// (SidebarColumn.swift).
+  private lazy var sidebar = SidebarColumnView(store: store)
+  /// The outline, when it is the sidebar's view.
+  var outline: OutlineView { sidebar.outline }
+  /// The Files view of the open folder (FilesView.swift).
+  var files: FilesView { sidebar.files }
+  /// The folder opened with File > Open Folder…, which the Files view shows whatever the document in the window; nil
+  /// while the Files view shows the document's folder.
+  public private(set) var folder: URL?
   private let outlineEdge = OutlineEdgeHandle()
-  private lazy var outlineWidth = outline.widthAnchor.constraint(equalToConstant: 0)
-  /// The outline's width while its edge is being dragged, before it is kept for every window.
+  private lazy var outlineWidth = sidebar.widthAnchor.constraint(equalToConstant: 0)
+  /// The sidebar's width while its edge is being dragged, before it is kept for every window.
   private var draggedOutlineWidth: CGFloat?
   /// The headings are read again this long after the typing stops.
   static let outlineDelay: TimeInterval = 0.25
   private var outlineTimer: Timer?
-  /// The text keeps at least this much room beside the outline: in a narrower window the outline steps aside until
+  /// The text keeps at least this much room beside the sidebar: in a narrower window the sidebar steps aside until
   /// the window is wide enough again.
   static let minimumTextWidth: CGFloat = 360
-  /// Whether the outline is on screen now: it is asked for, and the window is wide enough for it.
+  /// Whether the sidebar is on screen now: it is asked for, and the window is wide enough for it.
+  public private(set) var isSidebarVisible = false
+  /// Whether the outline is the sidebar's view on screen now.
   public private(set) var isOutlineVisible = false
+  /// Whether the files of the open folder are the sidebar's view on screen now.
+  public private(set) var isFilesVisible = false
   private var observers: [NSObjectProtocol] = []
   private var appearanceObservation: NSKeyValueObservation?
 
@@ -193,6 +206,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// What the person answers when asked whether to keep the changes in a text that would otherwise be lost.
   public enum SaveAnswer { case save, dontSave, cancel }
+  /// Asks before a file goes to the Trash from the Files view (Move to Trash): its name, and whether it is a folder.
+  /// The tests answer it themselves.
+  var askToTrash: @MainActor (DocumentWindowController, _ name: String, _ isFolder: Bool, @escaping (Bool) -> Void) -> Void = DocumentWindowController.askTrashWithSheet
   /// Asks whether to save the changes, in a sheet on the window; `couldNotWrite` is true when the text's own file could
   /// not be written. The tests answer it themselves.
   var askToSave: @MainActor (DocumentWindowController, _ couldNotWrite: Bool, @escaping (SaveAnswer) -> Void) -> Void = DocumentWindowController.askWithSheet
@@ -205,6 +221,22 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     alert.informativeText = detail
     alert.beginSheetModal(for: controller.window)
   }
+  /// The question before the Trash, as Move to Trash shows it: "Move “notes.md” to the Trash?", with Move to Trash
+  /// and Cancel.
+  static func trashAlert(name: String, isFolder: Bool) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "Move “\(name)” to the Trash\(isFolder ? ", with everything in it" : "")?"
+    alert.informativeText = "It can be put back from the Trash."
+    alert.addButton(withTitle: "Move to Trash").hasDestructiveAction = true
+    alert.addButton(withTitle: "Cancel")
+    return alert
+  }
+
+  /// The question as a sheet on the window; `answer` says whether the file may go.
+  static func askTrashWithSheet(_ controller: DocumentWindowController, _ name: String, _ isFolder: Bool, _ answer: @escaping (Bool) -> Void) {
+    trashAlert(name: name, isFolder: isFolder).beginSheetModal(for: controller.window) { answer($0 == .alertFirstButtonReturn) }
+  }
+
   /// Where Save As puts the text: what the save panel chose, nil when it was cancelled. The tests choose it themselves.
   var chooseSaveLocation: @MainActor () -> URL? = {
     let panel = NSSavePanel()
@@ -272,12 +304,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     window.contentMinSize = NSSize(width: 500, height: 400)
     window.center()
 
-    applyOutline()
+    applySidebar()
     applyWritingModes()
     observers.append(NotificationCenter.default.addObserver(forName: SettingsStore.didChange, object: store, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated {
         self?.applyAppearance()
-        self?.applyOutline()
+        self?.applySidebar()
         self?.applyWritingModes()
       }
     })
@@ -324,7 +356,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     // the find panel over the panes, not in them: the soft edge at their top does not fade it
     tabStrip.isHidden = true   // until the window has a second tab
     tabStrip.canDetach = { [weak self] in !(self?.isFullScreen ?? false) }
-    for view in [glass, media, tint, contentTint, headerTint, headerTitle, tabStrip, outline, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
+    for view in [glass, media, tint, contentTint, headerTint, headerTitle, tabStrip, sidebar, panes, outlineEdge, statusBar, find.panel, borderView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       root.addSubview(view)
     }
@@ -378,8 +410,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       statusBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
       statusBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
-      // the outline at the left, as tall as the panes, which start where it ends
-      outline.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+      // the sidebar at the left, as tall as the panes, which start where it ends
+      sidebar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
       outline.topAnchor.constraint(equalTo: panes.topAnchor),
       outline.bottomAnchor.constraint(equalTo: panes.bottomAnchor),
       outlineWidth,
@@ -396,7 +428,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       panesAtStrip,
       panes.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -StatusBarView.height),
 
-      contentTint.leadingAnchor.constraint(equalTo: outline.leadingAnchor),
+      contentTint.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor),
       contentTint.trailingAnchor.constraint(equalTo: panes.trailingAnchor),
       contentTint.topAnchor.constraint(equalTo: panes.topAnchor),
       contentTint.bottomAnchor.constraint(equalTo: panes.bottomAnchor),
@@ -470,6 +502,20 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.recheck() }
     })
+    // a file dragged from the Files view into the text: a link to it, from the document's folder
+    textView.linkFiles = { [weak self] urls in
+      urls.map { FileActions.link(to: $0, from: self?.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }) }
+    }
+    files.keysToText = { [weak self] in self?.keysBackToText() }
+    files.tell = { [weak self] message, detail in
+      guard let self else { return }
+      self.tellPerson(self, message, detail)
+    }
+    files.askToTrash = { [weak self] name, isFolder, answer in
+      guard let self else { return }
+      self.askToTrash(self, name, isFolder, answer)
+    }
+    sidebar.onSwitch = { [weak self] kind in self?.store.setSidebarView(kind) }
     outline.onSelect = { [weak self] row in self?.jump(toRow: row) }
     outlineEdge.currentWidth = { [weak self] in self?.outline.frame.width ?? 0 }
     outlineEdge.onDrag = { [weak self] width in self?.dragOutlineEdge(to: width) }
@@ -590,7 +636,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     borderView.layer?.borderColor = palette.windowBorder.cgColor
     previewBorder.color = palette.border
     statusBar.apply(palette)
-    outline.apply(palette)
+    sidebar.apply(palette)
     find.apply(palette, seeThrough: theme.backdropMode == .glass || theme.backgroundMedia != nil || theme.backgroundOpacity < 0.95)
     headerTitle.apply(palette)
     tabStrip.apply(palette)
@@ -673,7 +719,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     previewBorder.isHidden = viewMode != .split   // the line between the two, not an edge of the preview alone
     updatePreview()
     find.paneHidden()
-    applyOutline()   // side by side, it needs room for two panes
+    applySidebar()   // side by side, it needs room for two panes
     updateCurrentHeading()
   }
 
@@ -736,28 +782,106 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     if textView.typewriterMode != store.typewriterMode { textView.typewriterMode = store.typewriterMode }
   }
 
-  // MARK: the outline
+  // MARK: the sidebar
 
-  /// The room the text keeps beside the outline: one pane's, or two side by side.
+  /// The room the text keeps beside the sidebar: one pane's, or two side by side.
   private var outlineTextRoom: CGFloat { Self.minimumTextWidth * (viewMode == .split ? 2 : 1) }
 
-  /// The outline as the settings ask: shown or not, and how wide, in a window wide enough for it beside the text.
-  func applyOutline() {
+  /// The sidebar as the settings ask: shown or not, on which view, and how wide, in a window wide enough for it
+  /// beside the text. The outline is read when it comes on screen; the Files view watches its folder while it is on.
+  func applySidebar() {
     let width = draggedOutlineWidth ?? CGFloat(store.outlineWidth)
     let room = window.contentView?.bounds.width ?? window.frame.width
     let visible = store.outlineShown && room >= width + outlineTextRoom
-    let wasVisible = isOutlineVisible
-    isOutlineVisible = visible
-    outline.isHidden = !visible
+    let wasOutline = isOutlineVisible
+    isSidebarVisible = visible
+    isOutlineVisible = visible && store.sidebarView == .outline
+    isFilesVisible = visible && store.sidebarView == .files
+    sidebar.show(store.sidebarView, visible: visible)
     outlineEdge.isHidden = !visible
     let constant = visible ? width : 0
     if outlineWidth.constant != constant { outlineWidth.constant = constant }
-    if visible, !wasVisible {
+    if isOutlineVisible, !wasOutline {
       readPreviewHeadings()
       readOutline()
     }
-    if !visible { outlineTimer?.invalidate() }
+    if !isOutlineVisible { outlineTimer?.invalidate() }
   }
+
+  /// File > Open Folder…: the Files view shows `url` whatever the document in the window, and the window remembers it
+  /// for the next launch.
+  func open(folder url: URL) {
+    setFolder(url)
+    onPlaceChange?(self)
+  }
+
+  private func setFolder(_ url: URL) {
+    folder = url
+    files.show(folder: url, reread: true)
+  }
+
+  /// The Files view after what the window shows changed: the document marked in the tree, and the tree following the
+  /// document's folder unless one was opened for the window.
+  func filesFollowDocument() {
+    files.setCurrentPath(path)
+    if folder == nil {
+      files.show(folder: path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
+    }
+  }
+
+  /// The file at `path` as it is now under a name that begins as `old` did: the file itself, a file in a folder that
+  /// was renamed to `new`, or nil when it is neither. Names are compared with links followed, as /var and /private/var.
+  private func moved(_ path: String, from old: String, to new: String) -> String? {
+    let real = DocumentPictures.real(URL(fileURLWithPath: path)), realOld = DocumentPictures.real(URL(fileURLWithPath: old))
+    if WriteMDApp.same(path, old) { return new }
+    guard real.hasPrefix(realOld + "/") else { return nil }
+    return new + real.dropFirst(realOld.count)
+  }
+
+  /// A file, or a folder, was renamed on disk from `old` to `new` (in the Files view, or by another program): this
+  /// window goes on showing its file under its new place, and the folder opened in it is followed too. With
+  /// `pictures`, the file's pictures folder was renamed with it, and the links in the text that led into it lead into
+  /// the new one.
+  func fileRenamed(from old: String, to new: String, pictures: Bool) {
+    if let folder, let moved = moved(folder.path, from: old, to: new) {
+      setFolder(URL(fileURLWithPath: moved))
+    }
+    guard let path, let moved = moved(path, from: old, to: new) else { return }
+    self.path = moved
+    name = (moved as NSString).lastPathComponent
+    if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: moved) }
+    store.renameRecentFile(from: old, to: new)
+    if pictures {
+      let text = DocumentPictures.renamedPictures(fromDocument: old, toDocument: new, in: textView.string)
+      if text != textView.string { replaceText(with: text) }
+    }
+    updateTitle()
+    updatePreview()
+    onPlaceChange?(self)
+    filesFollowDocument()
+  }
+
+  /// The file this window shows, or the folder it is in, went to the Trash (the Files view): the window keeps its
+  /// text, unsaved, as an untitled text under the file's name, and says so. Its draft is written at once, so that a
+  /// crash does not lose it. The tree stays on the file's folder.
+  func fileTrashed(_ trashed: String, wasFolder: Bool) {
+    // the file itself, or a file in the folder that went: told alike by whether it is under the path
+    guard let old = path, moved(old, from: trashed, to: "") != nil else { return }
+    if !wasFolder, folder == nil { folder = URL(fileURLWithPath: old).deletingLastPathComponent() }
+    self.path = nil
+    draftID = UUID().uuidString.lowercased()
+    draftKept = false
+    savedContent = ""
+    keepDraft()
+    updateTitle()
+    filesFollowDocument()
+    onPlaceChange?(self)
+    let what = wasFolder ? "\(name) is in a folder that was moved to the Trash." : "\(name) was moved to the Trash."
+    tellPerson(self, what, "Its text stays in this window, unsaved.")
+  }
+
+  /// The keys go back to the text shown, as after a click in the outline.
+  private func keysBackToText() { window.makeFirstResponder(shownText) }
 
   /// After a change to the text: the headings are read again once the typing stops, not after each key.
   private func scheduleOutline() {
@@ -883,14 +1007,14 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return text.rangeOfComposedCharacterSequence(at: place).location
   }
 
-  /// The outline's edge dragged: this window follows the pointer, between the narrowest and widest the outline is.
+  /// The sidebar's edge dragged: this window follows the pointer, between the narrowest and widest the sidebar is.
   /// In a narrow window it goes no further than leaves the text its room, so that it does not step aside under the
   /// pointer.
   private func dragOutlineEdge(to width: CGFloat) {
     let range = SettingsStore.outlineWidthRange
     let room = (window.contentView?.bounds.width ?? window.frame.width) - outlineTextRoom
     draggedOutlineWidth = min(range.upperBound, max(range.lowerBound, room), max(range.lowerBound, width.rounded()))
-    applyOutline()
+    applySidebar()
   }
 
   /// Let go: the width is kept, and every window takes it. A window too narrow for it puts its outline aside until it
@@ -899,7 +1023,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard let width = draggedOutlineWidth else { return }
     draggedOutlineWidth = nil
     store.setOutlineWidth(Double(width))
-    applyOutline()
+    applySidebar()
   }
 
   // MARK: corrections
@@ -1172,6 +1296,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     scheduleCorrections()
     updatePreview()
     readOutline()
+    filesFollowDocument()
   }
 
   private func updateCounts() {
@@ -1212,6 +1337,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updatePreview()
     readOutline()
     onPlaceChange?(self)
+    filesFollowDocument()
   }
 
   /// ⌘O: the file chosen, nil when the panel was cancelled. The app opens it (WriteMDApp.open(path:from:)).
@@ -1303,6 +1429,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updateTitle()
     updatePreview()   // its pictures' paths are read from the new folder
     onPlaceChange?(self)
+    filesFollowDocument()
     return true
   }
 
@@ -1447,7 +1574,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// is not.
   var place: WindowPlace? {
     guard path != nil || isDirty else { return nil }
-    return WindowPlace(path: path, draft: path == nil ? draftID : nil, frame: window.frame, selection: textView.selectedRange(), top: topCharacter)
+    return WindowPlace(path: path, draft: path == nil ? draftID : nil, frame: window.frame, selection: textView.selectedRange(), top: topCharacter,
+                       folder: folder?.path)
   }
 
   /// The place as it was last read: the app's list is made of these, so that a window that did not change is not read
@@ -1495,6 +1623,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     let start = min(place.selection.location, length)
     textView.setSelectedRange(NSRange(location: start, length: min(place.selection.length, length - start)))
     scroll(toCharacter: min(place.top, length))
+    // the folder opened in it with File > Open Folder…, while it is still there
+    if let path = place.folder {
+      let url = URL(fileURLWithPath: path)
+      if folder == nil, (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { setFolder(url) }
+    }
   }
 
   /// `frame` when enough of its title bar is on a screen to take hold of it; else the same size on the main screen, as
@@ -1554,7 +1687,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   public func windowDidResize(_ notification: Notification) {
-    applyOutline()
+    applySidebar()
   }
 
   /// The tab group the window was a tab of when it closed, and its place among the tabs; nil when it was alone.
@@ -1574,6 +1707,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     if path != nil { trashDraftPictures(countingOwnText: true) }
     autosave?.invalidate()
     outlineTimer?.invalidate()
+    files.becameHidden()
     observers.forEach(NotificationCenter.default.removeObserver(_:))
     observers = []
     appearanceObservation = nil
