@@ -655,4 +655,42 @@ import Testing
     let found = controller.preview.textView.selectedRange()
     #expect((controller.preview.textView.string as NSString).substring(with: found) == "cat")
   }
+
+  // MARK: the hints
+
+  /// The hint drawn in a field while it is empty: its words, and their colour.
+  func hint(_ field: NSTextField) -> (words: String, colour: NSColor?) {
+    guard let text = field.placeholderAttributedString else { return (field.placeholderString ?? "", nil) }
+    // a hint with no words has no colour to ask for
+    return (text.string, text.length > 0 ? text.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor : nil)
+  }
+
+  /// The panel is drawn again for every change of the profile. Its fields kept their hint the first time only: once
+  /// the hint is set with its colour the field no longer tells the hint's words, and the next time they were read as
+  /// nothing, so after any change of the profile both fields were blank while empty.
+  @Test func theFieldsKeepTheirHintsThroughChangesOfTheProfile() async throws {
+    await choose("Find and Replace...")
+    #expect(!panel.replaceField.isHiddenOrHasHiddenAncestor)
+    let dark = controller.palette.textMuted
+    #expect(hint(panel.searchField) == ("Find", dark))
+    #expect(hint(panel.replaceField) == ("Replace", dark))
+    // twice: to a profile with another colour for its text, and back
+    var changed = CustomTheme.dark
+    changed.textColor = "#c8c8d4"
+    try store.mutate(.activeProfileCustomTheme(changed))
+    await settle(0.2)
+    let other = controller.palette.textMuted
+    #expect(other != dark)
+    #expect(hint(panel.searchField) == ("Find", other))
+    #expect(hint(panel.replaceField) == ("Replace", other))
+    try store.mutate(.activeProfileCustomTheme(.dark))
+    await settle(0.2)
+    #expect(hint(panel.searchField) == ("Find", dark))
+    #expect(hint(panel.replaceField) == ("Replace", dark))
+    // the hint is not the field's text: typed over, it is not what is searched for
+    await type("cat", into: "Find")
+    #expect(panel.searchField.stringValue == "cat")
+    #expect(hint(panel.searchField).words == "Find")
+    await escape()
+  }
 }
