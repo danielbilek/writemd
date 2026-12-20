@@ -130,6 +130,7 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Show previous tab | `⌃⇧⇥` |
 | Show all tabs | `⌘⇧\` |
 | Open file | `⌘O` |
+| Quick open | `⌘⇧O` |
 | Close window or tab | `⌘W` |
 | Reopen closed file or tab | `⌘⇧T` |
 | Save | `⌘S` |

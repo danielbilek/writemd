@@ -178,6 +178,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   /// After what the app keeps of this window for its next launch has changed: the file it shows, its draft, or that
   /// it came to the front.
   var onPlaceChange: ((DocumentWindowController) -> Void)?
+  /// A panel of the app's with a field in this window: the field editor it gives that field, or nil for the window's own
+  /// (QuickOpen.swift).
+  var fieldEditorFor: ((NSView) -> NSTextView?)?
   /// When the window last came to the front, counted over all the windows: the one with the highest is in front.
   private(set) var frontedAt = DocumentWindowController.nextFront()
   private static var frontCount = 0
@@ -699,6 +702,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// The text that has the keys when the window comes to the front: the editor, or the preview when it is alone.
   private var shownText: NSTextView { viewMode == .preview ? preview.textView : textView }
+  /// The same, for a panel over this window that gives the keys back when it closes.
+  var textToReturnTo: NSTextView { shownText }
 
   public func toggleVim() {
     setVim(!vimMode)
@@ -1582,7 +1587,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   /// The find panel's fields are edited by a field editor of their own, which hands the Find menu's items to the panel.
   public func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
-    guard let field = client as? NSTextField, field === find.panel.searchField || field === find.panel.replaceField else { return nil }
+    guard let field = client as? NSTextField, field === find.panel.searchField || field === find.panel.replaceField else {
+      if let field = client as? NSView, let editor = fieldEditorFor?(field) { return editor }
+      return nil
+    }
     return find.fieldEditor
   }
 }

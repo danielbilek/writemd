@@ -15,6 +15,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   // agents: let in only while the setting is on
   private var agentListener: AgentListener?
   private lazy var agentTools = AgentTools(app: self)
+  /// Quick Open's palette (QuickOpen.swift), made the first time it is opened: one for the app, put in the window in front.
+  lazy var quickOpen = QuickOpenController(store: store, openFile: { [weak self] path, from, visibly in
+    self?.open(path: path, from: from, visibly: visibly)
+  })
   /// Tells AppKit whether to quit, after the questions a quit asked were answered. The tests hear it themselves.
   var replyToQuit: @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
   /// The Mac's own setting, in Desktop & Dock: the windows come back at launch only while "Close windows when quitting
@@ -237,6 +241,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     }
     controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
     controller.onOpenFiles = { [weak self] paths, window in self?.openDropped(paths, on: window) }
+    controller.fieldEditorFor = { [weak self] field in self?.quickOpen.fieldEditor(for: field) }
     controller.textsOfOtherWindows = { [weak self, weak controller] in
       guard let self else { return [] }
       return self.controllers.filter { $0 !== controller }.map(\.textView.string)
@@ -606,6 +611,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     guard let path = DocumentWindowController.chooseFileToOpen() else { return }
     open(path: path, from: frontController)
   }
+  /// ⇧⌘O: Quick Open over the window in front.
+  @objc func quickOpenAction(_ sender: Any?) {
+    if let front = frontController { quickOpen.show(in: front) }
+  }
   @objc func reopenClosedFileAction(_ sender: Any?) { reopenClosedFile() }
   @objc func saveAction(_ sender: Any?) { keyController?.save() }
   @objc func saveAsAction(_ sender: Any?) { keyController?.saveAs() }
@@ -808,6 +817,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("New Tab", #selector(newTabAction(_:)), "t", target: self),
       .separator(),
       item("Open...", #selector(openAction(_:)), "o", target: self),
+      // ⇧⌘O: a capital letter is how a key equivalent says Shift is held, as the system's own menus write ⇧⌘Z
+      item("Quick Open...", #selector(quickOpenAction(_:)), "O", target: self),
       submenu("Open Recent", recent),
       item("Reopen Closed File", #selector(reopenClosedFileAction(_:)), "t", [.command, .shift], target: self),
       .separator(),
@@ -913,13 +924,14 @@ extension WriteMDApp: NSMenuItemValidation {
   }
 
   /// Move Tab to New Window while the window in front has other tabs, Merge All Windows while there is more than one
-  /// window to merge. Reopen Closed File only while there is a file to reopen, Print and Export as PDF while a document
-  /// window has the keys and is not printing already (Page Setup too, while it prints), Export as HTML and the two
-  /// copies while a document window has the keys, the zoom's items while they would change it; the rest of the app's
-  /// own items always.
+  /// window to merge. Reopen Closed File only while there is a file to reopen, Quick Open while a document window is in
+  /// front, Print and Export as PDF while a document window has the keys and is not printing already (Page Setup too,
+  /// while it prints), Export as HTML and the two copies while a document window has the keys, the zoom's items while
+  /// they would change it; the rest of the app's own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
+    case #selector(quickOpenAction(_:)): return frontController != nil
     case #selector(moveTabToNewWindowAction(_:)): return (keyController?.window.tabGroup?.windows.count ?? 0) > 1
     case #selector(mergeAllWindowsAction(_:)):
       // a document window in front, to merge into, and more than one window or tab group to put together
