@@ -278,7 +278,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       guard let self else { return nil }
       // shown when the window the file was chosen in is (the tests' are not)
       let visibly = controller?.window.isVisible ?? false
-      return self.open(path: path, from: controller, visibly: visibly, how: ownWindow ? .inItsOwnWindow : .inATab)
+      let windows = self.controllers.count
+      guard let opened = self.open(path: path, from: controller, visibly: false, how: ownWindow ? .inItsOwnWindow : .inATab) else { return nil }
+      // a new window or tab on the same folder takes this tree over before it shows: it is whole on its first frame
+      if let controller, self.controllers.count > windows, opened !== controller { opened.files.adoptTree(from: controller.files) }
+      if visibly { opened.showWindow() }
+      return opened
     }
     controller.files.editedPaths = { [weak self] in self?.editedPaths() ?? [] }
     // the search in the folder reads open documents as their text is now, and follows their edits in every window

@@ -71,4 +71,32 @@ import Testing
     await t.escapeRename(in: window)
     #expect(!(try look("Untitled.md", in: window)).label.isHidden)
   }
+
+  @Test func newFileShowsTheTreeInItsNewTabAtOnceWithNoReloadAndTheFieldStaysPut() async throws {
+    t.fixture()
+    t.controller.open(path: t.make("Travel/Ideas.md"))
+    await t.showFiles()
+    let first = try #require(await t.rows(5) as? FilesTableView)
+    let reloadsBefore = first.reloads
+    try #require(t.plusButton()).performClick(nil)
+    // no turn of the run loop: what the new tab shows on its first layout
+    let window = try #require(t.app.controllers.last)
+    #expect(window.name == "Untitled.md")
+    window.window.contentView?.layoutSubtreeIfNeeded()
+    let table = try #require(FolderActionsTests.table(in: window) as? FilesTableView)
+    #expect(table.numberOfRows == 6, "the new tab's tree has \(table.numberOfRows) rows on its first layout")
+    try checkCovers("Untitled.md", in: window)
+    let field = try #require(t.renameField(in: window)?.field)
+    let placed = field.frame
+    let views = (0..<table.numberOfRows).map { table.view(atColumn: 0, row: $0, makeIfNecessary: false) }
+    // the reading of the folder that comes back after changes nothing: no reload, the same rows, the field where it was
+    await t.settle(0.6)
+    #expect(table.reloads == 0, "the new tab's tree was reloaded \(table.reloads) times")
+    #expect(first.reloads == reloadsBefore, "the first tab's tree was reloaded")
+    #expect(table.numberOfRows == 6)
+    #expect((0..<table.numberOfRows).map { table.view(atColumn: 0, row: $0, makeIfNecessary: false) }.elementsEqual(views, by: ===),
+            "rows that did not change were made again")
+    #expect(field.frame == placed, "the field moved from \(placed) to \(field.frame)")
+    #expect(t.app.controllers.allSatisfy { !$0.window.isVisible }, "a window was put on screen")
+  }
 }

@@ -367,6 +367,14 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     showState()
   }
 
+  /// The tree of `other`, a Files view on the same folder, taken over at once: a new tab opened from it shows the
+  /// folder whole on its first layout, with no empty frame while its own reading of the disk is under way.
+  func adoptTree(from other: FilesView) {
+    guard let folder, other.folder?.standardizedFileURL == folder.standardizedFileURL, other.tree.root != nil, other.unreadable == false else { return }
+    unreadable = false
+    tree.copy(of: other.tree)
+  }
+
   /// The file the window shows, marked in the tree.
   func setCurrentPath(_ path: String?) {
     guard path != current else { return }
@@ -389,6 +397,8 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     if let folder {
       if unreadable || tree.root == nil { tree.setRoot(folder.path) } else { tree.refresh([folder.path], everything: false) }
     }
+    // a name waiting for its row, which is there already: named now, not after the reading
+    if pendingRename != nil { revealRename() }
   }
 
   /// Hidden: nothing is watched while nothing can be seen.
