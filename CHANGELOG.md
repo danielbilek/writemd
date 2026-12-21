@@ -3,6 +3,45 @@
 What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
 release page, and refuses to build a version that has no section here.
 
+## 2.3.0
+
+### New
+
+- **Find and Replace.** `⌘F` opens Write.md's own find panel, `⌥⌘F` adds Replace. Match case, regular expressions with `$1`, and every match marked in the text. Works with and without Vim mode.
+- **Window tabs.** `⌘T` opens a tab. Tabs sit in the strip at the top in your profile's colours: drag to reorder, or out of the window to make it a window of its own. `⇧⌘T` reopens a closed file or tab, and the windows you had open come back at launch.
+- **Sidebar.** Three views at the left of the window:
+  - the **Outline** of the document's headings (`⌃⌘O`);
+  - your **Files** (`⌃⌘E`, or **File → Open Folder…**): a folder as a tree, with New File, New Folder, Rename and Move to Trash, and dragging to move a file or folder like Finder;
+  - **Search in the folder** (`⇧⌘F`), with results by file as they are found.
+- **Quick Open** (`⇧⌘O`) finds a recent file or one near the document as you type. Files already open are marked.
+- **Format menu.** Bold `⌘B`, italic `⌘I`, strikethrough `⇧⌘X`, inline code `⇧⌘K` and link `⌘K`. Brackets and quotes typed over a selection wrap it.
+- **Pictures.** Paste or drop a picture and it is saved in a folder beside the document (`notes.assets`) and linked. The preview shows pictures by their relative paths.
+- **More Markdown in the preview.** Front matter, footnotes, callouts, `==highlight==`, `[toc]`, emoji shortcodes, safe HTML, clickable task boxes, and headings 4 to 6 with a look of their own.
+- **Print and export.** Print (`⌘P`), Page Setup (`⇧⌘P`) and Export as PDF in a clean print look. Export as HTML writes one self-contained page. Copy as Rich Text (`⌥⇧⌘C`) and Copy as HTML (`⌃⌘C`) for Mail, Pages, Notes or Google Docs.
+- **Focus Mode** (`⌃⌘J`) dims everything but the paragraph you are in. **Typewriter Mode** (`⌃⌘T`) keeps the line you type on in the middle.
+- **Text zoom.** `⌘+`, `⌘−` and `⌘0` in every window, pictures in the preview included.
+- **Quit and Keep Windows.** Hold Option in the Write.md menu, or press `⌥⌘Q`.
+
+### Better
+
+- Write.md asks before closing a window or quitting with unsaved changes, and an untitled text is kept as a draft that comes back after a crash.
+- `⌘W` and File → Close close the window or tab in front.
+- `⌘O`, Open Recent and Finder open a file in a window of its own, or in the empty window in front.
+- Toggle Preview moved to `⌥⌘P`, so `⌘P` can print.
+- Drop a Markdown file onto a window to open it.
+- Export, Print, Copy as Rich Text and Save As of a long document no longer hold the window while they work.
+
+### Fixed
+
+- Spelling marks from another file could stay after a profile change.
+- The outline listed a few lines as headings that the preview did not.
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
+New here? The download is `Write.md-2.3.0-arm64.dmg`, for macOS 14 or later on Apple silicon.
+
 ## 2.2.0
 
 ### New
