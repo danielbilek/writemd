@@ -87,6 +87,24 @@ import Testing
     return asked
   }
 
+  @Test func aDraggedRowCarriesItsPictureWhereTheRowIsForAFileAndAFolder() async throws {
+    // AppKit's drag session needs each item's frame and picture: without them a drag in the app raised an exception
+    // (in -[NSDraggingItem setDraggingFrame:]) on the first move of the mouse
+    t.fixture()
+    t.controller.open(path: t.url("Travel/Ideas.md").path)
+    await t.showFiles()
+    let table = try #require(await t.rows(5) as? FilesTableView)
+    for name in ["Ideas.md", "Lisbon"] {
+      let row = try #require(t.row(name, in: table))
+      let item = try #require(table.draggingItem(forRow: row), "\(name) cannot be dragged")
+      #expect(item.draggingFrame.width > 0 && item.draggingFrame.height > 0, "\(name)'s drag has no frame: \(item.draggingFrame)")
+      #expect(table.rect(ofRow: row).intersects(item.draggingFrame), "\(name)'s picture is not where its row is")
+      let image = item.imageComponents?.first?.contents as? NSImage
+      #expect(image != nil && (image?.size.width ?? 0) > 0, "\(name)'s drag has no picture")
+    }
+    #expect(t.app.controllers.allSatisfy { !$0.window.isVisible }, "a window was put on screen")
+  }
+
   @Test func aDocumentDraggedOntoAFolderMovesThereWithItsPicturesAndItsWindowKeepsItsUnsavedText() async throws {
     t.fixture()
     t.make("Travel/Ideas.md", "# Ideas\n\n![tram](Ideas.assets/tram.png)\n")

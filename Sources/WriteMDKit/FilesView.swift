@@ -51,10 +51,26 @@ final class FilesTableView: NSTableView {
     beginDraggingSession(with: [item], event: event, source: self)
   }
 
-  /// What a drag of the row carries and shows; nil for a row that cannot be dragged.
+  /// What a drag of the row carries and shows, as NSTableView's own drags do: its address, and a picture of the row's
+  /// line where the row is. AppKit's drag session needs both, and raises without them. Nil for a row that cannot be
+  /// dragged.
   func draggingItem(forRow row: Int) -> NSDraggingItem? {
     guard let writer = (dataSource as? NSTableViewDataSource)?.tableView?(self, pasteboardWriterForRow: row) else { return nil }
-    return NSDraggingItem(pasteboardWriter: writer)
+    let item = NSDraggingItem(pasteboardWriter: writer)
+    var frame = rect(ofRow: row)
+    var image: NSImage?
+    if let cell = view(atColumn: 0, row: row, makeIfNecessary: true), cell.bounds.width > 0, cell.bounds.height > 0,
+       let picture = cell.bitmapImageRepForCachingDisplay(in: cell.bounds) {
+      cell.cacheDisplay(in: cell.bounds, to: picture)
+      let drawn = NSImage(size: cell.bounds.size)
+      drawn.addRepresentation(picture)
+      image = drawn
+      frame = convert(cell.bounds, from: cell)
+    }
+    // a line not laid out yet: its place, at least a point, and a picture as big
+    if frame.width < 1 || frame.height < 1 { frame.size = NSSize(width: max(frame.width, 1), height: max(frame.height, 1)) }
+    item.setDraggingFrame(frame, contents: image ?? NSImage(size: frame.size))
+    return item
   }
 
   /// Let go on the row the press was on, having moved nowhere: a click.
