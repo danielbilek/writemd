@@ -103,10 +103,15 @@ nonisolated enum Mermaid {
   }
 
   /// SVG that must not be shown: anything that could run. Mermaid's strict mode takes such things out of the diagram's
-  /// text; this is the check that it did.
+  /// text; this is the check that it did. Only the markup is looked at: a label's words ("set online = true", "javascript:
+  /// links") are text between the tags, escaped, and run nothing.
   static func runs(_ svg: String) -> Bool {
-    let lower = svg.lowercased()
-    return lower.contains("<script") || lower.contains("javascript:") || lower.range(of: #"\son[a-z]+\s*="#, options: .regularExpression) != nil
+    let patterns = [
+      #"<\s*script"#,                                              // a script element
+      #"<[^>]*\son[a-z]+\s*="#,                                    // an attribute that runs on an event
+      #"<[^>]*\s(xlink:)?href\s*=\s*["']?\s*javascript:"#,         // a link that runs
+    ]
+    return patterns.contains { svg.range(of: $0, options: [.regularExpression, .caseInsensitive]) != nil }
   }
 }
 

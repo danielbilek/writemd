@@ -140,6 +140,28 @@ import Testing
     noWindowOnScreen()
   }
 
+  /// Words in a label that look like code ("online = true", "javascript:") are words: the diagram is drawn. Only markup
+  /// that runs is refused.
+  @Test func wordsInALabelThatLookLikeCodeAreDrawn() async throws {
+    let words = """
+      flowchart LR
+        A["set online = true"] --> B["javascript: links are blocked"]
+        B --> C[only = 3]
+      """
+    let talk = "sequenceDiagram\n  Alice->>Bob: only = 3, onload = never"
+    openInSplitView(Self.document(words, talk))
+    #expect(await window.wait(20) { shown.count == 2 }, "the preview shows \(shown.count) of 2 diagrams")
+    #expect(!controller.preview.rendered.string.contains("Mermaid:"), "\(controller.preview.rendered.string)")
+    #expect(drawnSVG(words)?.contains("online = true") == true)
+    // markup that runs is still refused
+    #expect(Mermaid.runs("<svg><script>alert(1)</script></svg>"))
+    #expect(Mermaid.runs("<svg><g onclick=\"alert(1)\"></g></svg>"))
+    #expect(Mermaid.runs("<svg><a xlink:href=\" javascript:alert(1)\"><text>x</text></a></svg>"))
+    #expect(Mermaid.runs("<svg><a href='JavaScript:alert(1)'></a></svg>"))
+    #expect(!Mermaid.runs("<svg><text>set online = true; javascript: links</text></svg>"))
+    noWindowOnScreen()
+  }
+
   // MARK: memory
 
   @Test func nothingIsLoadedWithoutADiagramAndItIsLetGoAfter() async throws {
