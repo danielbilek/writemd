@@ -168,6 +168,20 @@ import Testing
     #expect(shown.contains("Next paragraph with"))
   }
 
+  @Test func aChangedFormulaKeepsItsPictureUntilTheNewOneIsDrawnHoweverOftenThePageIsSet() async throws {
+    await open("typing.md", "Energy: $E = mc^2$ here.", formulas: 1)
+    let before = try #require(drawn.first?.math.image)
+    // a key in the formula, and the page set again twice before the new picture is drawn
+    controller.textView.string = "Energy: $E = mc^3$ here."
+    controller.preview.show(controller.textView.string, palette: controller.palette)
+    controller.preview.renderNow()
+    controller.preview.renderNow()
+    #expect(drawn.count == 1, "the formula's place shows its TeX while it is drawn: \(shown)")
+    #expect(!(shown as String).contains("mc^"))
+    _ = await window.wait(10) { controller.preview.imagesForTests.readingCount == 0 && drawn.first?.math.image !== before }
+    #expect(drawn.first?.math.image !== before, "the new formula was never drawn")
+  }
+
   // MARK: memory
 
   @Test func aDocumentWithoutMathLoadsNoKaTeXAndMathIsLetGoAfterwards() async throws {

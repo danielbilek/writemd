@@ -705,7 +705,14 @@ nonisolated struct PreviewRenderer {
         image = drawn
         if frozen == nil { MainActor.assumeIsolated { images.mathShown[ordinal] = drawn } }
       case .loading:
-        if frozen == nil { image = MainActor.assumeIsolated { images.mathShownBefore[ordinal] } }
+        // the one before stays in its place until the new one is drawn, however many times the page is set meanwhile
+        if frozen == nil {
+          image = MainActor.assumeIsolated { () -> NSImage? in
+            let before = images.mathShownBefore[ordinal]
+            if let before { images.mathShown[ordinal] = before }
+            return before
+          }
+        }
       case .failed:
         break
       }

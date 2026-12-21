@@ -48,13 +48,22 @@ import Testing
     MathPictures.shared.letGo()
     var started = Date()
     controller.open(path: window.file("fifty.md", Self.fifty))
-    _ = await window.wait(60) { count(controller) == 50 }
+    _ = await window.wait(60) {
+      guard controller.preview.renderedMarkdown == Self.fifty, controller.preview.imagesForTests.readingCount == 0 else { return false }
+      return count(controller) == 50
+    }
     let cold = Date().timeIntervalSince(started)
     // 50 other formulas, KaTeX and its page loaded
     let other = Self.fifty.replacingOccurrences(of: "_{", with: "_{1").replacingOccurrences(of: "\\sqrt{", with: "\\sqrt{2+")
     started = Date()
     controller.open(path: window.file("other.md", other))
-    _ = await window.wait(60) { controller.preview.renderedMarkdown == other && count(controller) == 50 }
+    // done when nothing is being drawn and the page set after that shows them all (the formulas before stand in for
+    // the new ones while they are drawn, so the count alone says nothing)
+    _ = await window.wait(60) {
+      guard controller.preview.renderedMarkdown == other, controller.preview.imagesForTests.readingCount == 0 else { return false }
+      controller.preview.renderNow()
+      return count(controller) == 50
+    }
     let warm = Date().timeIntervalSince(started)
     // one setting of the page with every formula drawn already, as each key in the editor costs
     var settings: [Double] = []
