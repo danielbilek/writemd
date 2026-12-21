@@ -50,13 +50,13 @@ final class SearchResultsView: NSOutlineView {
   /// The rows draw their own triangle and indent: the list's own are not used.
   override func frameOfOutlineCell(atRow row: Int) -> NSRect { .zero }
   override func frameOfCell(atColumn column: Int, row: Int) -> NSRect {
-    let rect = rect(ofRow: row)
-    return NSRect(x: 0, y: rect.minY, width: bounds.width, height: rect.height)
+    let box = rect(ofRow: row)
+    return NSRect(x: 0, y: box.minY, width: bounds.width, height: box.height)
   }
 
   override func mouseDown(with event: NSEvent) {
-    let row = row(at: convert(event.locationInWindow, from: nil))
-    pressed = row >= 0 ? row : nil
+    let at = row(at: convert(event.locationInWindow, from: nil))
+    pressed = at >= 0 ? at : nil
   }
 
   override func mouseUp(with event: NSEvent) {
@@ -330,6 +330,8 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
 
   /// The keys to the field, its text selected: ⇧⌘F.
   func focus() {
+    // no folder, no field: the keys stay where they are
+    guard !fieldBox.isHidden else { return }
     window?.makeFirstResponder(field)
     field.currentEditor()?.selectAll(nil)
   }
