@@ -57,34 +57,41 @@ nonisolated final class PieceExtra {
   let symbol: String?
   /// A place the preview's own links scroll to: a footnote's first reference.
   let anchor: String?
+  /// The formula the piece is (Math.swift); its text is the formula as written.
+  let math: MathSpan?
 
-  init(decoration: PreviewDecoration, color: NSColor?, symbol: String?, anchor: String?) {
-    self.decoration = decoration; self.color = color; self.symbol = symbol; self.anchor = anchor
+  init(decoration: PreviewDecoration, color: NSColor?, symbol: String?, anchor: String?, math: MathSpan? = nil) {
+    self.decoration = decoration; self.color = color; self.symbol = symbol; self.anchor = anchor; self.math = math
   }
 
   /// Nil when there is nothing to keep.
-  static func made(_ decoration: PreviewDecoration, _ color: NSColor?, _ symbol: String?, _ anchor: String?) -> PieceExtra? {
-    decoration.isEmpty && color == nil && symbol == nil && anchor == nil ? nil
-      : PieceExtra(decoration: decoration, color: color, symbol: symbol, anchor: anchor)
+  static func made(_ decoration: PreviewDecoration, _ color: NSColor?, _ symbol: String?, _ anchor: String?,
+                   _ math: MathSpan? = nil) -> PieceExtra? {
+    decoration.isEmpty && color == nil && symbol == nil && anchor == nil && math == nil ? nil
+      : PieceExtra(decoration: decoration, color: color, symbol: symbol, anchor: anchor, math: math)
   }
 }
 
 nonisolated extension PreviewRenderer.Piece {
   var decoration: PreviewDecoration {
     get { extra?.decoration ?? [] }
-    set { extra = .made(newValue, color, symbol, anchor) }
+    set { extra = .made(newValue, color, symbol, anchor, math) }
   }
   var color: NSColor? {
     get { extra?.color }
-    set { extra = .made(decoration, newValue, symbol, anchor) }
+    set { extra = .made(decoration, newValue, symbol, anchor, math) }
   }
   var symbol: String? {
     get { extra?.symbol }
-    set { extra = .made(decoration, color, newValue, anchor) }
+    set { extra = .made(decoration, color, newValue, anchor, math) }
   }
   var anchor: String? {
     get { extra?.anchor }
-    set { extra = .made(decoration, color, symbol, newValue) }
+    set { extra = .made(decoration, color, symbol, newValue, math) }
+  }
+  var math: MathSpan? {
+    get { extra?.math }
+    set { extra = .made(decoration, color, symbol, anchor, newValue) }
   }
 
   /// A piece the extras made, with no place in the text.
@@ -146,6 +153,13 @@ nonisolated final class PreviewExtras {
   var anchoredReferences = Set<String>()
   /// Whether the emoji table was asked for one.
   var askedForEmoji = false
+  /// The formulas set so far, which number each one in the text.
+  var mathCount = 0
+  /// A first setting that only finds the formulas still to be drawn (`mathWanted`), away from the main thread; and
+  /// the ones drawn for this rendering.
+  var findingMath = false
+  var mathWanted = Set<MathKey>()
+  var mathDrawn: [MathKey: NSImage] = [:]
 
   /// A footnote's number: the next one at its first reference.
   func number(for label: String) -> Int {
@@ -444,7 +458,7 @@ nonisolated extension PreviewRenderer {
 
   /// Text the reader gave as text: not code, a picture, a break or HTML.
   static func isPlain(_ piece: Piece) -> Bool {
-    piece.image == nil && piece.symbol == nil
+    piece.image == nil && piece.symbol == nil && piece.math == nil
       && piece.inline.isDisjoint(with: [.code, .inlineHTML, .softBreak, .lineBreak, .blockHTML])
   }
 

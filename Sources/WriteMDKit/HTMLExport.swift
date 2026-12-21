@@ -325,6 +325,10 @@ nonisolated final class HTMLWriter {
   private var anchorIDs: [String: String] = [:]
   /// For a part copied: the ids of the elements written, which its links to places may go to. Nil for the whole text.
   private var present: Set<String>?
+  /// The formulas' HTML written in a page with a style sheet, whose fonts the sheet carries; and whether a formula
+  /// KaTeX could not make was written as its TeX.
+  private var mathHTML = ""
+  private var mathErrors = false
 
   init(parsed: PreviewRenderer.Parsed, palette: Palette, styling: HTMLStyling, pictures: HTMLPictures, clip: HTMLClip? = nil) {
     self.parsed = parsed
@@ -344,6 +348,9 @@ nonisolated final class HTMLWriter {
     page += "<meta name=\"generator\" content=\"Write.md\" />\n"
     page += "<title>\(Self.escape(title))</title>\n"
     if styling == .sheet { page += "<style>\n\(look.sheet)\n</style>\n" }
+    // KaTeX's look and the fonts its formulas use, only in a page that has math: still no script and nothing fetched
+    if styling == .sheet, !mathHTML.isEmpty, let sheet = MathTeX.styleSheet(for: mathHTML) { page += "<style>\n\(sheet)\n</style>\n" }
+    if styling == .sheet, mathErrors { page += "<style>\ncode.math-error { \(mathErrorStyle) }\n</style>\n" }
     page += "</head>\n<body\(style(["body"]))>\n<article\(style(["article"]))>\n"
     page += body
     page += "</article>\n</body>\n</html>\n"
@@ -606,6 +613,10 @@ nonisolated final class HTMLWriter {
         writePicture(url, alt: piece.text, link: piece.link, decoration: piece.decoration)
         continue
       }
+      if let math = piece.math {
+        writeMath(math, link: piece.link)
+        continue
+      }
       // a callout's symbol: its title says what it is
       if piece.symbol != nil { continue }
       var text = piece.text
@@ -647,6 +658,28 @@ nonisolated final class HTMLWriter {
       }
       out += html
     }
+  }
+
+  /// A formula as KaTeX writes it, no script: in a page with a style sheet, its HTML (drawn with KaTeX's look and
+  /// fonts, which the page carries) and its MathML for screen readers; in a copy, its MathML alone, which browsers and
+  /// mail draw themselves and which needs no style sheet or fonts. One KaTeX cannot make is its TeX as written.
+  private func writeMath(_ span: MathSpan, link: URL?) {
+    var html: String
+    switch MathTeX.shared.render(span.tex, display: span.display, output: styling == .sheet ? .htmlAndMathml : .mathml) {
+    case .html(let made):
+      html = made
+      if styling == .sheet { mathHTML += made }
+    case .error(let message):
+      mathErrors = true
+      html = "<code class=\"math-error\" title=\"\(Self.escape("Math error: " + message, quotes: true))\""
+        + "\(style(["code"], extra: styling == .sheet ? nil : mathErrorStyle))>\(Self.escape(span.original))</code>"
+    }
+    if let link, let href = href(link) { html = "<a href=\"\(Self.escape(href, quotes: true))\"\(style(["a"]))>\(html)</a>" }
+    out += html
+  }
+
+  private var mathErrorStyle: String {
+    "color: \(HTMLLook.css(look.palette.textMuted)); text-decoration: underline dotted \(HTMLLook.css(look.palette.error.withAlphaComponent(0.7)));"
   }
 
   private func wrap(_ tag: String, _ html: String) -> String { "<\(tag)\(style([tag]))>\(html)</\(tag)>" }
@@ -849,6 +882,19 @@ nonisolated enum RichText {
     }
     out.enumerateAttribute(.attachment, in: whole) { value, range, _ in
       guard let attachment = value as? NSTextAttachment else { return }
+      if let math = out.attribute(.previewMath, at: range.location, effectiveRange: nil) as? MathDrawn {
+        // a formula as a sharp picture on the line, at the size it was set at
+        guard let data = math.rep?.png(scale: 3 * attachment.bounds.width / max(1, math.image.size.width)) else {
+          changes.append((range, NSAttributedString(string: math.source)))
+          return
+        }
+        let file = FileWrapper(regularFileWithContents: data)
+        file.preferredFilename = "math.png"
+        let made = NSTextAttachment(fileWrapper: file)
+        made.bounds = attachment.bounds
+        changes.append((range, NSAttributedString(attachment: made)))
+        return
+      }
       if let picture = out.attribute(.previewPicture, at: range.location, effectiveRange: nil) as? NSImage {
         guard let encoded = HTMLPictures.encode(picture) else { changes.append((range, NSAttributedString())); return }
         let file = FileWrapper(regularFileWithContents: encoded.data)
@@ -887,6 +933,10 @@ nonisolated enum RichText {
     let whole = NSRange(location: 0, length: rendered.length)
     rendered.enumerateAttribute(.attachment, in: whole) { value, range, _ in
       guard let attachment = value as? NSTextAttachment else { return }
+      if let math = rendered.attribute(.previewMath, at: range.location, effectiveRange: nil) as? MathDrawn {
+        changes.append((range, math.source))
+        return
+      }
       let words = attachment.image?.accessibilityDescription
       changes.append((range, words == PreviewRenderer.tickedBox ? "\u{2611}" : words == PreviewRenderer.emptyBox ? "\u{2610}" : ""))
     }
