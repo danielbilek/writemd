@@ -22,7 +22,7 @@ enum CopyKeys {
 
 /// Marks each piece a rendering sets with its block and its place among the block's pieces. A code block, the front
 /// matter, `[toc]` and a rule are marked whole, as their piece 0.
-final class PreviewOrigins {
+nonisolated final class PreviewOrigins {
   /// The number of the block being set, among all the parts' blocks.
   var block = 0
 
@@ -46,7 +46,7 @@ final class PreviewOrigins {
 
 /// A part of a parsed text: from a place in one piece to a place in another, the end not included. A place's offset is
 /// in UTF-16 units of the piece's text as it is set (a code block's: its code).
-struct HTMLClip: Equatable {
+nonisolated struct HTMLClip: Equatable {
   struct Place: Equatable { var block: Int; var piece: Int; var offset: Int }
   var start: Place
   var end: Place
@@ -79,13 +79,13 @@ struct HTMLClip: Equatable {
 /// The pictures a page shows, as the page writes them: inside it as `data:` addresses, a file's from its own bytes, a
 /// web picture from what the preview has read of it. A web picture not read stays at its address; a file that cannot be
 /// read stays at its path.
-final class HTMLPictures {
+nonisolated final class HTMLPictures {
   struct Picture { var src: String; var width: Int?; var data: Data?; var type: UTType? }
-  /// The pictures read from the web, and files, already.
-  let images: PreviewImages?
+  /// The pictures read from the web, and files, already, as they were when the work began.
+  let images: PictureStates?
   private var known: [URL: Picture] = [:]
 
-  init(images: PreviewImages?) { self.images = images }
+  init(images: PictureStates?) { self.images = images }
 
   /// The kinds every browser shows as they are; any other picture the Mac reads is written as PNG or JPEG.
   private static let shown: Set<String> = ["public.png", "public.jpeg", "com.compuserve.gif", "org.webmproject.webp", "public.svg-image",
@@ -98,7 +98,7 @@ final class HTMLPictures {
     return made
   }
 
-  private static func make(_ url: URL, images: PreviewImages?) -> Picture {
+  private static func make(_ url: URL, images: PictureStates?) -> Picture {
     let written = url.baseURL != nil ? url.relativeString : url.absoluteString
     switch url.scheme?.lowercased() {
     case "data":
@@ -175,10 +175,10 @@ final class HTMLPictures {
 
 /// How a page is styled: by its own style sheet (a file), by a style on each element (the pasteboard's HTML, which
 /// editors keep the look of), or not at all (HTML source, for a page with a look of its own).
-enum HTMLStyling { case sheet, inline, bare }
+nonisolated enum HTMLStyling { case sheet, inline, bare }
 
 /// The print look as CSS: each rule by the key its element asks for it by, and the selector it has in a style sheet.
-struct HTMLLook {
+nonisolated struct HTMLLook {
   /// The palette the look was made from, for the code's colours.
   let palette: Palette
   let rules: [(key: String, selector: String, css: String)]
@@ -311,7 +311,7 @@ struct HTMLLook {
 // MARK: writing
 
 /// Writes a parsed text as HTML: its body, or a whole page.
-final class HTMLWriter {
+nonisolated final class HTMLWriter {
   let parsed: PreviewRenderer.Parsed
   let look: HTMLLook
   let styling: HTMLStyling
@@ -791,7 +791,7 @@ final class HTMLWriter {
 
 /// The page as rich text for the pasteboard: what the preview draws itself (the tint of code, a highlight, a rule, a task's
 /// box) made what other apps read, its pictures made files, and its own links to places in it taken off.
-enum RichText {
+nonisolated enum RichText {
   static func make(from rendered: NSAttributedString, palette: Palette) -> NSAttributedString {
     let out = NSMutableAttributedString(attributedString: rendered)
     let whole = NSRange(location: 0, length: out.length)
@@ -849,12 +849,12 @@ enum RichText {
     }
     out.enumerateAttribute(.attachment, in: whole) { value, range, _ in
       guard let attachment = value as? NSTextAttachment else { return }
-      if let cell = attachment.attachmentCell as? PreviewImageCell {
-        guard let encoded = HTMLPictures.encode(cell.picture) else { changes.append((range, NSAttributedString())); return }
+      if let picture = out.attribute(.previewPicture, at: range.location, effectiveRange: nil) as? NSImage {
+        guard let encoded = HTMLPictures.encode(picture) else { changes.append((range, NSAttributedString())); return }
         let file = FileWrapper(regularFileWithContents: encoded.data)
         file.preferredFilename = "picture.\(encoded.type.preferredFilenameExtension ?? "png")"
         let made = NSTextAttachment(fileWrapper: file)
-        let size = cell.picture.size, scale = min(1, 600 / max(1, size.width))
+        let size = picture.size, scale = min(1, 600 / max(1, size.width))
         made.bounds = NSRect(x: 0, y: 0, width: (size.width * scale).rounded(), height: (size.height * scale).rounded())
         changes.append((range, NSAttributedString(attachment: made)))
         return
@@ -936,12 +936,47 @@ final class HTMLSession {
 }
 
 /// What a copy command puts on the pasteboard.
-enum CopyKind { case richText, html }
+nonisolated enum CopyKind { case richText, html }
+
+/// A copy as it is made away from the main thread: the HTML source, or the rich copy's words, rich text and HTML.
+nonisolated enum CopyMade {
+  case source(String)
+  case rich(words: String, data: [NSPasteboard.PasteboardType: Data])
+
+  /// The copy of `parsed`, or of the part `clip` names, in the print look. `rendered` is the part as rich text, made
+  /// only for a rich copy.
+  static func make(_ kind: CopyKind, _ parsed: PreviewRenderer.Parsed, _ rendered: () -> NSAttributedString, _ clip: HTMLClip?,
+                   pictures: PictureStates?, palette: Palette, title: String) -> CopyMade {
+    let made = HTMLPictures(images: pictures)
+    switch kind {
+    case .html:
+      return .source(HTMLWriter(parsed: parsed, palette: palette, styling: .bare, pictures: made, clip: clip).fragment())
+    case .richText:
+      return autoreleasepool {
+        let part = rendered()
+        let rich = RichText.make(from: part, palette: palette)
+        let whole = NSRange(location: 0, length: rich.length)
+        var data: [NSPasteboard.PasteboardType: Data] = [:]
+        data[.rtfd] = rich.rtfd(from: whole, documentAttributes: [:])
+        data[.rtf] = rich.rtf(from: whole, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
+        data[.html] = Data(HTMLWriter(parsed: parsed, palette: palette, styling: .inline, pictures: made, clip: clip).page(title: title).utf8)
+        return .rich(words: RichText.words(of: part), data: data)
+      }
+    }
+  }
+}
 
 /// A copy, made: the HTML source, or a rich copy.
 enum HTMLCopy {
   case source(String)
   case rich(RichCopy)
+
+  init(_ made: CopyMade) {
+    switch made {
+    case .source(let source): self = .source(source)
+    case .rich(let words, let data): self = .rich(RichCopy(words: words, data: data))
+    }
+  }
 
   func put(on pasteboard: NSPasteboard) {
     pasteboard.clearContents()
@@ -949,7 +984,7 @@ enum HTMLCopy {
     case .source(let source):
       pasteboard.setString(source, forType: .string)
     case .rich(let copy):
-      // the words at once; rich text and HTML, which take longer, when an app asks for them
+      // the words at once; rich text and HTML, which are larger, when an app asks for them
       let item = NSPasteboardItem()
       item.setDataProvider(copy, forTypes: [.rtfd, .rtf, .html])
       item.setString(copy.words, forType: .string)
@@ -959,38 +994,18 @@ enum HTMLCopy {
   }
 }
 
-/// A rich copy: the part copied as the print look sets it, and its words. Its rich text and HTML are made the first
-/// time an app asks for them.
+/// A rich copy: the part copied as rich text, RTF and HTML, made away from the main thread before it was put on the
+/// pasteboard, and its words. An app that asks for one of them is given it at once.
 final class RichCopy: NSObject, NSPasteboardItemDataProvider {
-  let rendered: NSAttributedString
-  let palette: Palette
   let words: String
-  private let makeHTML: @MainActor () -> String
-  private var rich: NSAttributedString?
+  private let made: [NSPasteboard.PasteboardType: Data]
 
-  init(rendered: NSAttributedString, palette: Palette, html: @escaping @MainActor () -> String) {
-    self.rendered = rendered
-    self.palette = palette
-    words = RichText.words(of: rendered)
-    makeHTML = html
+  init(words: String, data: [NSPasteboard.PasteboardType: Data]) {
+    self.words = words
+    made = data
   }
 
-  /// Rich text with its pictures, made once.
-  var richText: NSAttributedString {
-    if let rich { return rich }
-    let made = RichText.make(from: rendered, palette: palette)
-    rich = made
-    return made
-  }
-
-  func data(for type: NSPasteboard.PasteboardType) -> Data? {
-    switch type {
-    case .rtfd: return richText.rtfd(from: NSRange(location: 0, length: richText.length), documentAttributes: [:])
-    case .rtf: return richText.rtf(from: NSRange(location: 0, length: richText.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-    case .html: return Data(makeHTML().utf8)
-    default: return nil
-    }
-  }
+  func data(for type: NSPasteboard.PasteboardType) -> Data? { made[type] }
 
   nonisolated func pasteboard(_ pasteboard: NSPasteboard?, item: NSPasteboardItem, provideDataForType type: NSPasteboard.PasteboardType) {
     // asked on the main thread, by the app that pastes it here, or by the pasteboard for another app
@@ -1022,33 +1037,44 @@ extension DocumentWindowController {
     return panel.runModal() == .OK ? panel.url : nil
   }
 
-  private var printLook: Palette { PrintLook.palette(for: Palette.resolvedCustomTheme(store.settings, palette.resolvedTheme)) }
-  private var documentFolder: URL? { path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } }
+  var printLook: Palette { PrintLook.palette(for: Palette.resolvedCustomTheme(store.settings, palette.resolvedTheme)) }
+  var documentFolder: URL? { path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() } }
 
-  /// `markdown` read once, in the print look, with the pictures the window has read; the others are read, and `done`
-  /// is called once they are in (at most `timeout` seconds later). `webOnly` for HTML, which reads a file's picture from
-  /// its file itself.
-  private func parseWithPictures(_ markdown: String, webOnly: Bool, timeout: TimeInterval,
-                                 _ done: @escaping @MainActor (PreviewRenderer, PreviewRenderer.Parsed) -> Void) {
+  /// `markdown` read away from the main thread, in the print look; then, on the main thread, the pictures it shows
+  /// that the window has not read are read (`webOnly` for HTML, which reads a file's picture from its file itself), and
+  /// `done` is called once they are in (at most `timeout` seconds later) with a renderer that answers with the pictures
+  /// as they were then, and may be used away from the main thread. Nothing is called once the job is over.
+  func readAway(_ markdown: String, webOnly: Bool, timeout: TimeInterval, job: LongJob,
+                _ done: @escaping @MainActor (PreviewRenderer, PreviewRenderer.Parsed) -> Void) {
     let images = PreviewImages()
     images.adopt(from: preview.readPictures)
     let renderer = PreviewRenderer(palette: printLook, images: images, folder: documentFolder)
-    let parsed = autoreleasepool { renderer.parse(markdown) }
-    if renderer.extras.askedForEmoji { EmojiTable.shared.keep() }
-    for part in parsed.parts {
-      for block in part.blocks {
-        for url in block.pieces.lazy.compactMap(\.image) where !webOnly || !url.isFileURL { _ = images.state(of: url) }
+    away(job, renderer, { renderer -> (PreviewRenderer.Parsed, [URL]) in
+      let parsed = autoreleasepool { renderer.parse(markdown) }
+      var wanted: [URL] = []
+      for part in parsed.parts {
+        for block in part.blocks {
+          for url in block.pieces.lazy.compactMap(\.image) where !webOnly || !url.isFileURL { wanted.append(url) }
+        }
       }
-    }
-    images.whenRead(timeout: timeout) {
-      images.onChange = {}
-      done(renderer, parsed)
-    }
+      return (parsed, wanted)
+    }, then: { made in
+      if renderer.extras.askedForEmoji { EmojiTable.shared.keep() }
+      for url in made.1 { _ = images.state(of: url) }
+      images.whenRead(timeout: timeout) {
+        images.onChange = {}
+        guard job.isLive else { return }
+        var ready = renderer
+        ready.frozen = images.snapshot()
+        done(ready, made.0)
+      }
+    })
   }
 
   /// File > Export as HTML: asks where, then writes the page beside the file it replaces, which takes its place only
-  /// once it is whole: a page that could not be written leaves the old file as it was, and says so. `done` is told
-  /// whether it was written.
+  /// once it is whole: a page that could not be written leaves the old file as it was, and says so. The page is made
+  /// away from the main thread from the text as it was when the command was chosen; Cancel, or the window closing,
+  /// writes nothing. `done` is told whether it was written.
   func exportAsHTML(done: @escaping @MainActor (Bool) -> Void = { _ in }) {
     guard !html.busy else { done(false); return }
     html.busy = true
@@ -1057,24 +1083,32 @@ extension DocumentWindowController {
       done(false)
       return
     }
-    let markdown = textView.string
-    parseWithPictures(markdown, webOnly: true, timeout: Self.printPictureTimeout) { [weak self] renderer, parsed in
-      guard let self else { return }
-      defer { self.html.busy = false }
-      let page = autoreleasepool {
-        Data(HTMLWriter(parsed: parsed, palette: renderer.palette, styling: .sheet, pictures: HTMLPictures(images: renderer.images))
-          .page(title: self.htmlTitle).utf8)
-      }
-      let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString.prefix(8)).html")
-      do {
-        try self.html.write(page, temporary)
-        try Self.place(temporary, at: url)
-        done(true)
-      } catch {
-        try? FileManager.default.removeItem(at: temporary)
-        self.html.showError("The HTML file could not be written.", "\(url.lastPathComponent) was left as it was. \(error.localizedDescription)", self.window)
-        done(false)
-      }
+    let title = htmlTitle
+    let job = startJob("Exporting “\(url.lastPathComponent)”…") { [weak self] in
+      self?.html.busy = false
+      done(false)
+    }
+    readAway(textView.string, webOnly: true, timeout: Self.printPictureTimeout, job: job) { [weak self] renderer, parsed in
+      self?.away(job, (renderer, parsed), { input -> Data in
+        autoreleasepool {
+          Data(HTMLWriter(parsed: input.1, palette: input.0.palette, styling: .sheet, pictures: HTMLPictures(images: input.0.frozen))
+            .page(title: title).utf8)
+        }
+      }, then: { [weak self] page in
+        guard let self else { return }
+        self.finishJob(job)
+        self.html.busy = false
+        let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString.prefix(8)).html")
+        do {
+          try self.html.write(page, temporary)
+          try Self.place(temporary, at: url)
+          done(true)
+        } catch {
+          try? FileManager.default.removeItem(at: temporary)
+          self.html.showError("The HTML file could not be written.", "\(url.lastPathComponent) was left as it was. \(error.localizedDescription)", self.window)
+          done(false)
+        }
+      })
     }
   }
 
@@ -1088,14 +1122,17 @@ extension DocumentWindowController {
   func copyAsHTML(done: @escaping @MainActor (Bool) -> Void = { _ in }) { copy(.html, done: done) }
 
   /// A copy goes on the pasteboard only while it is the last one asked for and nothing else has been put there since it
-  /// was asked for: one that waited for its pictures never lands over a newer copy, here or in another app. `done` is
-  /// told whether it was put there.
+  /// was asked for: one that waited for its pictures never lands over a newer copy, here or in another app. It is made
+  /// away from the main thread; Cancel, or the window closing, puts nothing there. `done` is told whether it was put
+  /// there.
   private func copy(_ kind: CopyKind, done: @escaping @MainActor (Bool) -> Void) {
     HTMLSession.lastCopy += 1
     let number = HTMLSession.lastCopy
     let pasteboard = html.pasteboard()
     let count = pasteboard.changeCount
-    makeCopy(kind) { copy in
+    let job = startJob(kind == .richText ? "Copying as rich text…" : "Copying as HTML…") { done(false) }
+    makeCopy(kind, job: job) { [weak self] copy in
+      self?.finishJob(job)
       guard number == HTMLSession.lastCopy, pasteboard.changeCount == count else { done(false); return }
       copy.put(on: pasteboard)
       done(true)
@@ -1104,45 +1141,42 @@ extension DocumentWindowController {
 
   /// The copy of what is selected: in the preview, the part of the page selected, found in the page as it is drawn; in
   /// the editor, the Markdown selected, read as a text of its own. Nothing selected is the whole text. Only what the
-  /// command puts on the pasteboard is made: for HTML, no rich text.
-  func makeCopy(_ kind: CopyKind, _ done: @escaping @MainActor (HTMLCopy) -> Void) {
-    let palette = printLook, folder = documentFolder, title = htmlTitle
-    func made(_ parsed: PreviewRenderer.Parsed, _ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?, _ images: PreviewImages) -> HTMLCopy {
-      let pictures = HTMLPictures(images: images)
-      switch kind {
-      case .html:
-        return .source(HTMLWriter(parsed: parsed, palette: palette, styling: .bare, pictures: pictures, clip: clip).fragment())
-      case .richText:
-        return .rich(RichCopy(rendered: rendered(), palette: palette) {
-          HTMLWriter(parsed: parsed, palette: palette, styling: .inline, pictures: pictures, clip: clip).page(title: title)
-        })
-      }
-    }
+  /// command puts on the pasteboard is made: for HTML, no rich text. What is selected, and the text, are taken now;
+  /// the copy is made away from the main thread.
+  func makeCopy(_ kind: CopyKind, job: LongJob, _ done: @escaping @MainActor (HTMLCopy) -> Void) {
+    let palette = printLook, title = htmlTitle
     if copiesFromPreview {
       // the page as the preview drew it, with the pictures it had then, each piece marked with where it was read from,
       // and the selection found in it; nothing of the preview is asked for, so it is not set again
-      let images = preview.readPictures.asDrawn()
-      var renderer = PreviewRenderer(palette: palette, images: images, folder: folder)
+      var renderer = PreviewRenderer(palette: palette, images: preview.readPictures, folder: documentFolder)
       renderer.origins = PreviewOrigins()
-      let parsed = renderer.parse(preview.renderedMarkdown)
+      renderer.frozen = preview.readPictures.asDrawn()
+      let markdown = preview.renderedMarkdown
       let wanted = preview.textView.selectedRange()
-      if wanted.length == 0, kind == .html { done(made(parsed, NSAttributedString(), nil, images)); return }
-      let marked = renderer.render(parsed)
-      let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
-      guard selected.length > 0 else { done(made(parsed, marked, nil, images)); return }
-      // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
-      let clip = HTMLClip.of(selected, in: marked)
-        ?? HTMLClip(start: .init(block: Int.max, piece: 0, offset: 0), end: .init(block: -1, piece: 0, offset: 0))
-      done(made(parsed, marked.attributedSubstring(from: selected), clip, images))
+      away(job, renderer, { renderer -> CopyMade in
+        func made(_ parsed: PreviewRenderer.Parsed, _ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?) -> CopyMade {
+          CopyMade.make(kind, parsed, rendered, clip, pictures: renderer.frozen, palette: palette, title: title)
+        }
+        let parsed = renderer.parse(markdown)
+        if wanted.length == 0, kind == .html { return made(parsed, NSAttributedString(), nil) }
+        let marked = renderer.render(parsed)
+        let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
+        guard selected.length > 0 else { return made(parsed, marked, nil) }
+        // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
+        let clip = HTMLClip.of(selected, in: marked)
+          ?? HTMLClip(start: .init(block: Int.max, piece: 0, offset: 0), end: .init(block: -1, piece: 0, offset: 0))
+        return made(parsed, marked.attributedSubstring(from: selected), clip)
+      }, then: { done(HTMLCopy($0)) })
       return
     }
     let range = textView.selectedRange()
     let markdown = range.length > 0 ? (textView.string as NSString).substring(with: range) : textView.string
     // HTML reads a file's picture from its file; rich text sets the pictures, which are read first, unless the window
     // has them already
-    parseWithPictures(markdown, webOnly: kind == .html, timeout: Self.printPictureTimeout) { renderer, parsed in
-      done(made(parsed, renderer.render(parsed), nil, renderer.images))
+    readAway(markdown, webOnly: kind == .html, timeout: Self.printPictureTimeout, job: job) { [weak self] renderer, parsed in
+      self?.away(job, (renderer, parsed), { input -> CopyMade in
+        CopyMade.make(kind, input.1, { input.0.render(input.1) }, nil, pictures: input.0.frozen, palette: palette, title: title)
+      }, then: { done(HTMLCopy($0)) })
     }
   }
-
 }

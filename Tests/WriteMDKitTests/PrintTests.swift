@@ -213,6 +213,7 @@ import Testing
       // every letter in a dark colour, and the body at the profile's size
       var made: PrintView?
       controller.makePrintView { made = $0 }
+      _ = await window.wait(5) { made != nil }
       let view = try #require(made)
       let storage = try #require(view.textStorage)
       storage.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
@@ -298,6 +299,7 @@ import Testing
     controller.open(path: window.file("long.md", text))
     var made: PrintView?
     controller.makePrintView { made = $0 }
+    _ = await window.wait(10) { made != nil }
     let view = try #require(made)
     view.paginate(for: Self.paper())
     #expect(view.pages.count > 3)

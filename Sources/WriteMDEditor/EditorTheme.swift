@@ -2,14 +2,14 @@
    dark defaults; the appearance settings replace them. */
 import AppKit
 
-public enum EditorFontFamily: Equatable, Sendable {
+nonisolated public enum EditorFontFamily: Equatable, Sendable {
   /// The eight presets of the Settings window, by their ids.
   case system, avenir, humanist, serif, book, contemporarySerif, mono, typewriter
   /// An installed family, by its name.
   case local(String)
 }
 
-public struct EditorTheme: Equatable {
+nonisolated public struct EditorTheme: Equatable, Sendable {
   public var text = NSColor(srgbRed: 0xEB / 255, green: 0xEB / 255, blue: 0xF5 / 255, alpha: 1)
   public var accent = NSColor(srgbRed: 0x7C / 255, green: 0x83 / 255, blue: 0xFF / 255, alpha: 1)
   /// `--code-bg`: behind inline code and the lines of a code block.

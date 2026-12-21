@@ -21,7 +21,7 @@ extension NSAttributedString.Key {
 }
 
 /// The preview's own links, to a place in it, which a click scrolls to.
-enum PreviewAnchor {
+nonisolated enum PreviewAnchor {
   static let scheme = "writemd-anchor"
   static func url(_ name: String) -> URL { URL(string: "\(scheme):\(name)")! }
   /// The anchor a link is to; nil for any other link.
@@ -32,7 +32,7 @@ enum PreviewAnchor {
 }
 
 /// How a piece of text is set besides what the reader gave it.
-struct PreviewDecoration: OptionSet, Equatable {
+nonisolated struct PreviewDecoration: OptionSet, Equatable {
   let rawValue: Int
   static let highlight = PreviewDecoration(rawValue: 1 << 0)
   static let key = PreviewDecoration(rawValue: 1 << 1)
@@ -49,7 +49,7 @@ struct PreviewDecoration: OptionSet, Equatable {
 }
 
 /// What the extras make of a piece of text. Never changed once made: a piece changed is given a new one.
-final class PieceExtra {
+nonisolated final class PieceExtra {
   let decoration: PreviewDecoration
   /// Its own colour: a callout's title.
   let color: NSColor?
@@ -69,7 +69,7 @@ final class PieceExtra {
   }
 }
 
-extension PreviewRenderer.Piece {
+nonisolated extension PreviewRenderer.Piece {
   var decoration: PreviewDecoration {
     get { extra?.decoration ?? [] }
     set { extra = .made(newValue, color, symbol, anchor) }
@@ -94,7 +94,7 @@ extension PreviewRenderer.Piece {
 }
 
 /// GitHub's callouts: `> [!NOTE]` and the others on a quote's first line.
-enum CalloutKind: String, CaseIterable {
+nonisolated enum CalloutKind: String, CaseIterable {
   case note, tip, important, warning, caution
 
   var title: String { rawValue.capitalized }
@@ -127,7 +127,7 @@ enum CalloutKind: String, CaseIterable {
 
 /// What one rendering finds as it goes over the reader's blocks: the footnotes and their numbers, the callouts, the
 /// headings for `[toc]`.
-final class PreviewExtras {
+nonisolated final class PreviewExtras {
   /// Each footnote's note, as Markdown, by its label in lower case.
   var notes: [String: String] = [:]
   /// The labels of the notes referred to, in the order of their first reference: note 1 first.
@@ -160,7 +160,7 @@ final class PreviewExtras {
 }
 
 /// The text the reader reads, and what was taken out of it.
-struct PreviewPrepared {
+nonisolated struct PreviewPrepared {
   /// The document, with the front matter and the footnotes' notes made blank lines: the same lines, the same places.
   var text: String
   /// The front matter's lines between its two fences.
@@ -317,47 +317,60 @@ struct PreviewPrepared {
 /// GitHub's emoji shortcodes, by their names: the table of github/gemoji, read from the app's files the first time a
 /// document has something that looks like a shortcode, and let go after five minutes without one, as the code
 /// highlighter is.
-final class EmojiTable {
+nonisolated final class EmojiTable: @unchecked Sendable {
   static let shared = EmojiTable()
+  /// Asked by the preview on the main thread and by an export or a copy on a thread of its own.
+  private let lock = NSLock()
   private var loaded: [String: String]?
   private var failed = false
   /// How long the table is kept with nothing asking for it. A setting for tests.
-  var idleSeconds: TimeInterval = 300
+  var idleSeconds: TimeInterval {
+    get { lock.withLock { idle } }
+    set { lock.withLock { idle = newValue } }
+  }
+  private var idle: TimeInterval = 300
   private var unload: DispatchWorkItem?
   /// True while the table is in memory. For tests.
-  var isLoaded: Bool { loaded != nil }
+  var isLoaded: Bool { lock.withLock { loaded != nil } }
 
   func emoji(named name: String) -> String? {
-    if loaded == nil, !failed {
-      if let text = AppResources.text("emoji.txt") {
-        var table: [String: String] = [:]
-        table.reserveCapacity(2000)
-        for line in text.split(separator: "\n") {
-          guard let space = line.firstIndex(of: " ") else { continue }
-          table[String(line[..<space])] = String(line[line.index(after: space)...])
+    lock.withLock {
+      if loaded == nil, !failed {
+        if let text = AppResources.text("emoji.txt") {
+          var table: [String: String] = [:]
+          table.reserveCapacity(2000)
+          for line in text.split(separator: "\n") {
+            guard let space = line.firstIndex(of: " ") else { continue }
+            table[String(line[..<space])] = String(line[line.index(after: space)...])
+          }
+          loaded = table
+        } else {
+          failed = true
         }
-        loaded = table
-      } else {
-        failed = true
       }
+      return loaded?[name]
     }
-    return loaded?[name]
   }
 
   /// How many times a timer was set to let the table go. For tests.
-  private(set) var unloadsScheduled = 0
+  var unloadsScheduled: Int { lock.withLock { scheduled } }
+  private var scheduled = 0
 
   /// After a rendering that asked for emoji: the table is let go `idleSeconds` from now, unless another asks again.
   func keep() {
-    unloadsScheduled += 1
-    unload?.cancel()
-    let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.loaded = nil } }
-    unload = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + idleSeconds, execute: work)
+    lock.withLock {
+      scheduled += 1
+      unload?.cancel()
+      let work = DispatchWorkItem { [weak self] in self?.letGo() }
+      unload = work
+      DispatchQueue.main.asyncAfter(deadline: .now() + idle, execute: work)
+    }
   }
+
+  private func letGo() { lock.withLock { loaded = nil } }
 }
 
-extension PreviewRenderer {
+nonisolated extension PreviewRenderer {
   // MARK: going over the reader's blocks
 
   /// The blocks with what the reader left as text made what it is: callouts, `[toc]`, the inline extras, the HTML

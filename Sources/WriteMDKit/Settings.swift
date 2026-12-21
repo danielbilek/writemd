@@ -9,7 +9,7 @@ public enum BackgroundMode: String, Sendable { case unified, regions }
 public enum BackdropMode: String, Sendable { case clear, glass }
 public enum BackgroundMediaKind: String, Sendable { case image, video }
 
-public struct BackgroundMedia: Equatable, Sendable {
+nonisolated public struct BackgroundMedia: Equatable, Sendable {
   public var id: String
   public var name: String
   public var path: String
@@ -44,7 +44,7 @@ public struct BackgroundMedia: Equatable, Sendable {
   var json: [String: Any] { ["id": id, "name": name, "path": path, "kind": kind.rawValue] }
 }
 
-public struct CustomTheme: Equatable, Sendable {
+nonisolated public struct CustomTheme: Equatable, Sendable {
   public var textColor: String
   public var backgroundMode: BackgroundMode
   public var backdropMode: BackdropMode
@@ -75,7 +75,7 @@ public struct CustomTheme: Equatable, Sendable {
   public var statusTextColor: String?
 
   /// The chosen colours of single things, by the name each has in the file.
-  static let ownColors: [(key: String, path: WritableKeyPath<CustomTheme, String?>)] = [
+  nonisolated(unsafe) static let ownColors: [(key: String, path: WritableKeyPath<CustomTheme, String?>)] = [
     ("headingColor", \.headingColor), ("linkColor", \.linkColor), ("markColor", \.markColor),
     ("codeBackgroundColor", \.codeBackgroundColor), ("selectionColor", \.selectionColor), ("cursorColor", \.cursorColor),
     ("titleColor", \.titleColor), ("statusTextColor", \.statusTextColor),
@@ -235,7 +235,7 @@ public struct Settings: Equatable, Sendable {
     activeAppearanceProfileId: "default", viewMode: .unified, vimMode: false, correctionsEnabled: true, ignoredRules: [])
 
   /// As JavaScript's `trim`.
-  static func trim(_ string: String) -> String {
+  nonisolated static func trim(_ string: String) -> String {
     string.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
   }
 

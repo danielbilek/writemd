@@ -254,6 +254,13 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   let printing = PrintSession()
   /// Export as HTML and the copies as rich text and HTML in this window, and where they go (HTMLExport.swift).
   let html = HTMLSession()
+  /// The long work of this window that is not over yet (LongWork.swift).
+  var longJobs: [LongJob] = []
+  /// Where long work runs, away from the main thread. The tests give their own, to hold it or to see where it runs.
+  var workAway: (@escaping @Sendable () -> Void) -> Void = { DispatchQueue.global(qos: .userInitiated).async(execute: $0) }
+  /// Shows the panel of long work over the window, and returns what closes it. The tests never show it.
+  var showLongWorkPanel: @MainActor (_ words: String, _ window: NSWindow, _ cancel: (@MainActor () -> Void)?) -> (@MainActor () -> Void)
+    = LongWorkPanel.show
 
   // corrections: asked for 750 ms after the last change; a rule ignored is ignored in this window until it closes
   private var correctionsTimer: Timer?
@@ -694,7 +701,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return zoomed
   }
 
-  static func editorFont(_ id: String) -> EditorFontFamily {
+  nonisolated static func editorFont(_ id: String) -> EditorFontFamily {
     switch id {
     case "system": return .system
     case "avenir": return .avenir
@@ -1374,6 +1381,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   private func show(path: String, content: String) {
+    // what an export or a copy of the text before hands back is not this document's
+    cancelLongWork()
     if self.path != nil, isDirty { writeToPath() }
     autosave?.invalidate()
     self.path = path
@@ -1445,27 +1454,74 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return true
   }
 
-  /// ⇧⌘S. Returns false when nothing was saved: the panel was cancelled, or the file could not be written.
+  /// ⇧⌘S. Returns true when it was saved at once; false when nothing was saved (the panel was cancelled, or the file
+  /// could not be written) or when its pictures are being copied first. `done` is told, once, whether it was saved.
   @discardableResult
-  public func saveAs() -> Bool {
+  public func saveAs(done: @escaping @MainActor (Bool) -> Void = { _ in }) -> Bool {
     // a picture still being written: its link is put in first, then the save, which makes it relative
     guard !isWritingPictures else {
-      whenPicturesWritten { [weak self] in _ = self?.saveAs() }
+      whenPicturesWritten { [weak self] in _ = self?.saveAs(done: done) }
       return false
     }
-    guard let url = chooseSaveLocation() else { return false }
+    guard let url = chooseSaveLocation() else { done(false); return false }
     // an untitled text's pictures are copied beside the file, and a file's own go along to its new folder; the names
     // of those copied are made relative to it
-    var carried = DocumentPictures.Carried(text: textView.string)
-    if path == nil {
-      carried = DocumentPictures.copyDraftPictures(from: drafts.folder, toDocument: url.path, in: carried.text)
+    let carry: (@Sendable (String, [String: String?]) -> DocumentPictures.Carried)?
+    let drafts = drafts.folder
+    if path == nil, DocumentPictures.names(drafts, in: textView.string) {
+      carry = { DocumentPictures.copyDraftPictures(from: drafts, toDocument: url.path, in: $0, known: $1) }
+    } else if path == nil {
+      // a text that names no draft picture has none to copy, and is saved at once
+      carry = nil
     } else if let old = path, !WriteMDApp.same(old, url.path) {
-      carried = DocumentPictures.carryPictures(fromDocument: old, toDocument: url.path, in: carried.text)
+      carry = { DocumentPictures.carryPictures(fromDocument: old, toDocument: url.path, in: $0, known: $1) }
+    } else {
+      carry = nil
     }
+    guard let carry else {
+      let saved = finishSaveAs(to: url, DocumentPictures.Carried(text: textView.string))
+      done(saved)
+      return saved
+    }
+    // The pictures are copied, and the links read, away from the main thread, from the text as it is now. The window
+    // counts as saved only once that is over and the file is written; closing it, or quitting, waits for it, as it
+    // waits for a picture being written.
+    let text = textView.string
+    writesInProgress += 1
+    let job = startJob("Saving “\(url.lastPathComponent)”…", onCancel: nil)
+    away(job, text, { carry($0, [:]) }, then: { [weak self] first in
+      guard let self else { return }
+      self.finishJob(job)
+      var carried = first
+      // what was typed meanwhile is saved too, its links made right with the pictures copied already
+      if !Self.same(text, NSString(string: self.textView.string)) {
+        let again = carry(self.textView.string, first.copied)
+        carried.text = again.text
+        carried.edits = again.edits
+        carried.failed += again.failed
+        carried.problem = carried.problem ?? again.problem
+      }
+      let saved = self.finishSaveAs(to: url, carried)
+      self.writeEnded()
+      done(saved)
+    })
+    return false
+  }
+
+  /// Save As's end: the text, its pictures' names made right, written to `url`, which the window is then the file of.
+  private func finishSaveAs(to url: URL, _ carried: DocumentPictures.Carried) -> Bool {
     let content = carried.text
     guard (try? content.write(to: url, atomically: false, encoding: .utf8)) != nil else { return false }
     drafts.keepPictures(namedIn: content)
-    if !Self.same(content, NSString(string: textView.string)) { replaceText(with: content) }
+    if !Self.same(content, NSString(string: textView.string)) {
+      // the links written again, each where it is, when they were read from the text as it is: a long text is not set
+      // again for them
+      if !carried.edits.isEmpty, (textView.string as NSString).length + carried.edits.reduce(0, { $0 + ($1.text as NSString).length - $1.range.length }) == (content as NSString).length {
+        replaceLinks(carried.edits)
+      } else {
+        replaceText(with: content)
+      }
+    }
     store.addRecentFile(path: url.path)
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: url.path) }
     // the draft's pictures stay until the window closes: an undo of the new names still shows them
@@ -1484,6 +1540,14 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     onPlaceChange?(self)
     filesFollowDocument()
     return true
+  }
+
+  /// The links `edits` names written again, as one step of undo, the caret kept by the letters it was by.
+  private func replaceLinks(_ edits: [(range: NSRange, text: String)]) {
+    let caret = textView.selectedRange()
+    let before = edits.filter { NSMaxRange($0.range) <= caret.location }.reduce(0) { $0 + ($1.text as NSString).length - $1.range.length }
+    textView.replaceExternally(edits)
+    textView.setSelectedRange(NSRange(location: caret.location + before, length: caret.length))
   }
 
   /// The text made `new` as one step of undo: only the part between what the two begin and end with is replaced, and
@@ -1555,7 +1619,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       guard let self else { return }
       self.isAsking = false
       switch answer {
-      case .save: done(self.saveAs())
+      case .save: self.saveAs { done($0) }
       case .dontSave:
         self.forgetDraft()
         done(true)
@@ -1755,6 +1819,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   public func windowWillClose(_ notification: Notification) {
+    cancelLongWork()
     if path == nil, !isDirty { forgetDraft() }
     // a saved text's draft pictures, once nothing names them; an untitled text's are kept with its draft
     if path != nil { trashDraftPictures(countingOwnText: true) }
