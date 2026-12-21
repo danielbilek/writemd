@@ -324,6 +324,17 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
     flush()
   }
 
+  /// Write.md: several replacements as one step of undo, each range in the text as it is before any of them, which
+  /// must not overlap. Only what changes is replaced: a long text is not set again for a few small edits.
+  public func replaceExternally(_ edits: [(range: NSRange, text: String)]) {
+    vimUndo.cut()
+    for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+      engineReplace(edit.range.location, edit.range.location + edit.range.length, edit.text)
+    }
+    vimUndo.cut()
+    flush()
+  }
+
   private func setMode(_ new: Mode) {
     guard new != mode else { return }
     mode = new

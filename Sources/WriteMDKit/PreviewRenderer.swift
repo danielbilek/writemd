@@ -16,6 +16,9 @@ extension NSAttributedString.Key {
   nonisolated static let previewTask = NSAttributedString.Key("WriteMDPreviewTask")
   /// A heading: the line it starts on in the Markdown text, counted from 1, as an `NSNumber`. The outline finds it by it.
   nonisolated static let previewHeading = NSAttributedString.Key("WriteMDPreviewHeading")
+  /// A picture: its `NSImage`, on the character of its attachment. Rich text and paper make their own of it; a
+  /// rendering away from the main thread gives the attachment no cell, which only the main thread may make.
+  nonisolated static let previewPicture = NSAttributedString.Key("WriteMDPreviewPicture")
 }
 
 /// One box, shared by every character in it.
@@ -26,7 +29,7 @@ nonisolated final class PreviewBox: NSObject {
   init(marginTop: CGFloat, left: CGFloat) { self.marginTop = marginTop; self.left = left }
 }
 
-struct PreviewRenderer {
+nonisolated struct PreviewRenderer {
   let palette: Palette
   /// Pictures that have been fetched, and the addresses that could not be.
   let images: PreviewImages
@@ -38,6 +41,9 @@ struct PreviewRenderer {
   /// When set, each piece's letters are marked with the block and the piece they were set from, which copying from the
   /// preview finds a selection's place in the blocks by (HTMLExport.swift). Nil for the preview itself.
   var origins: PreviewOrigins? = nil
+  /// For a rendering away from the main thread: the pictures as they were when the work was handed over, asked in
+  /// place of `images`, which only the main thread may ask.
+  var frozen: PictureStates? = nil
 
   private var theme: CustomTheme { palette.theme }
   private var size: CGFloat { theme.fontSize }
@@ -542,8 +548,8 @@ struct PreviewRenderer {
       // a line with a picture is as tall as the picture, which stands on the line and is not lifted as the letters
       // are; held to the letters' height, the picture would be drawn up over the lines above it
       var pictures: [NSRange] = []
-      out.enumerateAttribute(.attachment, in: NSRange(location: 0, length: out.length)) { value, range, _ in
-        if (value as? NSTextAttachment)?.attachmentCell is PreviewImageCell { pictures.append(range) }
+      out.enumerateAttribute(.previewPicture, in: NSRange(location: 0, length: out.length)) { value, range, _ in
+        if value != nil { pictures.append(range) }
       }
       if !pictures.isEmpty { style.maximumLineHeight = 0 }
       finish(style, baseline: baseline)
@@ -638,16 +644,23 @@ struct PreviewRenderer {
   }
 
   private func appendImage(_ url: URL, alt: String, to out: NSMutableAttributedString, size: CGFloat, color: NSColor, link: URL?) {
-    switch images.state(of: url) {
+    let images = self.images
+    let state = frozen?.state(of: url) ?? MainActor.assumeIsolated { images.state(of: url) }
+    switch state {
     case .loaded(let image):
       let attachment = NSTextAttachment()
-      attachment.attachmentCell = PreviewImageCell(image: image, border: palette.border, zoom: palette.zoom)
+      if Thread.isMainThread {
+        let border = palette.border, zoom = palette.zoom
+        nonisolated(unsafe) let made = attachment
+        MainActor.assumeIsolated { made.attachmentCell = PreviewImageCell(image: image, border: border, zoom: zoom) }
+      }
       // a picture with words for it stands on a line of its own
       let own = !alt.isEmpty
       if own, out.length > 0, !out.string.hasSuffix("\u{2028}"), !out.string.hasSuffix("\t") { out.append(NSAttributedString(string: "\u{2028}", attributes: [.font: font(size)])) }
       let piece = NSMutableAttributedString(attachment: attachment)
       if let link { piece.addAttribute(.link, value: link, range: NSRange(location: 0, length: piece.length)) }
       piece.addAttribute(.toolTip, value: alt, range: NSRange(location: 0, length: piece.length))
+      piece.addAttribute(.previewPicture, value: image, range: NSRange(location: 0, length: piece.length))
       out.append(piece)
       if own { out.append(NSAttributedString(string: "\u{2028}", attributes: [.font: font(size)])) }
     case .failed:
@@ -744,7 +757,7 @@ struct PreviewRenderer {
 }
 
 /// The Markdown text a preview was made of, for finding a place in it by the line and the column the reader gives.
-final class PreviewSource {
+nonisolated final class PreviewSource {
   let text: NSString
   init(_ markdown: String) { text = markdown as NSString }
 
@@ -842,13 +855,27 @@ final class PreviewImageCell: NSTextAttachmentCell {
   }
 }
 
+/// The pictures a rendering away from the main thread is set with: what they were when they were taken, never read
+/// again and never changed, so any thread may ask them.
+nonisolated final class PictureStates: @unchecked Sendable {
+  private let states: [URL: PreviewImages.State]
+  private let unknown: @Sendable (URL) -> PreviewImages.State
+
+  init(_ states: [URL: PreviewImages.State], unknown: @escaping @Sendable (URL) -> PreviewImages.State) {
+    self.states = states
+    self.unknown = unknown
+  }
+
+  func state(of url: URL) -> PreviewImages.State { states[url] ?? unknown(url) }
+}
+
 /// The pictures of a preview. Each is read once, away from the main thread; a file's is read again when the file
 /// changes, or when it was missing and is there now. What the text no longer shows is let go after the rendering that
 /// left it out. A picture is decoded by the system at its own size when it is first drawn, into memory the system can
 /// take back, as the app did before. Only one the camera turned is decoded here: turned upright, and no wider than the
 /// column needs.
 final class PreviewImages {
-  enum State { case loading, loaded(NSImage), failed }
+  nonisolated enum State: @unchecked Sendable { case loading, loaded(NSImage), failed }
 
   /// When a file was last changed and how long it is, to tell that it is another now; nil when it is not there.
   nonisolated struct Signature: Equatable, Sendable {
@@ -893,7 +920,7 @@ final class PreviewImages {
 
   /// What the Electron app's page was let load a picture from: https, data in the text, or a file on this Mac by its
   /// whole path. A file's address naming another machine is not let through.
-  static func allowed(_ url: URL) -> Bool {
+  nonisolated static func allowed(_ url: URL) -> Bool {
     switch url.scheme?.lowercased() {
     case "https", "data": return true
     case "file":
@@ -914,8 +941,6 @@ final class PreviewImages {
   /// behind a picture that has come in since. Set between `beginRendering` and `endRendering` only.
   private var drawn: [URL: State] = [:]
   private var rendering = false
-  /// For pictures made by `asDrawn`: answers from `drawn`, and never reads.
-  private var frozen = false
 
   /// Before a rendering: what it asks for is what is kept after it.
   func beginRendering() {
@@ -933,15 +958,16 @@ final class PreviewImages {
 
   /// The pictures as the last rendering had them, which never read one: a text set with them is set as the page drawn
   /// now is, and asking them for a picture changes nothing here (copying from the preview finds its selection so).
-  func asDrawn() -> PreviewImages {
-    let made = PreviewImages()
-    made.drawn = drawn
-    made.frozen = true
-    return made
+  func asDrawn() -> PictureStates { PictureStates(drawn, unknown: { _ in .loading }) }
+
+  /// The pictures as they are now, which never read one: each one read, or being read, as it is; any other is
+  /// answered as `state(of:)` would answer it, loading, or failed when it may not be read. An export takes them away
+  /// from the main thread once it has waited for its pictures.
+  func snapshot() -> PictureStates {
+    PictureStates(entries.mapValues(\.state), unknown: { Self.allowed($0) ? .loading : .failed })
   }
 
   func state(of url: URL) -> State {
-    if frozen { return drawn[url] ?? .loading }
     let state = lookUp(url)
     if rendering { drawn[url] = state }
     return state

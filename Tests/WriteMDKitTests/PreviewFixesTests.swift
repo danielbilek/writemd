@@ -232,7 +232,7 @@ import WriteMDEditor
     controller.open(path: path)
     #expect(await wait { pictures == [NSSize(width: 41, height: 31)] }, "\(pictures)")
     controller.chooseSaveLocation = { second.appendingPathComponent("copy.md") }
-    #expect(controller.saveAs())
+    #expect(await controller.savedAs())
     #expect(controller.textView.string == "![pic](../first/img.png)\n\n![other](only-there.png)\n")
     #expect(await wait { pictures == [NSSize(width: 41, height: 31), NSSize(width: 52, height: 42)] }, "\(pictures)")
   }

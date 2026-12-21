@@ -43,8 +43,7 @@ import Testing
     #expect(Self.pictures(in: view).count == 1)
   }
 
-  /// A picture the preview has read is printed as it is in memory, not read and decoded again, and the print view is
-  /// made at once, with nothing to wait for.
+  /// A picture the preview has read is printed as it is in memory, not read and decoded again.
   @Test func aPictureTheWindowShowsIsNotReadAgain() async throws {
     try PreviewFixesTests.png(window.folder.appendingPathComponent("red.png"), width: 300, height: 200, color: Self.red)
     controller.toggleSplitView()
@@ -57,7 +56,6 @@ import Testing
     }
     var made: PrintView?
     controller.makePrintView { made = $0 }
-    #expect(made != nil, "the print view waited for a picture the window had read")
     _ = await window.wait(5) { made != nil }
     let printed = try #require(made.map(Self.pictures(in:))?.first)
     #expect(printed === shown)
@@ -119,6 +117,8 @@ import Testing
     controller.printing.chooseLocation = { _, _ in window.folder.appendingPathComponent("plain.pdf") }
     controller.printing.run = { operation, _, done in operations.append(operation); done(false) }
     controller.exportAsPDF(printInfo: PrintTests.paper())
+    // one at a time: the export's pages are set away from the main thread first
+    _ = await window.wait(5) { operations.count == 1 }
     controller.printDocument(printInfo: PrintTests.paper())
     _ = await window.wait(5) { operations.count == 2 }
     #expect(operations.count == 2)

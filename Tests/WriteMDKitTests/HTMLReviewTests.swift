@@ -61,6 +61,8 @@ import Testing
     controller.textView.setSelectedRange(text.range(of: "Words only here."))
     var second: Bool?
     controller.copyAsHTML { second = $0 }
+    // made away from the main thread too, it lands while the first still waits
+    _ = await window.wait(5) { second != nil }
     #expect(second == true)
     #expect(pasteboard.string(forType: .string) == "<p>Words only here.</p>\n")
     _ = await window.wait(5) { first != nil }
@@ -83,15 +85,19 @@ import Testing
     #expect(pasteboard.types?.contains(.rtf) != true)
   }
 
-  /// Pictures the preview has read are not waited for: the copy is on the pasteboard when the command returns.
+  /// Pictures the preview has read are not waited for: the copy is on the pasteboard as soon as it is made, even when
+  /// the disk would take two seconds to read the picture again.
   @Test func picturesThePreviewHasAreNotWaitedFor() async throws {
     try PreviewFixesTests.png(window.folder.appendingPathComponent("red.png"), width: 300, height: 200, color: .red)
     controller.open(path: window.file("doc.md", "![A red one](red.png)\n\nWords.\n"))
     controller.toggleSplitView()
     _ = await window.wait(3) { window.pictures.count == 1 }
     controller.window.makeFirstResponder(controller.textView)
+    PreviewImages.signatureForTests = { url in Thread.sleep(forTimeInterval: 2); return PreviewImages.fileSignature(of: url) }
+    defer { PreviewImages.signatureForTests = nil }
     var done: Bool?
     controller.copyAsRichText { done = $0 }
+    _ = await window.wait(1) { done != nil }
     #expect(done == true)
     #expect(pasteboard.types?.contains(.rtfd) == true)
   }

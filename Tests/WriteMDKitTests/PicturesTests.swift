@@ -412,7 +412,7 @@ import UniformTypeIdentifiers
     let chosen = folder.appendingPathComponent("saved/My notes.md")
     try FileManager.default.createDirectory(at: chosen.deletingLastPathComponent(), withIntermediateDirectories: true)
     controller.chooseSaveLocation = { chosen }
-    #expect(controller.saveAs())
+    #expect(await controller.savedAs())
     await settle()
     let assets = chosen.deletingLastPathComponent().appendingPathComponent("My notes.assets")
     #expect(names(in: assets).count == 2)

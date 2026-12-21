@@ -184,13 +184,21 @@ nonisolated struct DocumentPictures: Sendable {
     var text: String
     var failed = 0
     var problem: Error?
+    /// What each picture copied, or not copied, is named by now, by the file it was copied from: what a second pass
+    /// over a text that changed meanwhile uses, so that no picture is copied twice.
+    var copied: [String: String?] = [:]
+    /// The links written again, each by its place in the text it was read from: `text` is that text with them made.
+    var edits: [(range: NSRange, text: String)] = []
   }
 
   /// Whether `text` names anything in `folder`, by its whole path, written as it is or percent-encoded, anywhere: what
   /// decides that a folder is kept errs on the side of keeping it.
   static func names(_ folder: URL, in text: String) -> Bool {
     let path = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
-    return text.contains(path) || text.contains(encoded(path))
+    // searched by Foundation, as before, but in the text's own UTF-16: a long text in milliseconds, not most of a second
+    let units = text as NSString
+    return units.range(of: path).location != NSNotFound
+      || units.range(of: encoded(path)).location != NSNotFound
   }
 
   /// A file's path as a link names it: in `< >` or not, percent-encoded or not. Nil for a web address, a mail address,
@@ -232,12 +240,12 @@ nonisolated struct DocumentPictures: Sendable {
   /// text links to, copied into the `.assets` folder beside `path`, under names not taken there, and those links made
   /// relative to the file. Only whole link targets are read (DocumentPictures.targets), never code. A picture that
   /// cannot be copied keeps its whole path. Nothing is moved or deleted.
-  static func copyDraftPictures(from drafts: URL, toDocument path: String, in text: String) -> Carried {
+  static func copyDraftPictures(from drafts: URL, toDocument path: String, in text: String, known: [String: String?] = [:]) -> Carried {
     let manager = FileManager.default
     let prefix = drafts.standardizedFileURL.path + "/"
     let assets = assetsFolder(forDocument: path)
     var carried = Carried(text: text)
-    var copied: [String: String?] = [:]
+    var copied = known
     var edits: [(NSRange, String)] = []
     for target in targets(in: text) {
       guard let file = Self.path(fromTarget: target.written), file.hasPrefix("/") else { continue }
@@ -259,20 +267,22 @@ nonisolated struct DocumentPictures: Sendable {
       if let relative = copied[whole.path] ?? nil { edits.append((target.range, retarget(target.written, with: relative))) }
     }
     carried.text = applying(edits, to: text)
+    carried.copied = copied
+    carried.edits = edits.map { (range: $0.0, text: $0.1) }
     return carried
   }
 
   /// Save As of a document from `old` to `new`: the pictures its relative links point to inside its own `.assets`
   /// folder copied into the new one (the old file and folder are left as they are), and every relative link to a file
   /// that is there made right from the new folder. A picture that cannot be copied is linked where it is.
-  static func carryPictures(fromDocument old: String, toDocument new: String, in text: String) -> Carried {
+  static func carryPictures(fromDocument old: String, toDocument new: String, in text: String, known: [String: String?] = [:]) -> Carried {
     let manager = FileManager.default
     let oldFolder = URL(fileURLWithPath: old).deletingLastPathComponent()
     let newFolder = URL(fileURLWithPath: new).deletingLastPathComponent()
     let oldAssets = real(assetsFolder(forDocument: old)) + "/"
     let newAssets = assetsFolder(forDocument: new)
     var carried = Carried(text: text)
-    var copied: [String: String] = [:]
+    var copied: [String: String] = known.compactMapValues { $0 }
     var edits: [(NSRange, String)] = []
     for target in targets(in: text) {
       guard let path = Self.path(fromTarget: target.written), !path.hasPrefix("/") else { continue }
@@ -300,6 +310,8 @@ nonisolated struct DocumentPictures: Sendable {
       if replacement != path { edits.append((target.range, retarget(target.written, with: replacement))) }
     }
     carried.text = applying(edits, to: text)
+    carried.copied = copied
+    carried.edits = edits.map { (range: $0.0, text: $0.1) }
     return carried
   }
 

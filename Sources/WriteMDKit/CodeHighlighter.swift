@@ -4,14 +4,17 @@
 import AppKit
 import JavaScriptCore
 
-struct CodeToken: Equatable {
+nonisolated struct CodeToken: Equatable {
   var text: String
   /// highlight.js's classes on the spans around the text, outermost first: "hljs-title function_".
   var scopes: [String]
 }
 
-final class CodeHighlighter {
+/// Used by the preview on the main thread and by an export or a copy on a thread of its own: one at a time, behind a
+/// lock. The engine is let go on the main thread's clock.
+nonisolated final class CodeHighlighter: @unchecked Sendable {
   static let shared = CodeHighlighter()
+  private let lock = NSRecursiveLock()
 
   /// lowlight's `common`.
   static let languages: Set<String> = [
@@ -27,10 +30,14 @@ final class CodeHighlighter {
   private var loaded: JSContext?
   private var failed = false
   /// How long the engine is kept with nothing to colour. A setting for tests.
-  var idleSeconds: TimeInterval = 300
+  var idleSeconds: TimeInterval {
+    get { lock.withLock { idle } }
+    set { lock.withLock { idle = newValue } }
+  }
+  private var idle: TimeInterval = 300
   private var unload: DispatchWorkItem?
   /// True while the engine is in memory. For tests.
-  var isLoaded: Bool { loaded != nil }
+  var isLoaded: Bool { lock.withLock { loaded != nil } }
 
   private var context: JSContext? {
     if let loaded { return loaded }
@@ -42,10 +49,12 @@ final class CodeHighlighter {
 
   private func scheduleUnload() {
     unload?.cancel()
-    let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.loaded = nil } }
+    let work = DispatchWorkItem { [weak self] in self?.letGo() }
     unload = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + idleSeconds, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + idle, execute: work)
   }
+
+  private func letGo() { lock.withLock { loaded = nil } }
 
   private static func makeContext() -> JSContext? {
     guard let source = AppResources.text("highlight.min.js"), let context = JSContext() else { return nil }
@@ -68,6 +77,8 @@ final class CodeHighlighter {
 
   /// nil when the language is not one that is coloured: the code is then shown plain.
   func tokens(code: String, language: String) -> [CodeToken]? {
+    lock.lock()
+    defer { lock.unlock() }
     let key = language + "\u{0}" + code
     if let known = cache[key] { return known }
     defer { if loaded != nil { scheduleUnload() } }

@@ -1564,7 +1564,7 @@ open class MarkdownTextView: VimTextView {
 
   /// How much larger than the body each heading level is, the preview's too: 4 a little, 5 and 6 not at all, set apart
   /// by their weight, and 6 by a fainter colour as well.
-  public static func headingScale(_ level: Int) -> CGFloat {
+  nonisolated public static func headingScale(_ level: Int) -> CGFloat {
     switch level {
     case 1: return 2
     case 2: return 1.5
@@ -1574,7 +1574,7 @@ open class MarkdownTextView: VimTextView {
     }
   }
   /// How much of its colour a heading of level 6 keeps.
-  public static let headingSixAlpha: CGFloat = 0.7
+  nonisolated public static let headingSixAlpha: CGFloat = 0.7
 
   /// A heading's line is as tall as its own size asks: 1.3 for the largest, the body's multiple for the others.
   private func metrics(for line: MarkdownLine) -> (lineHeight: CGFloat, font: NSFont) {

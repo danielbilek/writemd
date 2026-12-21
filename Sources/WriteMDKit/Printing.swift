@@ -89,83 +89,72 @@ final class PrintPictureCell: NSTextAttachmentCell {
   }
 }
 
-/// The document set for paper: one column as wide as the page's printable width, cut into pages between lines.
-/// Not editable and not selectable, so nothing of the window (the caret, a selection, spelling or find marks) is drawn.
-final class PrintView: NSTextView {
-  /// The file's name, as the window shows it: the header's words and the PDF's title.
-  let title: String
-  private let limits: PrintPictureCell.Limits
+/// The document set for paper, without a view: its text, its layout in one column as wide as the page's printable
+/// width, and its pages. Made and laid out away from the main thread, then given to a `PrintView`; one thread uses it at
+/// a time.
+nonisolated final class PrintLayout: @unchecked Sendable {
+  let storage = NSTextStorage()
+  let manager = PreviewLayoutManager()
+  let container: NSTextContainer
+  let limits: PrintPictureCell.Limits
   /// The size of the body's letters, which headings are told by.
   private let bodySize: CGFloat
-  /// Each page's part of the view, from the top.
+  /// Each page's part of the text, from the top.
   private(set) var pages: [NSRect] = []
+  /// How tall the text is, once it is laid out.
+  private(set) var height: CGFloat = 0
   /// The printable size the text was last set for.
-  private var setFor: NSSize = .zero
+  private(set) var setFor: NSSize = .zero
 
-  init(text: NSAttributedString, palette: Palette, title: String) {
-    self.title = title
+  /// `paper`: the text as `paperText` made it, with its pictures set by `setPictures`.
+  init(paper: NSAttributedString, palette: Palette, limits: PrintPictureCell.Limits) {
+    self.limits = limits
     bodySize = palette.theme.fontSize
-    limits = PrintPictureCell.Limits()
-    let storage = NSTextStorage()
-    let layout = PreviewLayoutManager()
-    layout.palette = palette
-    layout.fontSize = palette.theme.fontSize
-    storage.addLayoutManager(layout)
-    let container = NSTextContainer(size: NSSize(width: 468, height: CGFloat.greatestFiniteMagnitude))
+    manager.palette = palette
+    manager.fontSize = palette.theme.fontSize
+    storage.addLayoutManager(manager)
+    container = NSTextContainer(size: NSSize(width: 468, height: CGFloat.greatestFiniteMagnitude))
     container.widthTracksTextView = false
     container.lineFragmentPadding = 0
-    layout.addTextContainer(container)
-    super.init(frame: NSRect(x: 0, y: 0, width: 468, height: 648), textContainer: container)
-    isEditable = false
-    isSelectable = false
-    isRichText = true
-    drawsBackground = true
-    backgroundColor = .white
-    isVerticallyResizable = true
-    isHorizontallyResizable = false
-    textContainerInset = .zero
-    isAutomaticLinkDetectionEnabled = false
-    // a link in dark blue, as the renderer colours it; it stays a link in a PDF
-    linkTextAttributes = [.foregroundColor: palette.link]
-    // the preview's pictures, made the paper's: held to the page as well as to the column
-    let copy = NSMutableAttributedString(attributedString: text)
-    copy.enumerateAttribute(.attachment, in: NSRange(location: 0, length: copy.length)) { value, range, _ in
-      guard let attachment = value as? NSTextAttachment, let cell = attachment.attachmentCell as? PreviewImageCell else { return }
-      let paper = NSTextAttachment()
-      paper.attachmentCell = PrintPictureCell(picture: cell.picture, border: palette.border, limits: limits)
-      copy.addAttribute(.attachment, value: paper, range: range)
-    }
+    manager.addTextContainer(container)
+    storage.setAttributedString(paper)
+  }
+
+  /// A rendering made paper's text: nothing of the window's own (tool tips, the pointer over a box). Its pictures are
+  /// still the rendering's, which `setPictures` makes the paper's on the main thread.
+  static func paperText(from rendered: NSAttributedString) -> NSMutableAttributedString {
+    let copy = NSMutableAttributedString(attributedString: rendered)
     copy.removeAttribute(.toolTip, range: NSRange(location: 0, length: copy.length))
     copy.removeAttribute(.cursor, range: NSRange(location: 0, length: copy.length))
-    storage.setAttributedString(copy)
-  }
-  required init?(coder: NSCoder) { fatalError() }
-  override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) { fatalError() }
-
-  /// The size of the printable part of a page, in the view's points: the paper less its margins, at the scale chosen.
-  static func printableSize(_ info: NSPrintInfo) -> NSSize {
-    let scale = max(0.01, info.scalingFactor)
-    return NSSize(width: max(72, (info.paperSize.width - info.leftMargin - info.rightMargin) / scale),
-                  height: max(72, (info.paperSize.height - info.topMargin - info.bottomMargin) / scale))
+    return copy
   }
 
-  /// Sets the text for pages of `info`'s size and cuts it into them; nothing is done again for the size it is set for.
-  func paginate(for info: NSPrintInfo) {
-    let size = Self.printableSize(info)
-    guard size != setFor, let layout = layoutManager, let container = textContainer, let storage = textStorage else { return }
+  /// The preview's pictures made the paper's: held to the page as well as to the column. On the main thread, as their
+  /// cells are made there; there are few.
+  @MainActor static func setPictures(in text: NSMutableAttributedString, border: NSColor, limits: PrintPictureCell.Limits) {
+    text.enumerateAttribute(.previewPicture, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+      guard let picture = value as? NSImage else { return }
+      let paper = NSTextAttachment()
+      paper.attachmentCell = PrintPictureCell(picture: picture, border: border, limits: limits)
+      text.addAttribute(.attachment, value: paper, range: range)
+    }
+  }
+
+  /// Sets the text for pages of `size` and cuts it into them; nothing is done again for the size it is set for. True
+  /// when it was set again.
+  @discardableResult
+  func paginate(for size: NSSize) -> Bool {
+    guard size != setFor else { return false }
     setFor = size
     // a picture leaves room on its page for a line or two around it
     limits.size = NSSize(width: size.width, height: max(36, size.height - 3 * bodySize))
     container.size = NSSize(width: size.width, height: .greatestFiniteMagnitude)
-    layout.invalidateLayout(forCharacterRange: NSRange(location: 0, length: storage.length), actualCharacterRange: nil)
-    layout.ensureLayout(for: container)
-    let height = max(size.height, ceil(layout.usedRect(for: container).height))
-    setFrameSize(NSSize(width: size.width, height: height))
+    manager.invalidateLayout(forCharacterRange: NSRange(location: 0, length: storage.length), actualCharacterRange: nil)
+    manager.ensureLayout(for: container)
+    height = max(size.height, ceil(manager.usedRect(for: container).height))
     pages = Self.pages(of: fragments(), height: height, pageHeight: size.height)
+    return true
   }
-
-  /// Each line's top and bottom, from the top, and whether it is the last line of a heading.
-  struct Line { var top: CGFloat; var bottom: CGFloat; var endsHeading: Bool; var headingTop: CGFloat }
 
   /// A table's row, by its table and its number: the rows of a table are set cell by cell, so a page could end in
   /// the middle of one, between the lines of its longest cell.
@@ -173,31 +162,29 @@ final class PrintView: NSTextView {
 
   /// The bounds of each row of each table, from the bounds of its cells, padding and borders included.
   private func rows() -> [Row: NSRect] {
-    guard let layout = layoutManager, let storage = textStorage else { return [:] }
     var rows: [Row: NSRect] = [:]
     storage.enumerateAttribute(.paragraphStyle, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
       guard let block = (value as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock else { return }
-      let bounds = layout.boundsRect(for: block, glyphRange: layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil))
+      let bounds = manager.boundsRect(for: block, glyphRange: manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil))
       let row = Row(table: ObjectIdentifier(block.table), row: block.startingRow)
       rows[row] = rows[row].map { $0.union(bounds) } ?? bounds
     }
     return rows
   }
 
-  private func fragments() -> [Line] {
-    guard let layout = layoutManager, let storage = textStorage, let container = textContainer else { return [] }
-    var lines: [Line] = []
+  private func fragments() -> [PrintView.Line] {
+    var lines: [PrintView.Line] = []
     let text = storage.string as NSString
-    let glyphs = layout.glyphRange(for: container)
+    let glyphs = manager.glyphRange(for: container)
     let rows = rows()
     var headingTop: CGFloat?, headingEnd = -1
-    layout.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, range, _ in
-      let characters = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+    manager.enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, range, _ in
+      let characters = self.manager.characterRange(forGlyphRange: range, actualGlyphRange: nil)
       // a line in a table's cell stands for its whole row: the page's foot goes above the row, not into it
       if !rows.isEmpty, characters.location < text.length,
-         let block = (storage.attribute(.paragraphStyle, at: characters.location, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock,
+         let block = (self.storage.attribute(.paragraphStyle, at: characters.location, effectiveRange: nil) as? NSParagraphStyle)?.textBlocks.last as? NSTextTableBlock,
          let row = rows[Row(table: ObjectIdentifier(block.table), row: block.startingRow)] {
-        lines.append(Line(top: row.minY, bottom: row.maxY, endsHeading: false, headingTop: row.minY))
+        lines.append(PrintView.Line(top: row.minY, bottom: row.maxY, endsHeading: false, headingTop: row.minY))
         return
       }
       let top = rect.minY
@@ -213,7 +200,7 @@ final class PrintView: NSTextView {
           startOfHeading = start
         }
       }
-      lines.append(Line(top: top, bottom: rect.maxY, endsHeading: endsHeading, headingTop: startOfHeading))
+      lines.append(PrintView.Line(top: top, bottom: rect.maxY, endsHeading: endsHeading, headingTop: startOfHeading))
     }
     return lines
   }
@@ -221,7 +208,7 @@ final class PrintView: NSTextView {
   /// A heading: a paragraph of a single weight heavier than the body's, outside a table, in letters at least the
   /// body's size. A line that is all bold alone is kept with what follows it too, which is as good on paper.
   private func isHeading(_ paragraph: NSRange) -> Bool {
-    guard let storage = textStorage, paragraph.length > 1 else { return false }
+    guard paragraph.length > 1 else { return false }
     let words = NSRange(location: paragraph.location, length: paragraph.length - 1)
     if let style = storage.attribute(.paragraphStyle, at: words.location, effectiveRange: nil) as? NSParagraphStyle, !style.textBlocks.isEmpty { return false }
     if storage.attribute(.previewCodeBlock, at: words.location, effectiveRange: nil) != nil { return false }
@@ -237,7 +224,7 @@ final class PrintView: NSTextView {
 
   /// Where each page starts and ends: never in the middle of a line, and not just after a heading when the heading
   /// can go to the next page with the text it heads at the cost of less than half a page.
-  static func pages(of lines: [Line], height: CGFloat, pageHeight: CGFloat) -> [NSRect] {
+  static func pages(of lines: [PrintView.Line], height: CGFloat, pageHeight: CGFloat) -> [NSRect] {
     var pages: [NSRect] = []
     var top: CGFloat = 0
     var first = 0   // the first line that ends below `top`
@@ -265,6 +252,66 @@ final class PrintView: NSTextView {
     }
     if pages.isEmpty { pages.append(NSRect(x: 0, y: 0, width: 0, height: pageHeight)) }
     return pages
+  }
+}
+
+/// The document set for paper: one column as wide as the page's printable width, cut into pages between lines.
+/// Not editable and not selectable, so nothing of the window (the caret, a selection, spelling or find marks) is drawn.
+final class PrintView: NSTextView {
+  /// The file's name, as the window shows it: the header's words and the PDF's title.
+  let title: String
+  private let paper: PrintLayout
+  /// Each page's part of the view, from the top.
+  var pages: [NSRect] { paper.pages }
+
+  /// The view of a text set for paper, laid out already when it was paginated.
+  init(layout: PrintLayout, palette: Palette, title: String) {
+    self.title = title
+    paper = layout
+    super.init(frame: NSRect(x: 0, y: 0, width: 468, height: 648), textContainer: layout.container)
+    isEditable = false
+    isSelectable = false
+    isRichText = true
+    drawsBackground = true
+    backgroundColor = .white
+    isVerticallyResizable = true
+    isHorizontallyResizable = false
+    textContainerInset = .zero
+    isAutomaticLinkDetectionEnabled = false
+    // a link in dark blue, as the renderer colours it; it stays a link in a PDF
+    linkTextAttributes = [.foregroundColor: palette.link]
+    if layout.setFor != .zero { setFrameSize(NSSize(width: layout.setFor.width, height: layout.height)) }
+  }
+
+  /// The view of a rendering, made here on the main thread.
+  convenience init(text: NSAttributedString, palette: Palette, title: String) {
+    let paper = PrintLayout.paperText(from: text)
+    let limits = PrintPictureCell.Limits()
+    PrintLayout.setPictures(in: paper, border: palette.border, limits: limits)
+    self.init(layout: PrintLayout(paper: paper, palette: palette, limits: limits), palette: palette, title: title)
+  }
+  required init?(coder: NSCoder) { fatalError() }
+  override init(frame frameRect: NSRect, textContainer container: NSTextContainer?) { fatalError() }
+
+  /// The size of the printable part of a page, in the view's points: the paper less its margins, at the scale chosen.
+  nonisolated static func printableSize(_ info: NSPrintInfo) -> NSSize {
+    let scale = max(0.01, info.scalingFactor)
+    return NSSize(width: max(72, (info.paperSize.width - info.leftMargin - info.rightMargin) / scale),
+                  height: max(72, (info.paperSize.height - info.topMargin - info.bottomMargin) / scale))
+  }
+
+  /// Sets the text for pages of `info`'s size and cuts it into them; nothing is done again for the size it is set for.
+  func paginate(for info: NSPrintInfo) {
+    let size = Self.printableSize(info)
+    guard paper.paginate(for: size) else { return }
+    setFrameSize(NSSize(width: size.width, height: paper.height))
+  }
+
+  /// Each line's top and bottom, from the top, and whether it is the last line of a heading.
+  nonisolated struct Line { var top: CGFloat; var bottom: CGFloat; var endsHeading: Bool; var headingTop: CGFloat }
+
+  static func pages(of lines: [Line], height: CGFloat, pageHeight: CGFloat) -> [NSRect] {
+    PrintLayout.pages(of: lines, height: height, pageHeight: pageHeight)
   }
 
   // MARK: the system's printing
@@ -417,41 +464,65 @@ extension DocumentWindowController {
 
   /// The document set for paper, handed to `done` once its pictures are in (or `timeout` has passed). Its text is
   /// what the editor holds now; its fonts and size are the profile's, without the window's zoom. The pictures the
-  /// window has read are printed as they are in memory; the others are read first, and the text is set once.
-  func makePrintView(timeout: TimeInterval = DocumentWindowController.printPictureTimeout, _ done: @escaping @MainActor (PrintView) -> Void) {
+  /// window has read are printed as they are in memory; the others are read first, and the text is set once. The text
+  /// is read, set and laid out away from the main thread, for the pages of `info` when it is given. `job` is the
+  /// command's, which shows the panel and is cancelled with its window; without one the work has a job of its own.
+  func makePrintView(timeout: TimeInterval = DocumentWindowController.printPictureTimeout, for info: NSPrintInfo? = nil,
+                     job given: LongJob? = nil, _ done: @escaping @MainActor (PrintView) -> Void) {
+    let job = given ?? startJob("Preparing “\(name)”…", onCancel: nil)
     let markdown = textView.string
-    let folder = path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
-    let palette = PrintLook.palette(for: Palette.resolvedCustomTheme(store.settings, palette.resolvedTheme))
+    let palette = printLook
     let title = name
     let images = PreviewImages()
     let shown = preview.readPictures
     images.adopt(from: shown)
-    let renderer = PreviewRenderer(palette: palette, images: images, folder: folder)
+    let renderer = PreviewRenderer(palette: palette, images: images, folder: documentFolder)
     // the pictures the preview has not read for this very text are looked for, and asked for, before the rendering
     let covered = preview.renderedMarkdown == markdown && shown.readingCount == 0
-    if !covered, markdown.contains("![") {
-      autoreleasepool { for url in renderer.pictures(in: markdown) { _ = images.state(of: url) } }
-    }
-    images.whenRead(timeout: timeout) {
-      // what the reading of a long text leaves to be let go later is let go at once
-      let view = autoreleasepool {
-        images.beginRendering()
-        defer { images.endRendering() }
-        return PrintView(text: renderer.render(markdown), palette: palette, title: title)
+    let size = info.map(PrintView.printableSize)
+    away(job, renderer, { renderer -> (PreviewRenderer.Parsed, [URL]) in
+      let parsed = autoreleasepool { renderer.parse(markdown) }
+      var wanted: [URL] = []
+      if !covered, markdown.contains("![") {
+        for part in parsed.parts where !part.notes { for block in part.blocks { wanted += block.pieces.compactMap(\.image) } }
       }
-      images.onChange = {}
-      done(view)
-    }
+      return (parsed, wanted)
+    }, then: { [weak self] made in
+      autoreleasepool { for url in made.1 { _ = images.state(of: url) } }
+      images.whenRead(timeout: timeout) {
+        images.onChange = {}
+        guard let self, job.isLive else { return }
+        var ready = renderer
+        ready.frozen = images.snapshot()
+        // what the reading of a long text leaves to be let go later is let go at once
+        self.away(job, (ready, made.0), { input in
+          Handed(autoreleasepool { PrintLayout.paperText(from: input.0.render(input.1)) })
+        }, then: { [weak self] paper in
+          let limits = PrintPictureCell.Limits()
+          PrintLayout.setPictures(in: paper.value, border: palette.border, limits: limits)
+          self?.away(job, paper, { paper -> PrintLayout in
+            let layout = PrintLayout(paper: paper.value, palette: palette, limits: limits)
+            if let size { autoreleasepool { _ = layout.paginate(for: size) } }
+            return layout
+          }, then: { [weak self] layout in
+            if given == nil { self?.finishJob(job) }
+            done(PrintView(layout: layout, palette: palette, title: title))
+          })
+        })
+      }
+    })
   }
 
   /// File > Print: the system's print panel on the window, with its preview, its PDF menu, and the paper, scale and
   /// margins of the Mac's page setup. The panel's choices are this print's: only the paper, its orientation and the
-  /// margins are kept for the next, as Page Setup keeps them.
+  /// margins are kept for the next, as Page Setup keeps them. The pages are set away from the main thread first.
   func printDocument(printInfo base: NSPrintInfo = .shared) {
     guard !printing.busy else { return }
     printing.busy = true
-    makePrintView { [weak self] view in
+    let job = startJob("Preparing “\(name)” for printing…") { [weak self] in self?.printing.busy = false }
+    makePrintView(for: base, job: job) { [weak self] view in
       guard let self else { return }
+      self.finishJob(job)
       let info = base.copy() as! NSPrintInfo
       let operation = NSPrintOperation(view: view, printInfo: info)
       operation.jobTitle = view.title
@@ -488,7 +559,7 @@ extension DocumentWindowController {
   /// File > Export as PDF: asks where, then writes the pages Print would print, without the print panel, with the
   /// system's progress panel and its Cancel. The PDF is written beside the one it replaces and takes its place only
   /// once it is whole: a PDF that could not be written leaves the old one as it was, and says so. `done` is told
-  /// whether it was written.
+  /// whether it was written. The pages are set away from the main thread first; Cancel there writes nothing.
   func exportAsPDF(printInfo base: NSPrintInfo = .shared, done: @escaping @MainActor (Bool) -> Void = { _ in }) {
     guard !printing.busy else { done(false); return }
     printing.busy = true
@@ -497,8 +568,13 @@ extension DocumentWindowController {
       done(false)
       return
     }
-    makePrintView { [weak self] view in
+    let job = startJob("Exporting “\(url.lastPathComponent)”…") { [weak self] in
+      self?.printing.busy = false
+      done(false)
+    }
+    makePrintView(for: base, job: job) { [weak self] view in
       guard let self else { return }
+      self.finishJob(job)
       let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(url.deletingPathExtension().lastPathComponent)-\(UUID().uuidString.prefix(8)).pdf")
       let operation = NSPrintOperation(view: view, printInfo: Self.exportInfo(base, to: temporary))
       operation.jobTitle = view.title

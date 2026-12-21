@@ -142,7 +142,7 @@ extension PicturesTests {
     let code = "\n```\n![in code](\(target))\n```\n\nInline: `![in code](\(target))`\n\n![longer](\(target).bak)\n"
     controller.textView.insertText(code, replacementRange: NSRange(location: end, length: 0))
     await settle()
-    let saved = try saveAs("saved/notes.md")
+    let saved = try await saveAs("saved/notes.md")
     await settle()
     let written = onDisk(saved)
     #expect(written.hasSuffix(code))
@@ -153,7 +153,7 @@ extension PicturesTests {
   @Test func aPictureWithBracketsInItsNameGoesAlongOnSaveAs() async throws {
     _ = try pictureFile("a(1).png", in: "doc/notes.assets")
     await openNotes("![p](notes.assets/a(1).png)\n", caret: 0)
-    let saved = try saveAs("elsewhere/trip.md")
+    let saved = try await saveAs("elsewhere/trip.md")
     await settle()
     let link = try #require(links.first)
     #expect(link.target.hasPrefix("trip.assets/a"))

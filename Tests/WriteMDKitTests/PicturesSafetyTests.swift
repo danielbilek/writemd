@@ -23,12 +23,12 @@ extension PicturesTests {
     return link.target
   }
 
-  func saveAs(_ name: String, from window: DocumentWindowController? = nil) throws -> URL {
+  func saveAs(_ name: String, from window: DocumentWindowController? = nil) async throws -> URL {
     let window = window ?? controller
     let chosen = folder.appendingPathComponent(name)
     try FileManager.default.createDirectory(at: chosen.deletingLastPathComponent(), withIntermediateDirectories: true)
     window.chooseSaveLocation = { chosen }
-    #expect(window.saveAs())
+    #expect(await window.savedAs())
     return chosen
   }
 
@@ -41,7 +41,7 @@ extension PicturesTests {
     let blocker = folder.appendingPathComponent("saved/notes.assets")
     try FileManager.default.createDirectory(at: blocker.deletingLastPathComponent(), withIntermediateDirectories: true)
     try Data("in the way".utf8).write(to: blocker)
-    let saved = try saveAs("saved/notes.md")
+    let saved = try await saveAs("saved/notes.md")
     await settle()
     #expect(notices.messages == ["1 picture could not be copied next to the document; it stays where it was."])
     // the link still names the picture where it is, and the picture is there, before and after the window closes
@@ -59,7 +59,7 @@ extension PicturesTests {
     controller.textView.insertText("\n![fig](\(target) \"Fig 1\")\n\n[shot]: \(target)\n\n<img src=\"\(target)\" width=\"200\">\n",
                                    replacementRange: NSRange(location: end, length: 0))
     await settle()
-    let saved = try saveAs("saved/notes.md")
+    let saved = try await saveAs("saved/notes.md")
     await settle()
     let name = fileOf(target, from: nil).lastPathComponent
     let written = try String(contentsOf: saved, encoding: .utf8)
@@ -87,7 +87,7 @@ extension PicturesTests {
     #expect(!app.controllers.contains { $0 === controller })
     #expect(FileManager.default.fileExists(atPath: picture.path))
     // and the other window's first save copies it beside its own file
-    let saved = try saveAs("other/borrowed.md", from: other)
+    let saved = try await saveAs("other/borrowed.md", from: other)
     await settle()
     let copied = saved.deletingLastPathComponent().appendingPathComponent("borrowed.assets/\(picture.lastPathComponent)")
     #expect(isPNG(copied))
@@ -97,7 +97,7 @@ extension PicturesTests {
   @Test func aSavedTextsDraftPicturesGoToTheTrashWhenItsWindowCloses() async throws {
     let target = try await untitledWithAScreenshot()
     let drafted = fileOf(target, from: nil).deletingLastPathComponent()
-    _ = try saveAs("saved/notes.md")
+    _ = try await saveAs("saved/notes.md")
     await settle()
     #expect(FileManager.default.fileExists(atPath: drafted.path))
     controller.window.performClose(nil)
@@ -111,7 +111,7 @@ extension PicturesTests {
   @Test func anUndoRightAfterTheFirstSaveStillShowsThePicture() async throws {
     controller.toggleSplitView()
     let target = try await untitledWithAScreenshot()
-    _ = try saveAs("saved/notes.md")
+    _ = try await saveAs("saved/notes.md")
     await settle(0.3)
     #expect(links.allSatisfy { $0.target.hasPrefix("notes.assets/") })
     await undo()
@@ -143,7 +143,7 @@ extension PicturesTests {
     copyInFinder([try pictureFile("cat.png")])
     await paste()
     #expect(links.map(\.target) == ["../shared/logo.png", "notes.assets/cat.png"])
-    let saved = try saveAs("elsewhere/deeper/trip.md")
+    let saved = try await saveAs("elsewhere/deeper/trip.md")
     await settle()
     let written = try String(contentsOf: saved, encoding: .utf8)
     #expect(links.map(\.target) == ["../../shared/logo.png", "trip.assets/cat.png"])

@@ -3,7 +3,7 @@
 import AppKit
 
 /// A colour as the Electron app held it: three whole numbers, so that mixing rounds where its hex strings did.
-struct RGB: Equatable {
+nonisolated struct RGB: Equatable {
   var red: Int, green: Int, blue: Int
 
   init(_ red: Int, _ green: Int, _ blue: Int) { self.red = red; self.green = green; self.blue = blue }
@@ -95,7 +95,7 @@ struct PictureColors: Equatable {
 }
 
 /// Each of the Electron app's CSS variables, by its name there.
-public struct Palette: Equatable {
+nonisolated public struct Palette: Equatable, Sendable {
   public var resolvedTheme: ResolvedTheme
   public var theme: CustomTheme
   /// Whether the background colour is a dark one, which decides most of the rest; not whether the mode is dark.
@@ -143,6 +143,7 @@ public struct Palette: Equatable {
     }
   }
 
+  @MainActor
   public static func resolvedCustomTheme(_ settings: Settings, _ resolved: ResolvedTheme) -> CustomTheme {
     var theme = CustomTheme(json: settings.activeProfile.customTheme.json, fallback: resolved)
     guard hasDefaultColors(theme) else { return theme }
@@ -157,12 +158,14 @@ public struct Palette: Equatable {
     return theme
   }
 
+  @MainActor
   public init(settings: Settings, systemIsDark: Bool) {
     let mode = settings.activeProfile.theme
     let resolved: ResolvedTheme = mode == .system ? (systemIsDark ? .dark : .light) : (mode == .light ? .light : .dark)
     self.init(theme: Self.resolvedCustomTheme(settings, resolved), resolvedTheme: resolved)
   }
 
+  @MainActor
   public init(theme t: CustomTheme, resolvedTheme: ResolvedTheme) {
     self.resolvedTheme = resolvedTheme
     self.theme = t
