@@ -32,11 +32,11 @@ Write.md is a focused desktop editor for ordinary Markdown files. It starts with
 
 Since version 2.0.1, Write.md is a native macOS app written in Swift (AppKit and SwiftUI). It no longer bundles a browser engine, and there is no runtime to install. Your files, profiles and shortcuts work as before.
 
-| | 1.0.1 (Electron) | 2.0.1 (native) |
+| | 1.0.1 (Electron) | 2.3.0 (native) |
 | --- | --- | --- |
-| Installed app | 317 MB | 5.5 MB |
-| Download (DMG) | 126 MB | 2.2 MB |
-| Update download | 125 MB | 1.7 MB |
+| Installed app | 317 MB | 6.2 MB |
+| Download (DMG) | 126 MB | 2.7 MB |
+| Update download | 125 MB | 2.2 MB |
 
 Already using Write.md? It updates itself in place as usual. Your settings, appearance profiles and recent files carry over untouched.
 
@@ -67,22 +67,22 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 ## Small tools, only when you want them
 
 - **Optional Vim mode:** Modal editing without opening an IDE.
-- **Optional local corrections:** Spelling by macOS, in the languages your Mac has for spelling. Each paragraph is checked in its own language, or pick one language for a document in the status bar; Write.md remembers it for that file. It skips web addresses, link targets and code. No AI service or account.
+- **Optional local spelling check:** Spelling by macOS, in the languages your Mac has for spelling. Each paragraph is checked in its own language, or pick one language for a document in the status bar; Write.md remembers it for that file. It skips web addresses, link targets and code. No AI service or account.
 - **Three views:** Write in the unified editor, open a rendered preview, or use split view. Editor and preview share the same text column, so nothing jumps when you switch.
 - **Sidebar with an outline, your files and a search:** The sidebar at the left has three views, switched at its top. **View → Show Outline** lists the document's headings; a click takes the text there. **View → Show Files** (`⌃⌘E`) shows a folder as a tree: the one you open with **File → Open Folder…**, or the folder of the file in front. Folders open one at a time, the current file is marked, and files with unsaved changes have a dot. Click a file to open it in a new tab of the window (`⌘`-click or **Open in New Window** for a window of its own), and right-click for **New File**, **New Folder**, **Rename**, **Move to Trash**, **Reveal in Finder** and **Copy Path**. The tree follows the disk, dragging a file into the text links it, and dragging a file or folder onto a folder moves it there, like Finder: its open windows follow it, a document's pictures folder moves with it, and a name that is taken asks before anything is replaced. **Edit → Find → Find in Folder…** (`⇧⌘F`) searches the Markdown and text files of that folder, open documents as they are in the editor: results come in by file as they are found, each line with its match marked, with match case and regular expressions as in the find panel. `↑` and `↓` choose a result and `Return` or a click opens it with the match selected and the find panel carrying the search, so `⌘G` goes on in that file. The results follow your edits and the disk.
 - **Focus and typewriter modes:** View > Focus Mode dims everything but the paragraph, list item, quote, table or code block you are in. View > Typewriter Mode keeps the line you are typing on in the middle of the window. Both are for every window and are remembered.
 - **Tidy Markdown:** A long list item or quote wraps under its own text, not under the dash, and a fenced code block reads as one even block.
-- **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, correction count, and Vim mode.
-- **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows. Drop a Markdown file onto a window to open it. **File → Quick Open…** (`⌘⇧O`) lists your recent files and those around the document (its folder, the folders just above it, or the whole open folder), the newest first, with the ones already open marked.
-- **Window tabs:** `⌘T` opens a new tab. A file opened from the sidebar's Files view or from Quick Open opens as a new tab of the window in front, whatever the Mac's setting; `⌘O`, Open Recent and Finder follow the Mac's setting (System Settings → Desktop & Dock), and ⌘-click or **Open in New Window** always opens a window of its own. The tabs sit in the strip at the top, beside the window's buttons, in your profile's colours: click one to show it, drag it to move it or out of the window to make it a window of its own, close it with its × or the middle button. With many tabs they narrow and then scroll. Tabs come back together at the next launch, and `⌘⇧T` puts a closed tab back where it was.
+- **Useful status details:** The file name sits in the strip at the top of the window, with a dot while there are unsaved changes. The status bar shows word count, reading time, spelling issue count, and Vim mode.
+- **Normal local files:** Open and save `.md`, `.markdown`, and `.txt` files on your Mac, with autosave for files already saved, recent files, and multiple windows. Drop a Markdown file onto a window to open it. **File → Quick Open…** (`⇧⌘O`) lists your recent files and those around the document (its folder, the folders just above it, or the whole open folder), the newest first, with the ones already open marked.
+- **Window tabs:** `⌘T` opens a new tab. A file opened from the sidebar's Files view or from Quick Open opens as a new tab of the window in front, whatever the Mac's setting; `⌘O`, Open Recent and Finder follow the Mac's setting (System Settings → Desktop & Dock), and ⌘-click or **Open in New Window** always opens a window of its own. The tabs sit in the strip at the top, beside the window's buttons, in your profile's colours: click one to show it, drag it to move it or out of the window to make it a window of its own, close it with its × or the middle button. With many tabs they narrow and then scroll. Tabs come back together at the next launch, and `⇧⌘T` puts a closed tab back where it was.
 - **Paste and drop pictures:** Paste a screenshot or a copied picture with `⌘V`, or drop pictures onto the editor or the preview. They are kept in a folder beside the document (`notes.md` keeps them in `notes.assets/`) and linked by a relative path, so the preview shows them at once. A picture already in the document's folder is linked where it is.
-- **Share it as a page:** **File → Export as HTML** writes one self-contained `.html` file in a clean print look, pictures included, no scripts. **Edit → Copy as Rich Text** (`⌘⌥⇧C`) pastes headings, lists, links, code and pictures into Mail, Pages, Notes or Google Docs; **Copy as HTML** (`⌃⌘C`) gives the HTML source. Both copy the selection, or the whole document when nothing is selected. Plain `⌘C` still copies Markdown.
+- **Share it as a page:** **File → Export as HTML** writes one self-contained `.html` file in a clean print look, pictures included, no scripts. **Edit → Copy as Rich Text** (`⌥⇧⌘C`) pastes headings, lists, links, code and pictures into Mail, Pages, Notes or Google Docs; **Copy as HTML** (`⌃⌘C`) gives the HTML source. Both copy the selection, or the whole document when nothing is selected. Plain `⌘C` still copies Markdown.
 - **Optional agent access:** Let an AI agent on your Mac edit your open document or build you a profile. See below.
 
 <table>
   <tr>
     <td><img src="https://writemd.app/screenshots/vim.webp" alt="Write.md with Vim mode enabled"></td>
-    <td><img src="https://writemd.app/screenshots/correction.webp" alt="Write.md showing a local correction"></td>
+    <td><img src="https://writemd.app/screenshots/correction.webp" alt="Write.md marking a misspelled word"></td>
   </tr>
 </table>
 
@@ -129,42 +129,42 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | New tab | `⌘T` |
 | Show next tab | `⌃⇥` |
 | Show previous tab | `⌃⇧⇥` |
-| Show all tabs | `⌘⇧\` |
+| Show all tabs | `⇧⌘\` |
 | Open file | `⌘O` |
 | Open folder | none |
-| Quick open | `⌘⇧O` |
+| Quick open | `⇧⌘O` |
 | Close window or tab | `⌘W` |
-| Reopen closed file or tab | `⌘⇧T` |
+| Reopen closed file or tab | `⇧⌘T` |
 | Save | `⌘S` |
-| Save as | `⌘⇧S` |
-| Page setup | `⌘⇧P` |
+| Save as | `⇧⌘S` |
+| Page setup | `⇧⌘P` |
 | Print | `⌘P` |
-| Copy as rich text | `⌘⌥⇧C` |
+| Copy as rich text | `⌥⇧⌘C` |
 | Copy as HTML | `⌃⌘C` |
 | Settings | `⌘,` |
 | Quit and keep windows (or close them, when the Mac keeps them) | `⌥⌘Q` |
 | Toggle split view | `⌘/` |
-| Toggle preview | `⌘⌥P` |
-| Toggle Vim mode | `⌘⇧V` |
-| Toggle corrections | `⌘⇧C` |
+| Toggle preview | `⌥⌘P` |
+| Toggle Vim mode | `⇧⌘V` |
+| Spelling on or off | `⇧⌘C` |
 | Show or hide the outline | `⌃⌘O` |
 | Show or hide the files of the folder | `⌃⌘E` |
 | Search in the folder (again to hide the sidebar) | `⇧⌘F` |
 | Focus mode | `⌃⌘J` |
 | Typewriter mode | `⌃⌘T` |
 | Zoom in | `⌘+` or `⌘=` |
-| Zoom out | `⌘-` |
+| Zoom out | `⌘−` |
 | Actual size | `⌘0` |
 | Find | `⌘F` |
-| Find and replace | `⌘⌥F` |
+| Find and replace | `⌥⌘F` |
 | Find next | `⌘G` |
-| Find previous | `⌘⇧G` |
+| Find previous | `⇧⌘G` |
 | Use selection for find | `⌘E` |
 | Jump to selection | `⌘J` |
 | Bold | `⌘B` |
 | Italic | `⌘I` |
-| Strikethrough | `⌘⇧X` |
-| Inline code | `⌘⇧K` |
+| Strikethrough | `⇧⌘X` |
+| Inline code | `⇧⌘K` |
 | Link | `⌘K` |
 
 ## Privacy and ownership
