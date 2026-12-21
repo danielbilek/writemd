@@ -13,6 +13,7 @@ let package = Package(
       resources: [
         .copy("Resources/highlight.min.js"), .copy("Resources/highlight.js-LICENSE.txt"),
         .copy("Resources/emoji.txt"), .copy("Resources/gemoji-LICENSE.txt"),
+        .copy("Resources/katex"), .copy("Resources/katex-LICENSE.txt"),
       ],
       swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(name: "WriteMD", dependencies: ["WriteMDKit"], swiftSettings: [.defaultIsolation(MainActor.self)]),
