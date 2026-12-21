@@ -355,12 +355,13 @@ import VimMode
 
   @Test func theMenuIsTheElectronAppsMenu() {
     let app = WriteMDApp(store: store)
+    app.keepsWindowsOnQuit = { false }   // the Mac's setting, never the real one
     store.addRecentFile(path: "/tmp/a.md")
     let menu = app.makeMenu()
     #expect(menu.items.map { $0.submenu?.title } == ["Write.md", "File", "Edit", "Format", "View", "Window"])
     func titles(_ index: Int) -> [String] { menu.items[index].submenu!.items.map { $0.isSeparatorItem ? "-" : $0.title } }
     #expect(titles(0) == ["About Write.md", "Check for Updates...", "-", "Settings...", "Profiles", "-", "Services", "-",
-                          "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md"])
+                          "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md", "Quit and Keep Windows"])   // the second shown with Option: QuitKeepWindowsTests
     #expect(titles(1) == ["New Window", "New Tab", "-", "Open...", "Open Folder...", "Quick Open...", "Open Recent", "Reopen Closed File", "-", "Close", "Save", "Save As...",
                           "-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])   // PrintTests, HTMLMenuTests, QuickOpenTests, FilesViewTests
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
