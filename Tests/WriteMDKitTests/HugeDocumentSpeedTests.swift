@@ -106,6 +106,8 @@ import Testing
       _ = board.data(forType: .rtf)
       done(true)
     }
+    func megabytes(_ type: NSPasteboard.PasteboardType) -> String { String(format: "%.0f MB", Double(board.data(forType: type)?.count ?? 0) / 1_048_576) }
+    print("SPEED the rich copy's sizes: RTF \(megabytes(.rtf)), RTFD \(megabytes(.rtfd)), HTML \(megabytes(.html))")
     await measure("Copy as HTML") { done in controller.copyAsHTML(done: done) }
     // up to the moment the system would show its panel: the operation is not run
     let paper = PrintTests.paper()

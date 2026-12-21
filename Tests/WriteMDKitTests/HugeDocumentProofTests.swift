@@ -5,7 +5,7 @@ import Testing
 
 /// Pictures of the panel long work shows over its window, for the pull request: Export as HTML of a long document, with
 /// Cancel, and a Save As copying its pictures, which cannot be cancelled. A real window never put on screen and the
-/// panel the app makes, drawn two pixels to a point and put where the app puts it; the moving bar is drawn as it stands.
+/// panel the app makes, drawn two pixels to a point and put where the app puts it; the moving bar is drawn standing.
 /// Written only when WRITEMD_PROOF_DIR is set.
 @MainActor struct HugeDocumentProofTests {
   @Test func proof() async throws {
@@ -27,6 +27,9 @@ import Testing
       var cancel: (@MainActor () -> Void)?
       if cancellable { cancel = {} }
       let made = LongWorkPanel.make(words, cancel: cancel)
+      // a moving bar draws nothing off screen: it is drawn here as a bar standing at 40%
+      made.bar.isIndeterminate = false
+      made.bar.doubleValue = 40
       let view = try #require(made.panel.contentView)
       view.layoutSubtreeIfNeeded()
       let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))

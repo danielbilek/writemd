@@ -195,7 +195,10 @@ nonisolated struct DocumentPictures: Sendable {
   /// decides that a folder is kept errs on the side of keeping it.
   static func names(_ folder: URL, in text: String) -> Bool {
     let path = folder.path.hasSuffix("/") ? folder.path : folder.path + "/"
-    return text.contains(path) || text.contains(encoded(path))
+    // searched by Foundation, as before, but in the text's own UTF-16: a long text in milliseconds, not most of a second
+    let units = text as NSString
+    return units.range(of: path).location != NSNotFound
+      || units.range(of: encoded(path)).location != NSNotFound
   }
 
   /// A file's path as a link names it: in `< >` or not, percent-encoded or not. Nil for a web address, a mail address,

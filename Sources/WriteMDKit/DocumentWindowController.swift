@@ -496,9 +496,15 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       return text === self.preview.textView ? self.previewPane : self.editorPane
     }
     textView.onEdit = { [weak self] range, inserted in
-      self?.outlineTextEdited(range, inserted: (inserted as NSString).length)
-      // the storage is still being changed when this is called
-      DispatchQueue.main.async { self?.textChanged() }
+      guard let self else { return }
+      self.outlineTextEdited(range, inserted: (inserted as NSString).length)
+      // the storage is still being changed when this is called; edits made together (Save As's links) are gone over once
+      guard !self.textChangePending else { return }
+      self.textChangePending = true
+      DispatchQueue.main.async { [weak self] in
+        self?.textChangePending = false
+        self?.textChanged()
+      }
     }
     textView.onModeChange = { [weak self] _ in self?.showVimMode() }
     // pictures pasted and dropped are kept beside the document; Markdown files dropped open in windows of their own
@@ -1232,6 +1238,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   }
 
   // MARK: the document
+
+  /// A text change is waiting to be gone over on the main queue's next turn.
+  private var textChangePending = false
 
   private func textChanged() {
     updateTitle()

@@ -952,16 +952,20 @@ nonisolated enum CopyMade {
     case .html:
       return .source(HTMLWriter(parsed: parsed, palette: palette, styling: .bare, pictures: made, clip: clip).fragment())
     case .richText:
-      return autoreleasepool {
+      // one after another, each let go before the next is made: the part as rich text, then the page as HTML
+      var data: [NSPasteboard.PasteboardType: Data] = [:]
+      let words: String = autoreleasepool {
         let part = rendered()
         let rich = RichText.make(from: part, palette: palette)
         let whole = NSRange(location: 0, length: rich.length)
-        var data: [NSPasteboard.PasteboardType: Data] = [:]
         data[.rtfd] = rich.rtfd(from: whole, documentAttributes: [:])
         data[.rtf] = rich.rtf(from: whole, documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
-        data[.html] = Data(HTMLWriter(parsed: parsed, palette: palette, styling: .inline, pictures: made, clip: clip).page(title: title).utf8)
-        return .rich(words: RichText.words(of: part), data: data)
+        return RichText.words(of: part)
       }
+      autoreleasepool {
+        data[.html] = Data(HTMLWriter(parsed: parsed, palette: palette, styling: .inline, pictures: made, clip: clip).page(title: title).utf8)
+      }
+      return .rich(words: words, data: data)
     }
   }
 }

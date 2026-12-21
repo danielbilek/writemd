@@ -35,7 +35,10 @@ struct Drafts {
   /// picture could not be copied beside it, or with a line borrowed from an untitled window. A kept folder is never put
   /// in the Trash by the app; a few left in the settings folder are better than a picture lost.
   func keepPictures(namedIn text: String) {
-    guard text.contains(folder.lastPathComponent) || text.contains(DocumentPictures.encoded(folder.path)) else { return }
+    // searched by Foundation, as before, but in the text's own UTF-16: a long text in milliseconds, not most of a second
+    let units = text as NSString
+    guard units.range(of: folder.lastPathComponent).location != NSNotFound
+            || units.range(of: DocumentPictures.encoded(folder.path)).location != NSNotFound else { return }
     for pictures in pictureFolders() where DocumentPictures.names(pictures, in: text) {
       let mark = pictures.appendingPathComponent(Self.keepMark)
       if !FileManager.default.fileExists(atPath: mark.path) { FileManager.default.createFile(atPath: mark.path, contents: Data()) }
