@@ -73,8 +73,8 @@ import Testing
     await tests.settle(0.2)
     _ = try shot("4-files-picture.png")
 
-    // dark again: the switch to the outline, back to the files, and Budget.md opened from the tree: a loop of a second
-    // and a half a picture
+    // dark again: the switch to the outline, back to the files, and Budget.md opened from the tree, in a tab of the
+    // window: a loop of a second and a half a picture
     try tests.store.mutate(.activeProfileCustomTheme(.dark))
     await tests.settle(0.5)
     other.textView.insertText("And again. ", replacementRange: NSRange(location: 0, length: 0))
