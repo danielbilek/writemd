@@ -2,17 +2,30 @@
    and written whole. Every change is saved at once and every window is told, as its main process did. */
 import AppKit
 
-/// Which view the sidebar at the window's left shows: the outline of the document's headings, or the files of the open
-/// folder (SidebarColumn.swift). The switch at its top and the View menu's items are made from all of these, so a view
-/// added later (a search in the folder) slots in as a case.
+/// Which view the sidebar at the window's left shows: the outline of the document's headings, the files of the open
+/// folder, or the search in that folder (SidebarColumn.swift). The switch at its top and the View menu's items are made
+/// from all of these.
 public enum SidebarViewKind: String, CaseIterable, Sendable {
-  case outline, files
+  case outline, files, search
 
   /// What the switch calls it, and the View menu: "Show Files" and "Hide Files".
-  public var title: String { self == .outline ? "Outline" : "Files" }
-  /// The letter of its shortcut in the View menu, with ⌃⌘: O for the outline, E for files (Files). A view added later
-  /// takes a letter here that no menu item has (App.swift).
-  var key: String { self == .outline ? "o" : "e" }
+  public var title: String {
+    switch self {
+    case .outline: "Outline"
+    case .files: "Files"
+    case .search: "Search"
+    }
+  }
+  /// Its shortcut in the View menu: ⌃⌘O for the outline, ⌃⌘E for the files, ⇧⌘F for the search (a capital letter is
+  /// how a key equivalent says Shift is held). A view added later takes a key here that no menu item has (App.swift).
+  var key: String {
+    switch self {
+    case .outline: "o"
+    case .files: "e"
+    case .search: "F"
+    }
+  }
+  var keyModifiers: NSEvent.ModifierFlags { self == .search ? [.command] : [.command, .control] }
 }
 
 public struct RecentFile: Equatable, Sendable {
@@ -49,7 +62,7 @@ public final class SettingsStore {
   /// The same as a set: a folder's lookup does not walk the list.
   private var expanded: Set<String> = []
   static let keptExpandedFolders = 5_000
-  public static let outlineWidthRange = 150.0...320.0, defaultOutlineWidth = 190.0
+  public static let outlineWidthRange = 200.0...360.0, defaultOutlineWidth = 220.0
   /// View > Focus Mode and View > Typewriter Mode, in every window: the app's, as the outline is. Off until chosen.
   public private(set) var focusMode: Bool
   public private(set) var typewriterMode: Bool
@@ -241,7 +254,8 @@ public final class SettingsStore {
     NotificationCenter.default.post(name: Self.didChange, object: self)
   }
 
-  /// A width between 150 and 320 points, whole; the default for what is not a number.
+  /// A width between 200 and 360 points, whole; the default for what is not a number. The sidebar has three views
+  /// side by side in its switch, which need 200: a width kept from before (150 at the least) opens at 200.
   static func outlineWidth(_ value: Double) -> Double {
     guard value.isFinite else { return defaultOutlineWidth }
     return min(outlineWidthRange.upperBound, max(outlineWidthRange.lowerBound, value.rounded()))

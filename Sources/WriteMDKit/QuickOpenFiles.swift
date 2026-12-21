@@ -86,29 +86,11 @@ nonisolated enum QuickOpenFiles {
     } ?? ""
     var files: [(key: String, file: QuickOpenFile)] = []
     if let folder, let root {
-      let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
-      if let entries = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsPackageDescendants]) {
-        for case let entry as URL in entries {
-          let name = entry.lastPathComponent
-          // dot folders (.git, .obsidian) and the app's picture folders are not looked into
-          if name.hasPrefix(".") {
-            entries.skipDescendants()
-            continue
-          }
-          // read from what the enumerator fetched with the entry
-          let values = try? entry.resourceValues(forKeys: keys)
-          let isDirectory = values?.isDirectory ?? false
-          let isLink = values?.isSymbolicLink ?? false
-          if files.count == cap { break }
-          if isDirectory {
-            // nor a folder that is only a link to one, which may lead round in a circle
-            if isLink || name.lowercased().hasSuffix(".assets") || entries.level > maxDepth { entries.skipDescendants() }
-            continue
-          }
-          guard extensions.contains(entry.pathExtension.lowercased()) else { continue }
-          let path = entry.standardizedFileURL.path
-          files.append((String(path.dropFirst(root.count)), file(path: path, name: name, root: root, folderName: folderName, recency: nil, folding: &folding)))
-        }
+      walk(folder, maxDepth: maxDepth) { entry in
+        if files.count == cap { return false }
+        let path = entry.standardizedFileURL.path
+        files.append((String(path.dropFirst(root.count)), file(path: path, name: entry.lastPathComponent, root: root, folderName: folderName, recency: nil, folding: &folding)))
+        return true
       }
     }
     files.sort { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
@@ -121,6 +103,30 @@ nonisolated enum QuickOpenFiles {
       folder: root, folderName: folderName,
       files: files.enumerated().map { var file = $0.element.file; file.order = $0.offset; file.listedAsRecent = recentPaths.contains(file.path); return file },
       recents: recents.map { var file = $0; file.order = file.recency ?? 0; return file })
+  }
+
+  /// The Markdown and text files under `folder`, at most `maxDepth` folders deep, each handed to `visit` as it is met,
+  /// until `visit` says to stop. Dot files and dot folders (.git, .obsidian), the app's picture folders and folders that
+  /// are only links to one (which may lead round in a circle) are not looked into: Quick Open and the search in the
+  /// folder (FolderSearch.swift) read a folder alike. Reads the disk, so it is called off the main thread.
+  static func walk(_ folder: URL, maxDepth: Int = .max, visit: (URL) -> Bool) {
+    let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
+    guard let entries = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsPackageDescendants]) else { return }
+    for case let entry as URL in entries {
+      let name = entry.lastPathComponent
+      if name.hasPrefix(".") {
+        entries.skipDescendants()
+        continue
+      }
+      // read from what the enumerator fetched with the entry
+      let values = try? entry.resourceValues(forKeys: keys)
+      if values?.isDirectory ?? false {
+        if values?.isSymbolicLink ?? false || name.lowercased().hasSuffix(".assets") || entries.level > maxDepth { entries.skipDescendants() }
+        continue
+      }
+      guard extensions.contains(entry.pathExtension.lowercased()) else { continue }
+      if !visit(entry) { return }
+    }
   }
 
   /// A file as the list shows and matches it. `root`: the folder listed, which a recent file may be outside of.

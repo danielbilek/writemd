@@ -136,11 +136,12 @@ import Testing
       == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])
     let find = try #require(edit.items.last?.submenu)
     let shortcuts = find.items.map { item in
-      item.isSeparatorItem ? "-" : "\(item.title) \(item.keyEquivalentModifierMask.contains(.shift) ? "⇧" : "")"
+      // a capital letter is a key with Shift, as the menu writes ⇧⌘F
+      item.isSeparatorItem ? "-" : "\(item.title) \(item.keyEquivalentModifierMask.contains(.shift) || item.keyEquivalent != item.keyEquivalent.lowercased() ? "⇧" : "")"
         + "\(item.keyEquivalentModifierMask.contains(.option) ? "⌥" : "")⌘\(item.keyEquivalent.uppercased())"
     }
     #expect(shortcuts == ["Find... ⌘F", "Find and Replace... ⌥⌘F", "Find Next ⌘G", "Find Previous ⇧⌘G", "-",
-                          "Use Selection for Find ⌘E", "Jump to Selection ⌘J"])
+                          "Use Selection for Find ⌘E", "Jump to Selection ⌘J", "-", "Find in Folder... ⇧⌘F"])   // FolderSearchTests
   }
 
   // MARK: finding

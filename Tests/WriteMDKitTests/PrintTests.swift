@@ -104,12 +104,14 @@ import Testing
     #expect(preview.keyEquivalent == "p" && preview.keyEquivalentModifierMask == [.command, .option])
     #expect(preview.action == #selector(WriteMDApp.togglePreviewAction(_:)))
 
-    // every key once in the whole menu bar
+    // every key once in the whole menu bar; Zoom In has ⌘= beside ⌘+, and View > Show Search shows the ⇧⌘F of
+    // Edit > Find > Find in Folder..., which the key reaches first (FolderSearchTests)
     var keys: [String: String] = [:]
     func walk(_ menu: NSMenu) {
       for item in menu.items {
         if let sub = item.submenu { walk(sub) }
-        guard !item.keyEquivalent.isEmpty, item.action != #selector(WriteMDApp.zoomInAction(_:)) else { continue }
+        guard !item.keyEquivalent.isEmpty, item.action != #selector(WriteMDApp.zoomInAction(_:)),
+              item.action != #selector(WriteMDApp.toggleSearchAction(_:)) else { continue }
         let key = "\(item.keyEquivalentModifierMask.rawValue)-\(item.keyEquivalent)"
         #expect(keys[key] == nil, "\(item.title) has the key of \(keys[key] ?? "")")
         keys[key] = item.title
