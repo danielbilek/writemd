@@ -88,9 +88,9 @@ import Testing
     leave(three)
     try tests.store.mutate(.activeProfileCustomTheme(.dark))
     try tests.store.mutate(.activeProfileTheme(.dark))
-    // many tabs in a narrow window, the pointer on one of them: nothing moves
+    // many tabs in a narrow window, the pointer on one of those in view: nothing moves
     let many = window(30, width: 500, shown: 15)
-    hover(many, 16)
+    hover(many, 14)
     _ = try await shot(many, "21-pill-many-tabs-hovered-dark.png")
     leave(many)
     // five, one unsaved and one under the pointer, with its ×
@@ -100,9 +100,15 @@ import Testing
     await tests.settle(0.2)
     five.tabStrip.hoveredIndex = 2
     _ = try await shot(five, "03-five-tabs-unsaved-and-hover-dark.png")
+    // the change saves itself after a moment, and the dot goes with it: typed again before each picture
+    func unsavedAgain() async {
+      fiveTabs[3].textView.insertText("And again. ", replacementRange: NSRange(location: 0, length: 0))
+      await tests.settle(0.2)
+    }
     // light
     try tests.store.mutate(.activeProfileCustomTheme(.light))
     try tests.store.mutate(.activeProfileTheme(.light))
+    await unsavedAgain()
     _ = try await shot(five, "04-five-tabs-light.png")
     // twelve in a wide window, two files called notes.md told apart by their folders
     let twelve = window(12, width: 1100, shown: 4, names: { $0 == 2 ? "Lisbon/notes.md" : $0 == 7 ? "Porto/notes.md" : Self.name($0) })
@@ -122,6 +128,7 @@ import Testing
     pictured.backgroundMedia = BackgroundMedia(id: "dusk", name: "dusk.png", path: try FindProofTests.dusk(in: tests.folder).path, kind: .image)
     try tests.store.mutate(.activeProfileCustomTheme(pictured))
     await tests.settle(0.5)
+    await unsavedAgain()
     _ = try await shot(five, "09-five-tabs-picture.png")
     // Regions, a header colour of its own
     var regions = CustomTheme.dark
@@ -134,6 +141,7 @@ import Testing
     regions.headerBackgroundOpacity = 1
     regions.footerBackgroundOpacity = 1
     try tests.store.mutate(.activeProfileCustomTheme(regions))
+    await unsavedAgain()
     _ = try await shot(five, "10-five-tabs-header-colour.png")
     try tests.store.mutate(.activeProfileCustomTheme(.dark))
 
