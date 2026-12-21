@@ -18,6 +18,13 @@ final class FilesTableView: NSTableView {
   weak var overlay: NSView?
   /// The row pressed and where, until it becomes a click or a drag.
   private var press: (row: Int, point: NSPoint)?
+  /// For the tests: how many times the whole list was made again.
+  private(set) var reloads = 0
+
+  override func reloadData() {
+    reloads += 1
+    super.reloadData()
+  }
 
   override var acceptsFirstResponder: Bool { false }
   override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
