@@ -1,15 +1,15 @@
 /* The Files view of the sidebar (SidebarColumn.swift): the open folder as a tree, its folders opened one at a time
    (FolderTree.swift), with the file the window shows marked and a dot on files with unsaved changes in any window. A
    click opens a file as ⌘O does; the context menu makes, renames and moves to the Trash (FileActions.swift); a file
-   dragged into the text becomes a link. It follows the disk through FSEvents (FolderWatch.swift). Its rows are made as
+   dragged into the text becomes a link, and a file or folder dragged onto a folder of the tree is moved there. It follows the disk through FSEvents (FolderWatch.swift). Its rows are made as
    they are scrolled to and used again, and its sizes are its own, as the outline's are: the text's zoom does not
    reach it. */
 import AppKit
 import WriteMDEditor
 
-/// The rows' list: a press on a row is told at once (a folder opens and closes), and is a click when the mouse is let
-/// go on the row without having moved (a file is opened); a press that moves is a drag of the file, which puts its
-/// address on the pasteboard. A right click gives its row's menu, and the keys stay with the text.
+/// The rows' list: a press on a row is a click when the mouse is let go on the row without having moved (a file is
+/// opened, a folder opens or closes); a press that moves is a drag of the file or folder, which puts its address on
+/// the pasteboard. A right click gives its row's menu, and the keys stay with the text.
 final class FilesTableView: NSTableView {
   var onPress: ((_ row: Int) -> Void)?
   var onClick: ((_ row: Int, _ modifiers: NSEvent.ModifierFlags) -> Void)?
@@ -42,7 +42,7 @@ final class FilesTableView: NSTableView {
     if row >= 0 { onPress?(row) }
   }
 
-  /// The mouse moved since the press: a drag of the file pressed. A folder is not dragged (nothing is put for it).
+  /// The mouse moved since the press: a drag of the file or folder pressed.
   override func mouseDragged(with event: NSEvent) {
     guard let press, let item = (dataSource as? NSTableViewDataSource)?.tableView?(self, pasteboardWriterForRow: press.row) else { return }
     let point = convert(event.locationInWindow, from: nil)
@@ -58,8 +58,11 @@ final class FilesTableView: NSTableView {
     if row(at: convert(event.locationInWindow, from: nil)) == press.row { onClick?(press.row, event.modifierFlags) }
   }
 
-  /// What a drag of a file offers wherever it goes: a copy (into the text, into another program, to Finder).
-  override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation { .copy }
+  /// What a drag of a file offers: a copy outside the app (to another program, to Finder), and in it a copy (a link in
+  /// the text) or a move (onto a folder of the tree).
+  override func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+    context == .withinApplication ? [.copy, .move] : .copy
+  }
 
   override func menu(for event: NSEvent) -> NSMenu? {
     menuForRow?(row(at: convert(event.locationInWindow, from: nil)))
@@ -199,6 +202,12 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
   var editedPaths: () -> Set<String> = { [] }
   /// Asks before a file goes to the Trash; `answer` says whether it may. The real one is a sheet on the window.
   var askToTrash: (@MainActor (_ name: String, _ folder: Bool, _ answer: @escaping (Bool) -> Void) -> Void)?
+  /// Asks what to do when an item dragged into a folder has a name that is there already: its name, the folder's, and
+  /// whether it is a folder. The real one is a sheet on the window.
+  var askOnClash: (@MainActor (_ name: String, _ folder: String, _ isFolder: Bool, _ answer: @escaping (FileActions.Clash) -> Void) -> Void)?
+  /// Whether a window shows the file at `path`: a document moved under a new name whose window is not open has its
+  /// links to its pictures renamed on disk.
+  var isOpen: (String) -> Bool = { _ in false }
   /// Tells the person of a file that could not be made, renamed or moved.
   var tell: (_ message: String, _ detail: String) -> Void = { _, _ in }
   /// The keys go back to the text after a name was renamed.
@@ -260,7 +269,8 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     table.dataSource = self
     table.delegate = self
     table.overlay = renameField
-    table.onPress = { [weak self] row in self?.pressed(row) }
+    table.registerForDraggedTypes([Self.movingType])
+    table.setDraggingSourceOperationMask([.copy, .move], forLocal: true)
     table.onClick = { [weak self] row, modifiers in self?.clicked(row, modifiers: modifiers) }
     table.menuForRow = { [weak self] row in self?.menu(row) }
     table.setAccessibilityLabel("Files")
@@ -429,16 +439,107 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
 
   func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
 
-  /// A file (not a folder) dragged: its address, with the app's mark that says it is to be linked where it is dropped.
+  /// What a row dragged inside the tree carries: the path of the file or folder, to be moved where it is dropped.
+  static let movingType = NSPasteboard.PasteboardType("app.writemd.files-move")
+
+  /// A row dragged: its path for a move in the tree; a file's also its address, with the app's mark that says it is
+  /// to be linked where it is dropped. A folder carries nothing the text or another program takes.
   func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
     guard tree.rows.indices.contains(row) else { return nil }
     let node = tree.rows[row]
-    guard !node.isFolder, !node.isMore else { return nil }
+    guard !node.isMore else { return nil }
     let item = NSPasteboardItem()
-    // its address as the system writes one for a drag (the URL's text), and the app's mark beside it
-    item.setString(node.url.absoluteString, forType: .fileURL)
-    item.setData(Data([1]), forType: PastedContent.linkFileType)
+    item.setString(node.path, forType: Self.movingType)
+    if !node.isFolder {
+      // its address as the system writes one for a drag (the URL's text), and the app's mark beside it
+      item.setString(node.url.absoluteString, forType: .fileURL)
+      item.setData(Data([1]), forType: PastedContent.linkFileType)
+    }
     return item
+  }
+
+  // MARK: moving by dragging
+
+  /// The folder a drop at `row` goes into: a folder's row is that folder; a file's row, or the line between two rows,
+  /// is the folder the row is in; below the rows, the folder shown. `info`: where the pointer is, as the table offers
+  /// the last row for a drop below the rows when the folder shown does not take it.
+  private func dropFolder(row: Int, operation: NSTableView.DropOperation, info: NSDraggingInfo) -> FolderNode? {
+    guard tree.rows.indices.contains(row), table.row(at: table.convert(info.draggingLocation, from: nil)) >= 0 else { return tree.root }
+    let node = tree.rows[row]
+    if operation == .on, node.isFolder { return node }
+    return node.parent ?? tree.root
+  }
+
+  /// The path dragged from a tree of the app, when that is what the drag carries.
+  private func movingPath(_ info: NSDraggingInfo) -> String? {
+    info.draggingPasteboard.string(forType: Self.movingType)
+  }
+
+  func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo, proposedRow row: Int, proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+    guard let path = movingPath(info), let folder = dropFolder(row: row, operation: operation, info: info),
+          info.draggingSourceOperationMask.contains(.move),
+          FileActions.checkMove(URL(fileURLWithPath: path), into: folder.url) != .nothing else { return [] }
+    // the folder it goes into is what is marked: its row, or the whole list for the folder shown
+    tableView.setDropRow(folder === tree.root ? -1 : (tree.row(of: folder) ?? -1), dropOperation: .on)
+    return .move
+  }
+
+  func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo, row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
+    guard let path = movingPath(info), let folder = dropFolder(row: row, operation: dropOperation, info: info) else { return false }
+    return move(path, into: folder.path)
+  }
+
+  /// Moves the file or folder at `path` into `folder`, as a drop does: a name that is there already is asked about
+  /// first. Whether it moved, or is waiting for the answer.
+  @discardableResult
+  func move(_ path: String, into folder: String) -> Bool {
+    let url = URL(fileURLWithPath: path), into = URL(fileURLWithPath: folder)
+    switch FileActions.checkMove(url, into: into) {
+    case .nothing: return false
+    case .free: return finishMove(path, into: folder, clash: nil)
+    case .clash:
+      var isFolder: ObjCBool = false
+      FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
+      guard let askOnClash else { return false }
+      askOnClash(url.lastPathComponent, into.lastPathComponent, isFolder.boolValue) { [weak self] answer in
+        guard answer != .stop else { return }
+        self?.finishMove(path, into: folder, clash: answer)
+      }
+      return true
+    }
+  }
+
+  @discardableResult
+  private func finishMove(_ path: String, into folder: String, clash: FileActions.Clash?) -> Bool {
+    let url = URL(fileURLWithPath: path), into = URL(fileURLWithPath: folder)
+    let pictures = FileActions.picturesFolder(of: url)
+    let moved: FileActions.Moved
+    do {
+      guard let done = try FileActions.move(url, into: into, clash: clash) else { return false }
+      moved = done
+    } catch {
+      tell("\(url.lastPathComponent) could not be moved.", error.localizedDescription)
+      return false
+    }
+    let new = moved.url.path
+    // what went to the Trash for it: a window showing it keeps its text as an untitled text
+    for gone in moved.replaced { fileTrashed?(gone.url.path, gone.isFolder) }
+    // the rows: those that went from the folder it was in, and those that came into the one it went to
+    if let node = tree.node(atPath: path) { tree.remove(node) }
+    if let pictures, let node = tree.node(atPath: pictures.path) { tree.remove(node) }
+    tree.refresh([url.deletingLastPathComponent().path, folder], everything: false)
+    store.renameExpandedFolders(from: path, to: new)
+    // a document not open in a window, moved under a new name with its pictures folder: its links follow on disk
+    if moved.picturesRenamed, !isOpen(path), let text = try? String(contentsOf: moved.url, encoding: .utf8) {
+      let rewritten = DocumentPictures.renamedPictures(fromDocument: path, toDocument: new, in: text)
+      if rewritten != text { try? rewritten.write(to: moved.url, atomically: true, encoding: .utf8) }
+    }
+    fileRenamed?(path, new, moved.picturesRenamed)
+    if moved.picturesLeft, let pictures {
+      tell("\(moved.url.lastPathComponent) was moved. Its pictures stay in \(pictures.deletingLastPathComponent().lastPathComponent)/\(pictures.lastPathComponent).",
+           "The links to its pictures lead where they did. Move the folder \(pictures.lastPathComponent) beside it to bring them back.")
+    }
+    return true
   }
 
   /// What the rows on screen show again.
@@ -482,15 +583,12 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
 
   // MARK: clicks
 
-  /// A press: a folder opens or closes at once; a file waits for the click (the mouse let go without a drag).
-  private func pressed(_ row: Int) {
-    guard tree.rows.indices.contains(row), tree.rows[row].isFolder else { return }
-    toggle(tree.rows[row])
-  }
-
+  /// A click (the mouse let go on the row without a drag): a folder opens or closes, a file is opened. A folder waits
+  /// for the click, not the press, so that a drag of it to another folder leaves it as it was.
   private func clicked(_ row: Int, modifiers: NSEvent.ModifierFlags) {
     guard tree.rows.indices.contains(row) else { return }
-    open(tree.rows[row], inNewWindow: modifiers.contains(.command))
+    let node = tree.rows[row]
+    if node.isFolder { toggle(node) } else { open(node, inNewWindow: modifiers.contains(.command)) }
   }
 
   /// A file is opened, in this window by the one-document rule or in a window of its own.

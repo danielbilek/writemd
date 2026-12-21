@@ -16,14 +16,24 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private var agentListener: AgentListener?
   private lazy var agentTools = AgentTools(app: self)
   /// Quick Open's palette (QuickOpen.swift), made the first time it is opened: one for the app, put in the window in front.
-  lazy var quickOpen = QuickOpenController(store: store, openFile: { [weak self] path, how, from, visibly in
-    self?.open(path: path, from: from, visibly: visibly, how: how)
-  })
+  lazy var quickOpen: QuickOpenController = {
+    let made = QuickOpenController(store: store, openFile: { [weak self] path, how, from, visibly in
+      self?.open(path: path, from: from, visibly: visibly, how: how)
+    })
+    // a file a window shows already is marked open
+    made.openPaths = { [weak self] in Set(self?.controllers.compactMap { $0.path.map { DocumentPictures.real(URL(fileURLWithPath: $0)) } } ?? []) }
+    return made
+  }()
   /// Tells AppKit whether to quit, after the questions a quit asked were answered. The tests hear it themselves.
   var replyToQuit: @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
   /// The Mac's own setting, in Desktop & Dock: the windows come back at launch only while "Close windows when quitting
   /// an application" is off. The tests give their own answer.
   var keepsWindowsOnQuit: @MainActor () -> Bool = { UserDefaults.standard.bool(forKey: "NSQuitAlwaysKeepsWindows") }
+  /// Asks AppKit to quit, as Quit does. The tests ask the app themselves.
+  var terminate: @MainActor (Any?) -> Void = { NSApp.terminate($0) }
+  /// Set by the Option key's Quit (⌥⌘Q) while that quit goes on: the windows are kept, or not, the other way from the
+  /// Mac's setting, for the next launch only.
+  private var quittingTheOtherWay = false
   /// The file windows closed since the app started, the last closed last, for File > Reopen Closed File.
   private(set) var closedFiles: [ClosedFile] = []
   /// A file window closed: where it was, and the tab group it was a tab of, while that group is there.
@@ -164,7 +174,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   @discardableResult
   func openWindowsAtLaunch(arguments: [String], visibly: Bool = true) -> [DocumentWindowController] {
     launched = true
-    let restored = reopenWindows(places: keepsWindowsOnQuit() ? store.openWindows : [], visibly: visibly)
+    // the Option key's Quit decided for this launch; after it, the Mac's setting again
+    let keep = store.windowsAtNextLaunch ?? keepsWindowsOnQuit()
+    store.setWindowsAtNextLaunch(nil)
+    let restored = reopenWindows(places: keep ? store.openWindows : [], visibly: visibly)
     // a file named on the command line: the first argument that is one, if Finder has not handed one over already
     if pendingPaths.isEmpty {
       for argument in arguments.dropFirst() where !argument.hasPrefix("-") {
@@ -268,6 +281,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controller.onTextChange = { [weak self] changed in self?.textChanged(in: changed) }
     controller.files.fileRenamed = { [weak self] old, new, pictures in self?.fileRenamed(from: old, to: new, pictures: pictures) }
     controller.files.fileTrashed = { [weak self] path, folder in self?.fileTrashed(path, folder: folder) }
+    controller.files.isOpen = { [weak self] path in self?.controllers.contains { Self.same($0.path, path) } ?? false }
     controller.textsOfOtherWindows = { [weak self, weak controller] in
       guard let self else { return [] }
       return self.controllers.filter { $0 !== controller }.map(\.textView.string)
@@ -789,13 +803,31 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   }
   @objc func clearRecentAction(_ sender: Any?) { store.clearRecentFiles() }
   @objc func checkForUpdatesAction(_ sender: Any?) { updater.check(.manual) }
+  /// ⌥⌘Q, the Option key's Quit, as in Apple's apps: Quit and Keep Windows while the Mac is set to close windows when
+  /// quitting, Quit and Close All Windows while it is not. Unsaved changes are asked about as with Quit.
+  @objc func quitTheOtherWayAction(_ sender: Any?) {
+    quittingTheOtherWay = true
+    terminate(sender)
+  }
+
+  /// The Option key's Quit as the Mac's setting makes it now.
+  var quitTheOtherWayTitle: String { keepsWindowsOnQuit() ? "Quit and Close All Windows" : "Quit and Keep Windows" }
+
+  /// The quit was cancelled: the next Quit is a plain one again.
+  private func quitCancelled() {
+    quittingTheOtherWay = false
+    replyToQuit(false)
+  }
 
   /// Quitting: each file's changes are written at once, without a question. Each untitled text, and each file that
   /// could not be written, is asked about in turn, its window brought to the front, and the window closes once it is
   /// answered, as in the system's own apps. Cancel stops the quit, with the windows not yet asked about left as they are.
   public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     // a window asking already: that question is answered first
-    guard !controllers.contains(where: \.isAsking) else { return .terminateCancel }
+    guard !controllers.contains(where: \.isAsking) else {
+      quittingTheOtherWay = false
+      return .terminateCancel
+    }
     // pictures still being written are put in first, so that what is saved has their links
     let writing = controllers.filter(\.isWritingPictures)
     if !writing.isEmpty {
@@ -806,7 +838,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
           guard left == 0, let self else { return }
           switch self.applicationShouldTerminate(sender) {
           case .terminateNow: self.replyToQuit(true)
-          case .terminateCancel: self.replyToQuit(false)
+          case .terminateCancel: self.quitCancelled()
           default: break   // asking: the questions reply
           }
         }
@@ -823,7 +855,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       guard !waiting.isEmpty else { keepWindows(atQuit, tabs: tabsAtQuit); replyToQuit(true); return }
       let controller = waiting.removeFirst()
       controller.askBeforeLosingText { [weak self] canClose in
-        guard canClose else { self?.replyToQuit(false); return }
+        guard canClose else { self?.quitCancelled(); return }
         controller.window.close()
         askNext()
       }
@@ -841,6 +873,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       place.tab = tabs[ObjectIdentifier(controller)]
       return place
     })
+    if quittingTheOtherWay { store.setWindowsAtNextLaunch(!keepsWindowsOnQuit()) }
     quitting = true
   }
 
@@ -925,6 +958,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Show All", #selector(NSApplication.unhideAllApplications(_:))),
       .separator(),
       item("Quit Write.md", #selector(NSApplication.terminate(_:)), "q"),
+      // shown in its place while Option is held, as in Apple's apps
+      {
+        let other = item(quitTheOtherWayTitle, #selector(quitTheOtherWayAction(_:)), "q", [.command, .option], target: self)
+        other.isAlternate = true
+        return other
+      }(),
     ])
 
     // File
@@ -1065,6 +1104,10 @@ extension WriteMDApp: NSMenuItemValidation {
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
+    case #selector(quitTheOtherWayAction(_:)):
+      // the Mac's setting can change while the app runs: the title follows it each time the menu opens
+      item.title = quitTheOtherWayTitle
+      return true
     case #selector(quickOpenAction(_:)), #selector(findInFolderAction(_:)): return frontController != nil
     case #selector(moveTabToNewWindowAction(_:)): return (keyController?.window.tabGroup?.windows.count ?? 0) > 1
     case #selector(mergeAllWindowsAction(_:)):

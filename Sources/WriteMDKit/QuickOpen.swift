@@ -1,6 +1,8 @@
 /* Quick Open (File > Quick Open..., ⇧⌘O): a palette over the window in front, in the profile's colours, centred near
-   the top: a search field over a list of the recent files and of the Markdown and text files in the folder of the
-   document in front, read off the main thread as it opens (QuickOpenFiles.swift). Typing filters the list; Up and Down
+   the top: a search field over a list of the recent files and of the Markdown and text files around the document in
+   front (its folder, and the window's open folder or the folders just above), read off the main thread as it opens
+   (QuickOpenFiles.swift). A file open in a window already is marked "open", and choosing it brings that window or tab
+   to the front. Typing filters the list; Up and Down
    move, Return opens the file as ⌘O does, ⌘Return in a window of its own, Escape or a click outside closes the palette
    and gives the keys back to the text. One palette for the app, put in whichever window is in front. */
 import AppKit
@@ -44,8 +46,8 @@ final class QuickOpenRowView: NSTableRowView {
   override func drawSelection(in dirtyRect: NSRect) {}
 }
 
-/// A line: a file's name with the letters the query found marked, and its folder muted at the right; or a group's
-/// name, small and spaced out.
+/// A line: a file's name with the letters the query found marked, a small "open" when a window shows it already, and
+/// its folder muted at the right; or a group's name, small and spaced out.
 final class QuickOpenCellView: NSTableCellView {
   static let font = NSFont.systemFont(ofSize: 13), matchedFont = NSFont.systemFont(ofSize: 13, weight: .semibold)
   static let folderFont = NSFont.systemFont(ofSize: 11), captionFont = NSFont.systemFont(ofSize: 10, weight: .semibold)
@@ -53,6 +55,9 @@ final class QuickOpenCellView: NSTableCellView {
   let title = NSTextField(labelWithString: "")
   let folder = NSTextField(labelWithString: "")
   let caption = NSTextField(labelWithString: "")
+  /// "open", after the name of a file a window shows already.
+  let openMark = NSTextField(labelWithString: "")
+  private var openGap: NSLayoutConstraint!
 
   init() {
     super.init(frame: .zero)
@@ -67,16 +72,23 @@ final class QuickOpenCellView: NSTableCellView {
     let half = folder.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.5)
     half.priority = .defaultHigh
     caption.font = Self.captionFont
-    for label in [title, folder, caption] {
+    openMark.font = Self.captionFont
+    openMark.setContentCompressionResistancePriority(.required, for: .horizontal)
+    openMark.setContentHuggingPriority(.required, for: .horizontal)
+    openMark.setAccessibilityElement(false)
+    for label in [title, folder, caption, openMark] {
       label.maximumNumberOfLines = 1
       label.cell?.wraps = false
       label.translatesAutoresizingMaskIntoConstraints = false
       addSubview(label)
     }
     title.lineBreakMode = .byTruncatingMiddle
+    openGap = openMark.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 0)
     NSLayoutConstraint.activate([
       title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-      title.trailingAnchor.constraint(equalTo: folder.leadingAnchor, constant: -8),
+      openGap,
+      openMark.trailingAnchor.constraint(equalTo: folder.leadingAnchor, constant: -8),
+      openMark.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
       title.centerYAnchor.constraint(equalTo: centerYAnchor),
       folder.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
       folder.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -87,9 +99,15 @@ final class QuickOpenCellView: NSTableCellView {
   }
   required init?(coder: NSCoder) { fatalError() }
 
-  func show(_ row: QuickOpenRow, isCurrent: Bool, palette: Palette) {
+  func show(_ row: QuickOpenRow, isCurrent: Bool, isOpen: Bool = false, palette: Palette) {
+    let shown = isOpen && row.file != nil
+    openMark.stringValue = shown ? "open" : ""
+    openMark.isHidden = !shown
+    openMark.textColor = palette.textMuted
+    openGap.constant = shown ? 6 : 0
     switch row {
     case .group(let name):
+      setAccessibilityValue(nil)
       title.stringValue = ""
       folder.stringValue = ""
       title.isHidden = true
@@ -110,6 +128,8 @@ final class QuickOpenCellView: NSTableCellView {
       textField = title
       toolTip = file.path
       setAccessibilityLabel(file.name + ", " + file.folder)
+      // VoiceOver says it after the name and folder
+      setAccessibilityValue(shown ? "open" : nil)
     }
     for label in [title, caption] { label.setAccessibilityLabel(accessibilityLabel()) }
   }
@@ -346,10 +366,10 @@ nonisolated final class QuickOpenReader: @unchecked Sendable {
 
   private static let queue = DispatchQueue(label: "app.writemd.quick-open", qos: .userInitiated)
 
-  static func read(_ reading: Reading, folder: URL?, recent: [RecentFile], done: @escaping @MainActor (QuickOpenReading) -> Void) {
+  static func read(_ reading: Reading, scope: QuickOpenScope?, recent: [RecentFile], done: @escaping @MainActor (QuickOpenReading) -> Void) {
     queue.async {
       reading.unlessCancelled {
-        let found = QuickOpenFiles.read(folder: folder, recent: recent)
+        let found = QuickOpenFiles.read(scope: scope, recent: recent)
         DispatchQueue.main.async { MainActor.assumeIsolated { done(found) } }
       }
     }
@@ -390,6 +410,10 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   private var clickMonitor: Any?
   private let store: SettingsStore
   private let openFile: (String, WriteMDApp.Opening, DocumentWindowController?, Bool) -> DocumentWindowController?
+  /// The files open in a window now, by their paths with links followed: each is marked "open" in the list.
+  var openPaths: () -> Set<String> = { [] }
+  /// The same, as they were when the list was last made.
+  private var open: Set<String> = []
 
   init(store: SettingsStore, openFile: @escaping (String, WriteMDApp.Opening, DocumentWindowController?, Bool) -> DocumentWindowController?) {
     self.store = store
@@ -508,23 +532,22 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
 
   // MARK: the files
 
-  /// The folder of the document in front, as the readings name it; nil for an untitled text.
-  private var folderOfDocument: String? {
-    controller?.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent().standardizedFileURL.path }
-  }
+  /// Where the files are read for the document in front: its folder, and the window's open folder around it or the
+  /// folders just above; nil for an untitled text.
+  private var scopeOfDocument: QuickOpenScope? { QuickOpenFiles.scope(document: controller?.path, openFolder: controller?.folder) }
 
   /// The folder of the document in front and the recent files, read off the main thread. A reading still waiting to
   /// start is cancelled, and one that comes back after the palette was opened again is dropped: it is of another moment.
   private func readAgain() {
     generation += 1
     let generation = self.generation
-    let folder = controller?.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() }
+    let scope = scopeOfDocument
     let recent = store.recentFiles
     isReading = true
     pending?.cancel()
     let pending = QuickOpenReader.Reading()
     self.pending = pending
-    QuickOpenReader.read(pending, folder: folder, recent: recent) { [weak self] found in
+    QuickOpenReader.read(pending, scope: scope, recent: recent) { [weak self] found in
       guard let self, generation == self.generation else { return }
       self.pending = nil
       self.reads += 1
@@ -544,8 +567,10 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   /// The list for what is typed: the highlight on `path` when that is still listed, else on the first file.
   private func refresh(keeping path: String?) {
     let query = self.query
-    // what was read last, if it was read for the folder of the document in front; another folder's list is never shown
-    let last = reading.flatMap { $0.folder == folderOfDocument ? $0 : nil }
+    // what was read last, if it was read for the folders of the document in front; another folder's list is never shown
+    let scope = scopeOfDocument?.key
+    let last = reading.flatMap { $0.scope == scope ? $0 : nil }
+    open = openPaths()
     rows = last.map { QuickOpenFiles.rows(for: query, of: $0) } ?? []
     fileRows = rows.indices.filter { rows[$0].file != nil }
     let kept = path.flatMap { path in fileRows.first { rows[$0].file?.path == path } }
@@ -640,7 +665,7 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
     guard row < rows.count, row < panel.table.numberOfRows, let palette else { return }
     let isCurrent = row == current
     (panel.table.rowView(atRow: row, makeIfNecessary: false) as? QuickOpenRowView)?.current = isCurrent
-    (panel.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? QuickOpenCellView)?.show(rows[row], isCurrent: isCurrent, palette: palette)
+    (panel.table.view(atColumn: 0, row: row, makeIfNecessary: false) as? QuickOpenCellView)?.show(rows[row], isCurrent: isCurrent, isOpen: isOpen(rows[row]), palette: palette)
   }
 
   func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
@@ -664,9 +689,15 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
       made.identifier = id
       return made
     }()
-    if row < rows.count, let palette { cell.show(rows[row], isCurrent: row == current, palette: palette) }
+    if row < rows.count, let palette { cell.show(rows[row], isCurrent: row == current, isOpen: isOpen(rows[row]), palette: palette) }
     return cell
   }
 
   func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+  /// Whether a window shows the file of `row` already.
+  private func isOpen(_ row: QuickOpenRow) -> Bool {
+    guard let file = row.file, !open.isEmpty else { return false }
+    return open.contains(file.path) || open.contains(URL(fileURLWithPath: file.path).resolvingSymlinksInPath().standardizedFileURL.path)
+  }
 }

@@ -676,12 +676,16 @@ import Testing
     #expect(untitled.textView.string == "[notes](\(url("Travel/Porto/notes.txt").path))")
   }
 
-  @Test func aFolderIsNotADraggedAndAFileDroppedFromFinderIsStillOpened() async throws {
+  @Test func aFolderDraggedIntoTheTextIsNotTakenAndAFileDroppedFromFinderIsStillOpened() async throws {
     fixture()
     controller.open(path: make("Travel/Ideas.md", "Words.\n"))
     await showFiles()
     let table = try #require(await rows(5))
-    #expect(dragged("Lisbon", in: table) == nil)   // a folder
+    // a folder is dragged to move it in the tree (FilesMoveTests); the text takes nothing of it
+    let folder = try #require(dragged("Lisbon", in: table))
+    defer { folder.releaseGlobally() }
+    #expect(!controller.textView.takesDrop(folder))
+    #expect(controller.textView.string == "Words.\n")
     let board = NSPasteboard(name: NSPasteboard.Name("WriteMDFilesTests-\(UUID().uuidString)"))
     defer { board.releaseGlobally() }
     board.writeObjects([url("Travel/Inbox.md") as NSURL])

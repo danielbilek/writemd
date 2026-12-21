@@ -25,6 +25,16 @@ import Testing
     return url.path
   }
 
+  /// Every file in the test's folder given the same date: with nothing typed the newest are listed first, and files of
+  /// the same date are listed alphabetically, as these tests list them.
+  func sameDate() {
+    let date = Date(timeIntervalSinceNow: -3600)
+    let files = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)
+    while let url = files?.nextObject() as? URL {
+      try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+    }
+  }
+
   /// Each line of a list as its words: a group in brackets, a file by its name and the places of its marked letters.
   func lines(_ rows: [QuickOpenRow]) -> [String] {
     rows.map { row in
@@ -211,6 +221,7 @@ import Testing
     for name in ["a.md", "c.txt", "Lisbon/Lisbon.md"] { file("Notes/" + name) }
     var nested = "Notes"
     for level in 1...8 { nested += "/s\(level)"; file(nested + "/at\(level).md") }
+    sameDate()
     let reading = QuickOpenFiles.read(folder: notes, recent: [RecentFile(path: outside, name: "Lisbon notes 2025.md")])
     #expect(lines(QuickOpenFiles.rows(for: "", of: reading)) == ["[Recent]", "Lisbon notes 2025.md", "[In Notes]", "a.md", "c.txt", "Lisbon.md", "notes.md",
                                                                 "at1.md", "at2.md", "at3.md", "at4.md", "at5.md", "at6.md", "at7.md", "at8.md"])

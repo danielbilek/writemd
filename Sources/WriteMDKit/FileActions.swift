@@ -121,6 +121,112 @@ enum FileActions {
     return Renamed(url: to, pictures: pictures, picturesLeft: left)
   }
 
+  // MARK: moving
+
+  /// What to do when a file or folder dragged into a folder has a name that folder has already: Replace moves the one
+  /// there to the Trash first, Keep Both gives the one moved a name not taken ("notes 2.md"), Stop moves nothing.
+  enum Clash { case replace, keepBoth, stop }
+
+  /// What a move into `folder` would do: nothing (the item is in that folder already, or the folder is the item itself
+  /// or inside it), a clash with what the folder holds, or a plain move.
+  enum MoveCheck: Equatable { case nothing, clash, free }
+
+  /// A file or folder moved: where it is now, the files that went to the Trash for it, and whether a Markdown
+  /// document's pictures folder came along under a new name (Keep Both), so that the links into it are renamed too.
+  struct Moved {
+    var url: URL
+    var replaced: [(url: URL, isFolder: Bool)] = []
+    var picturesRenamed = false
+    /// Its pictures folder could not come along and stays where it was.
+    var picturesLeft = false
+  }
+
+  /// The pictures folder (`<name>.assets`) that goes along with `url` when it moves: the one named for it, when the
+  /// file is the Markdown document it was named for and it is there.
+  static func picturesFolder(of url: URL) -> URL? {
+    let pictures = DocumentPictures.assetsFolder(forDocument: url.path)
+    var isFolder: ObjCBool = false
+    guard ownsPicturesFolder(url), FileManager.default.fileExists(atPath: pictures.path, isDirectory: &isFolder), isFolder.boolValue else { return nil }
+    return pictures
+  }
+
+  /// Whether `url` moved into `folder` would do anything, and whether a name there is in the way: the item's own, or
+  /// that of the pictures folder that goes with it.
+  static func checkMove(_ url: URL, into folder: URL) -> MoveCheck {
+    let item = DocumentPictures.real(url), into = DocumentPictures.real(folder)
+    if into == item || into.hasPrefix(item + "/") { return .nothing }
+    if DocumentPictures.real(url.deletingLastPathComponent()) == into { return .nothing }
+    let manager = FileManager.default
+    if manager.fileExists(atPath: folder.appendingPathComponent(url.lastPathComponent).path) { return .clash }
+    if let pictures = picturesFolder(of: url), manager.fileExists(atPath: folder.appendingPathComponent(pictures.lastPathComponent).path) { return .clash }
+    return .free
+  }
+
+  /// Moves the file or folder at `url` into `folder`, as Finder does, with the pictures folder of a Markdown document
+  /// along with it. Nothing is overwritten and nothing is deleted: with `.replace` what was in the way goes to the
+  /// Trash first (with the pictures folder it owned), with `.keepBoth` the item takes a name not taken, under which
+  /// its pictures folder is free too. Nil when nothing moved (`.stop`, or a move that would do nothing). An item that
+  /// would replace a folder it is inside is refused before anything moves.
+  static func move(_ url: URL, into folder: URL, clash: Clash? = nil) throws -> Moved? {
+    let manager = FileManager.default
+    let check = checkMove(url, into: folder)
+    if check == .nothing { return nil }
+    if check == .clash, clash == nil || clash == .stop { return nil }
+    let pictures = picturesFolder(of: url)
+    var name = url.lastPathComponent
+    var moved = Moved(url: folder.appendingPathComponent(name))
+    if check == .clash, clash == .keepBoth {
+      // a name under which neither the item nor its pictures folder is taken
+      let base = (name as NSString).deletingPathExtension, kind = (name as NSString).pathExtension
+      var number = 2
+      func taken(_ candidate: String) -> Bool {
+        if manager.fileExists(atPath: folder.appendingPathComponent(candidate).path) { return true }
+        guard pictures != nil else { return false }
+        return manager.fileExists(atPath: DocumentPictures.assetsFolder(forDocument: folder.appendingPathComponent(candidate).path).path)
+      }
+      while taken(name) {
+        name = kind.isEmpty ? "\(base) \(number)" : "\(base) \(number).\(kind)"
+        number += 1
+      }
+      moved.url = folder.appendingPathComponent(name)
+      moved.picturesRenamed = pictures != nil && name != url.lastPathComponent
+    } else if check == .clash {
+      // Replace: what is in the way goes to the Trash, unless the item is inside it
+      let item = DocumentPictures.real(url)
+      var inTheWay: [URL] = []
+      let there = folder.appendingPathComponent(name)
+      if manager.fileExists(atPath: there.path) {
+        if item.hasPrefix(DocumentPictures.real(there) + "/") { throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: there.path]) }
+        // its own pictures folder goes with it, as it was the document's
+        if let theirs = picturesFolder(of: there) { inTheWay.append(theirs) }
+        inTheWay.insert(there, at: 0)
+      }
+      if let pictures {
+        let theirs = folder.appendingPathComponent(pictures.lastPathComponent)
+        if manager.fileExists(atPath: theirs.path), !inTheWay.contains(where: { $0.path == theirs.path }) {
+          if item.hasPrefix(DocumentPictures.real(theirs) + "/") { throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: theirs.path]) }
+          inTheWay.append(theirs)
+        }
+      }
+      for gone in inTheWay {
+        let wasFolder = (try? gone.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+        try moveToTrash(gone)
+        moved.replaced.append((gone, wasFolder))
+      }
+    }
+    try manager.moveItem(at: url, to: moved.url)
+    if let pictures {
+      let to = DocumentPictures.assetsFolder(forDocument: moved.url.path)
+      if !manager.fileExists(atPath: to.path) { try? manager.moveItem(at: pictures, to: to) }
+      // it could not follow: the person is told by the caller
+      if manager.fileExists(atPath: pictures.path) {
+        moved.picturesRenamed = false
+        moved.picturesLeft = true
+      }
+    }
+    return moved
+  }
+
   // MARK: links
 
   /// The Markdown that links to `file` from a document in `folder`: `[name](path)`, the name without its extension and
