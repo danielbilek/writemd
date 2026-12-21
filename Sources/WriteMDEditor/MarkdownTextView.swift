@@ -546,6 +546,7 @@ open class MarkdownTextView: VimTextView {
       if abs(next.y - target.y) < 0.5 { break }
       target = next
     }
+    centredAt = target.y
     // already on its way there: Vim's scroll and the end of the key ask for the same place
     if let moving = scrollingTo, abs(moving - target.y) < 0.5 { return }
     guard abs(target.y - clip.bounds.origin.y) >= 0.5 else { return }
@@ -574,6 +575,9 @@ open class MarkdownTextView: VimTextView {
   /// older one does not forget a newer one's.
   private var scrollingTo: CGFloat?
   private var scrolls = 0
+  /// Where the last scroll to the middle put the pane: while it is still there, the pane follows the caret, and a change
+  /// of the pane's height (Vim's command line opening under it) brings the caret's line to the new middle.
+  private var centredAt: CGFloat?
 
   /// The line fragment `location` is on, in the container's coordinates: the empty line after a last line break too.
   private func lineRect(at location: Int) -> NSRect? {
@@ -628,7 +632,21 @@ open class MarkdownTextView: VimTextView {
     NotificationCenter.default.addObserver(self, selector: #selector(clipFrameChanged(_:)), name: NSView.frameDidChangeNotification, object: clip)
   }
 
-  @objc private func clipFrameChanged(_ notification: Notification) { layOutColumn() }
+  @objc private func clipFrameChanged(_ notification: Notification) {
+    let clip = notification.object as? NSClipView
+    let height = clip?.bounds.height ?? 0
+    let changed = abs(height - clipHeight) >= 0.5
+    clipHeight = height
+    layOutColumn()
+    // a pane that followed the caret keeps its line in the middle when it gets taller or shorter; one scrolled away with
+    // the mouse stays where it was scrolled to
+    guard typewriterMode, changed, let clip, let centredAt,
+          scrollingTo != nil || abs(clip.bounds.origin.y - centredAt) < 0.5 else { return }
+    centerCaretLine(animated: false)
+  }
+
+  /// The pane's height when it last changed.
+  private var clipHeight: CGFloat = 0
 
   // MARK: lists and quotes as they are typed
 
