@@ -1,6 +1,7 @@
 /* The column at the window's left, between the strip at the top and the status bar: the sidebar, with one of its views
-   in it, chosen by the switch at its top. The views are the outline of the text's headings (OutlineView.swift) and the
-   files of the open folder (FilesView.swift). View > Show Outline and Show Files choose a view and show the column; its
+   in it, chosen by the switch at its top. The views are the outline of the text's headings (OutlineView.swift), the
+   files of the open folder (FilesView.swift) and the search in that folder (FolderSearchView.swift). View > Show
+   Outline, Show Files and Show Search choose a view and show the column; its
    right edge is dragged to size it (DocumentWindowController). A view is as wide and tall as the column, so the text
    starts where the column ends whatever the view; the switch sits over the top of both, in the profile's colours. A
    view added later is a case of SidebarViewKind (SettingsStore.swift): the switch and the View menu are made from all
@@ -15,7 +16,8 @@ final class SidebarColumnView: NSView {
 
   let outline = OutlineView()
   let files: FilesView
-  /// One button for each view the sidebar can have, as VoiceOver names them ("Outline", "Files").
+  let search = FolderSearchView()
+  /// One button for each view the sidebar can have, as VoiceOver names them ("Outline", "Files", "Search").
   private(set) var buttons: [NSButton] = []
   private let hairline = ColorView()
   private var palette: Palette?
@@ -36,19 +38,20 @@ final class SidebarColumnView: NSView {
       button.setAccessibilityRole(.radioButton)
       buttons.append(button)
     }
-    for view in [outline, files, hairline] + buttons as [NSView] {
+    for view in [outline, files, search, hairline] + buttons as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
     outline.insetCaption(by: Self.contentTop)
     files.insetCaption(by: Self.contentTop)
+    search.insetCaption(by: Self.contentTop)
     var constraints: [NSLayoutConstraint] = [
       hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
       hairline.topAnchor.constraint(equalTo: topAnchor),
       hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
       hairline.widthAnchor.constraint(equalToConstant: 1),
     ]
-    for view in [outline, files] as [NSView] {
+    for view in [outline, files, search] as [NSView] {
       constraints += [
         view.leadingAnchor.constraint(equalTo: leadingAnchor),
         view.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -75,17 +78,20 @@ final class SidebarColumnView: NSView {
   required init?(coder: NSCoder) { fatalError() }
 
   /// The view `kind` of the sidebar, when `visible` (the window is wide enough and the sidebar is shown); else none.
-  /// The Files view watches the folder only while it can be seen.
+  /// The Files view watches the folder, and the Search view searches it, only while it can be seen.
   func show(_ kind: SidebarViewKind, visible: Bool) {
     shown = kind
-    let wasShown = !files.isHidden
+    let wasShown = !files.isHidden, searchWasShown = !search.isHidden
     outline.isHidden = !visible || kind != .outline
     files.isHidden = !visible || kind != .files
+    search.isHidden = !visible || kind != .search
     for button in buttons { button.isHidden = !visible }
     restyleButtons()
     needsDisplay = true
     if visible, !wasShown, kind == .files { files.becameVisible() }
     if !visible, wasShown { files.becameHidden() }
+    if visible, !searchWasShown, kind == .search { search.becameVisible() }
+    if searchWasShown, search.isHidden { search.becameHidden() }
   }
 
   func apply(_ palette: Palette) {
@@ -93,6 +99,7 @@ final class SidebarColumnView: NSView {
     hairline.color = palette.border
     outline.apply(palette)
     files.apply(palette)
+    search.apply(palette)
     restyleButtons()
     needsDisplay = true
   }

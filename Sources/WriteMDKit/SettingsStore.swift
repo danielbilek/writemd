@@ -2,17 +2,30 @@
    and written whole. Every change is saved at once and every window is told, as its main process did. */
 import AppKit
 
-/// Which view the sidebar at the window's left shows: the outline of the document's headings, or the files of the open
-/// folder (SidebarColumn.swift). The switch at its top and the View menu's items are made from all of these, so a view
-/// added later (a search in the folder) slots in as a case.
+/// Which view the sidebar at the window's left shows: the outline of the document's headings, the files of the open
+/// folder, or the search in that folder (SidebarColumn.swift). The switch at its top and the View menu's items are made
+/// from all of these.
 public enum SidebarViewKind: String, CaseIterable, Sendable {
-  case outline, files
+  case outline, files, search
 
   /// What the switch calls it, and the View menu: "Show Files" and "Hide Files".
-  public var title: String { self == .outline ? "Outline" : "Files" }
-  /// The letter of its shortcut in the View menu, with ⌃⌘: O for the outline, E for files (Files). A view added later
-  /// takes a letter here that no menu item has (App.swift).
-  var key: String { self == .outline ? "o" : "e" }
+  public var title: String {
+    switch self {
+    case .outline: "Outline"
+    case .files: "Files"
+    case .search: "Search"
+    }
+  }
+  /// Its shortcut in the View menu: ⌃⌘O for the outline, ⌃⌘E for the files, ⇧⌘F for the search (a capital letter is
+  /// how a key equivalent says Shift is held). A view added later takes a key here that no menu item has (App.swift).
+  var key: String {
+    switch self {
+    case .outline: "o"
+    case .files: "e"
+    case .search: "F"
+    }
+  }
+  var keyModifiers: NSEvent.ModifierFlags { self == .search ? [.command] : [.command, .control] }
 }
 
 public struct RecentFile: Equatable, Sendable {

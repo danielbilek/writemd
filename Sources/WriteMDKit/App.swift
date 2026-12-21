@@ -263,6 +263,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       return self.open(path: path, from: controller, visibly: visibly, how: ownWindow ? .inItsOwnWindow : .inATab)
     }
     controller.files.editedPaths = { [weak self] in self?.editedPaths() ?? [] }
+    // the search in the folder reads open documents as their text is now, and follows their edits in every window
+    controller.search.openTexts = { [weak self] in self?.openTexts() ?? [:] }
+    controller.onTextChange = { [weak self] changed in self?.textChanged(in: changed) }
     controller.files.fileRenamed = { [weak self] old, new, pictures in self?.fileRenamed(from: old, to: new, pictures: pictures) }
     controller.files.fileTrashed = { [weak self] path, folder in self?.fileTrashed(path, folder: folder) }
     controller.textsOfOtherWindows = { [weak self, weak controller] in
@@ -493,6 +496,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     // the tabs left in its group, without it
     if let group = controller.closedFromTabGroup { refreshTabs(of: group.windows) }
     filesMarksChanged()
+    // its text is not open any more: the searches read its file as it is on disk
+    if let path = controller.path { controllers.forEach { $0.search.fileEdited(path) } }
     recordWindows()
   }
 
@@ -592,6 +597,23 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
 
   /// The paths of the files shown in a window that have unsaved changes: what the Files view puts its dot on.
   func editedPaths() -> Set<String> { Set(controllers.filter(\.tabIsEdited).compactMap(\.path)) }
+
+  /// The texts of the documents open in windows, by their path with links followed, as the search in the folder reads
+  /// them: copies, which it reads away from the main thread while the texts go on changing.
+  func openTexts() -> [String: String] {
+    var texts: [String: String] = [:]
+    for controller in controllers {
+      guard let path = controller.path, let storage = controller.textView.textStorage else { continue }
+      texts[DocumentPictures.real(URL(fileURLWithPath: path))] = (storage.mutableString.copy() as? NSString ?? "") as String
+    }
+    return texts
+  }
+
+  /// A document's text changed in a window: the search of each window follows once the typing pauses.
+  func textChanged(in changed: DocumentWindowController) {
+    guard let path = changed.path else { return }
+    controllers.forEach { $0.search.fileEdited(path) }
+  }
 
   /// Which files have unsaved changes changed: every Files view's dots again.
   func filesMarksChanged() { controllers.forEach { $0.files.refreshMarks() } }
@@ -704,6 +726,26 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// on its view; the one already shown hides the sidebar.
   @objc func toggleOutlineAction(_ sender: Any?) { store.toggleSidebar(.outline) }
   @objc func toggleFilesAction(_ sender: Any?) { store.toggleSidebar(.files) }
+  /// View > Show Search: the sidebar on the search in the folder, its field with the keys; Hide Search hides it.
+  @objc func toggleSearchAction(_ sender: Any?) {
+    if store.outlineShown && store.sidebarView == .search {
+      store.setOutlineShown(false)
+    } else {
+      store.setSidebarView(.search)
+      (keyController ?? frontController)?.focusSearch()
+    }
+  }
+  /// Edit > Find > Find in Folder... (⇧⌘F): the sidebar on the search in the folder, its field with the keys and its
+  /// text selected. Pressed again while the field has the keys, it hides the sidebar, as ⌃⌘O and ⌃⌘E do for theirs.
+  @objc func findInFolderAction(_ sender: Any?) {
+    let front = keyController ?? frontController
+    if store.outlineShown && store.sidebarView == .search, front?.searchHasKeys == true {
+      store.setOutlineShown(false)
+      return
+    }
+    store.setSidebarView(.search)
+    front?.focusSearch()
+  }
   @objc func toggleFocusModeAction(_ sender: Any?) { store.setFocusMode(!store.focusMode) }
   @objc func toggleTypewriterModeAction(_ sender: Any?) { store.setTypewriterMode(!store.typewriterMode) }
   @objc func zoomInAction(_ sender: Any?) { store.setTextZoom(store.textZoom + SettingsStore.textZoomStep) }
@@ -845,11 +887,17 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item.isEnabled = false
       return item
     }
-    // View > Show Outline (⌃⌘O) and Show Files (⌃⌘E): the view shown reads Hide; a view added later adds a line here
+    // View > Show Outline (⌃⌘O), Show Files (⌃⌘E) and Show Search (⇧⌘F): the view shown reads Hide; a view added later
+    // adds a line here
     func sidebarItem(_ view: SidebarViewKind) -> NSMenuItem {
-      let action = view == .outline ? #selector(toggleOutlineAction(_:)) : #selector(toggleFilesAction(_:))
+      let action: Selector
+      switch view {
+      case .outline: action = #selector(toggleOutlineAction(_:))
+      case .files: action = #selector(toggleFilesAction(_:))
+      case .search: action = #selector(toggleSearchAction(_:))
+      }
       let shown = store.outlineShown && store.sidebarView == view
-      return item(shown ? "Hide \(view.title)" : "Show \(view.title)", action, view.key, [.command, .control], target: self)
+      return item(shown ? "Hide \(view.title)" : "Show \(view.title)", action, view.key, view.keyModifiers, target: self)
     }
 
     // Write.md
@@ -941,6 +989,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         .separator(),
         find("Use Selection for Find", .setSearchString, "e"),
         item("Jump to Selection", #selector(NSTextView.centerSelectionInVisibleArea(_:)), "j"),
+        .separator(),
+        // ⇧⌘F, as View > Show Search has it: this one comes first to the key
+        item("Find in Folder...", #selector(findInFolderAction(_:)), SidebarViewKind.search.key, SidebarViewKind.search.keyModifiers, target: self),
       ]),
     ])
 
@@ -963,7 +1014,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Toggle Preview", #selector(togglePreviewAction(_:)), PrintKeys.togglePreview.key, PrintKeys.togglePreview.modifiers, target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
-      sidebarItem(.outline), sidebarItem(.files),
+      sidebarItem(.outline), sidebarItem(.files), sidebarItem(.search),
       .separator(),
       // the editor's two ways of writing, for every window; ticked while on
       checked(item("Focus Mode", #selector(toggleFocusModeAction(_:)), "j", [.command, .control], target: self), store.focusMode),
@@ -1007,14 +1058,14 @@ extension WriteMDApp: NSMenuItemValidation {
   }
 
   /// Move Tab to New Window while the window in front has other tabs, Merge All Windows while there is more than one
-  /// window to merge. Reopen Closed File only while there is a file to reopen, Quick Open while a document window is in
-  /// front, Print and Export as PDF while a document window has the keys and is not printing already (Page Setup too,
-  /// while it prints), Export as HTML and the two copies while a document window has the keys, the zoom's items while
+  /// window to merge. Reopen Closed File only while there is a file to reopen, Quick Open and Find in Folder while a
+  /// document window is in front, Print and Export as PDF while a document window has the keys and is not printing
+  /// already (Page Setup too, while it prints), Export as HTML and the two copies while a document window has the keys, the zoom's items while
   /// they would change it; the rest of the app's own items always.
   public func validateMenuItem(_ item: NSMenuItem) -> Bool {
     switch item.action {
     case #selector(reopenClosedFileAction(_:)): return canReopenClosedFile
-    case #selector(quickOpenAction(_:)): return frontController != nil
+    case #selector(quickOpenAction(_:)), #selector(findInFolderAction(_:)): return frontController != nil
     case #selector(moveTabToNewWindowAction(_:)): return (keyController?.window.tabGroup?.windows.count ?? 0) > 1
     case #selector(mergeAllWindowsAction(_:)):
       // a document window in front, to merge into, and more than one window or tab group to put together

@@ -136,6 +136,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   var outline: OutlineView { sidebar.outline }
   /// The Files view of the open folder (FilesView.swift).
   var files: FilesView { sidebar.files }
+  /// The search in the folder the Files view shows (FolderSearchView.swift).
+  var search: FolderSearchView { sidebar.search }
   /// The folder opened with File > Open Folder…, which the Files view shows whatever the document in the window; nil
   /// while the Files view shows the document's folder.
   public private(set) var folder: URL?
@@ -155,6 +157,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var isOutlineVisible = false
   /// Whether the files of the open folder are the sidebar's view on screen now.
   public private(set) var isFilesVisible = false
+  /// Whether the search in the folder is the sidebar's view on screen now.
+  public private(set) var isSearchVisible = false
   private var observers: [NSObjectProtocol] = []
   private var appearanceObservation: NSKeyValueObservation?
 
@@ -184,6 +188,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public private(set) var vimMode: Bool
 
   var onClose: ((DocumentWindowController) -> Void)?
+  /// After the text was changed: the searches in the folder of every window follow (FolderSearchView).
+  var onTextChange: ((DocumentWindowController) -> Void)?
   /// Markdown and text files dropped on the window: the app opens each, one document to a window.
   var onOpenFiles: (([String], DocumentWindowController) -> Void)?
   /// The texts of the app's other windows: a draft's pictures one of them still names are not put in the Trash.
@@ -516,6 +522,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       self.askToTrash(self, name, isFolder, answer)
     }
     sidebar.onSwitch = { [weak self] kind in self?.store.setSidebarView(kind) }
+    search.keysToText = { [weak self] in self?.keysBackToText() }
+    search.onOpen = { [weak self] result in self?.open(result) }
     outline.onSelect = { [weak self] row in self?.jump(toRow: row) }
     outlineEdge.currentWidth = { [weak self] in self?.outline.frame.width ?? 0 }
     outlineEdge.onDrag = { [weak self] width in self?.dragOutlineEdge(to: width) }
@@ -797,7 +805,11 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     isSidebarVisible = visible
     isOutlineVisible = visible && store.sidebarView == .outline
     isFilesVisible = visible && store.sidebarView == .files
+    // the search's field had the keys: they go back to the text when it goes
+    let searchHadKeys = search.hasKeys
+    isSearchVisible = visible && store.sidebarView == .search
     sidebar.show(store.sidebarView, visible: visible)
+    if searchHadKeys, !isSearchVisible { keysBackToText() }
     outlineEdge.isHidden = !visible
     let constant = visible ? width : 0
     if outlineWidth.constant != constant { outlineWidth.constant = constant }
@@ -818,6 +830,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   private func setFolder(_ url: URL) {
     folder = url
     files.show(folder: url, reread: true)
+    search.show(folder: files.folder)
   }
 
   /// The Files view after what the window shows changed: the document marked in the tree, and the tree following the
@@ -827,6 +840,44 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     if folder == nil {
       files.show(folder: path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
     }
+    search.show(folder: files.folder)
+  }
+
+  /// ⇧⌘F: the search's field has the keys, its text selected.
+  func focusSearch() {
+    applySidebar()
+    guard isSearchVisible else { return }
+    window.contentView?.layoutSubtreeIfNeeded()
+    search.focus()
+  }
+
+  /// Whether the search's field has the keys.
+  var searchHasKeys: Bool { isSearchVisible && search.hasKeys }
+
+  /// A result of the search chosen: its file opens as a click in the Files view opens it (a tab of this window, or the
+  /// window that shows it already), with the match selected and the find panel carrying the search. A window whose own
+  /// search is empty (a tab made for the file) is given this search, on this folder, so that its sidebar goes on
+  /// showing the same results.
+  private func open(_ result: SearchResult) {
+    guard let path = result.group?.path, let target = files.openFile?(path, false) else { return }
+    if target !== self, target.search.query.isEmpty {
+      if let searched = search.folder, target.files.folder?.standardizedFileURL != searched.standardizedFileURL {
+        target.open(folder: searched)
+      }
+      target.search.adopt(search)
+    }
+    target.showMatch(of: search, at: result.hit.range)
+  }
+
+  /// The match of `search` at `range`, or the next one when the text has changed since: selected, scrolled into sight,
+  /// and current in the find panel, which opens with the same search.
+  func showMatch(of search: FolderSearchView, at range: NSRange) {
+    // the match is in the Markdown: a window showing the preview alone shows the editor for it
+    if viewMode == .preview { show(viewMode: .unified) }
+    let length = textView.textStorage?.length ?? 0
+    window.contentView?.layoutSubtreeIfNeeded()
+    find.showMatch(of: search.query, matchCase: search.matchCase, usesRegex: search.usesRegex,
+                   at: NSRange(location: min(range.location, length), length: 0), in: textView)
   }
 
   /// The file at `path` as it is now under a name that begins as `old` did: the file itself, a file in a folder that
@@ -1180,6 +1231,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     scheduleCorrections()
     updatePreview()
     scheduleOutline()
+    onTextChange?(self)
     // a text with a file is saved a second after the typing stops; one without is kept as a draft then
     autosave?.invalidate()
     if path == nil {
@@ -1716,6 +1768,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     NSSpellChecker.shared.closeSpellDocument(withTag: spellTag)
     media.show(nil, blur: 0)
     find.tearDown()
+    search.tearDown()
     onClose?(self)
   }
 

@@ -217,7 +217,8 @@ final class FindPanel: NSView {
     return button
   }
 
-  private static func textButton(_ title: String, _ label: String, monospace: Bool = false) -> NSButton {
+  /// A toggle such as match case (Aa) and regular expression (.*); the search in the folder has the same two.
+  static func textButton(_ title: String, _ label: String, monospace: Bool = false) -> NSButton {
     let button = NSButton(title: title, target: nil, action: nil)
     button.isBordered = false
     button.font = monospace ? .monospacedSystemFont(ofSize: 12, weight: .semibold) : .systemFont(ofSize: 12, weight: .medium)
@@ -521,10 +522,47 @@ final class FindController: NSObject, NSTextFieldDelegate, FindActionHandler {
 
   /// The pattern for what is typed, or nil when it cannot be read as a regular expression.
   private var pattern: (String, NSRegularExpression.Options)? {
-    let options: NSRegularExpression.Options = panel.matchCase ? [] : [.caseInsensitive]
-    guard panel.usesRegex else { return (NSRegularExpression.escapedPattern(for: query), options) }
+    Self.pattern(for: query, matchCase: panel.matchCase, usesRegex: panel.usesRegex)
+  }
+
+  /// The pattern a search is made with: the text itself, or a regular expression whose ^ and $ are a line's ends; nil
+  /// when it cannot be read as one. The search in the folder (FolderSearch.swift) matches by the same rules.
+  nonisolated static func pattern(for query: String, matchCase: Bool, usesRegex: Bool) -> (String, NSRegularExpression.Options)? {
+    let options: NSRegularExpression.Options = matchCase ? [] : [.caseInsensitive]
+    guard usesRegex else { return (NSRegularExpression.escapedPattern(for: query), options) }
     guard (try? NSRegularExpression(pattern: query, options: options)) != nil else { return nil }
     return (query, options.union(.anchorsMatchLines))
+  }
+
+  /// How the matches are looked for: the text around the part searched is seen by the pattern (a line's start, a
+  /// word's edge), and its ends are not taken for the text's.
+  nonisolated static let matching: NSRegularExpression.MatchingOptions = [.withTransparentBounds, .withoutAnchoringBounds]
+
+  /// The search in the folder chose a match of `query` in `textView` (FolderSearchView): the panel opens over it with
+  /// the same search and options, that match its current one, so that Find Next and Find Previous go on from there. The
+  /// keys go to the text, with the match selected and scrolled into sight (to the middle in Typewriter Mode).
+  func showMatch(of query: String, matchCase: Bool, usesRegex: Bool, at range: NSRange, in textView: NSTextView) {
+    attach(to: textView)
+    panel.canReplace = textView.isEditable
+    panel.matchCase = matchCase
+    panel.usesRegex = usesRegex
+    self.query = query
+    panel.searchField.stringValue = query
+    note = nil
+    panel.isHidden = false
+    anchor = range.location
+    selectionBefore = nil
+    // the panel's own match before this one is not where it goes on from
+    matches = []
+    current = nil
+    panel.superview?.layoutSubtreeIfNeeded()
+    search(select: false)
+    window?.makeFirstResponder(textView)
+    let vim = (textView as? MarkdownTextView)?.hasVim == true
+    if let range = currentRange {
+      textView.setSelectedRange(vim ? NSRange(location: range.location, length: 0) : range)
+      reveal(range)
+    }
   }
 
   /// The matches of `pattern` in `text`, empty ones left out, at most `limit` of them: the first ones from `start`, or,
