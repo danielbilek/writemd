@@ -6,7 +6,9 @@ import Testing
 /// Pictures of window tabs for the pull request: real windows that are never put on screen, drawn two pixels to a
 /// point. The tabs are in the strip at the top, in the row of the three buttons: one tab as before, then 2, 5, 12, 30 and
 /// 60 tabs in narrow and wide windows, in dark, light, picture and Regions profiles, with unsaved dots, a hovered tab,
-/// files of the same name, and the menus. Then a loop of tabs chosen in turn. Written only when WRITEMD_PROOF_DIR is set.
+/// files of the same name, and the menus. The pills: normal, under the pointer, unsaved, unsaved and under the
+/// pointer, the pointer on the × itself, and many tabs. Then a loop of tabs chosen in turn. Written only when
+/// WRITEMD_PROOF_DIR is set.
 @MainActor struct TabsProofTests {
   static let names = ["Lisbon.md", "Reading list.md", "Standup.md", "Budget 2027.md", "Ideas.md", "Garden plan.md",
                       "Meeting notes with the design team about the new onboarding.md", "todo.md", "Letters.md", "Recipes.md"]
@@ -54,6 +56,43 @@ import Testing
     _ = try await shot(window(1, width: 900, shown: 0), "01-one-tab.png")
     // two tabs, dark (glass)
     _ = try await shot(window(2, width: 900, shown: 0), "02-two-tabs-dark.png")
+    // the pills: normal, the pointer on a tab (its × in the slot), a text unsaved (the dot in the slot), the pointer on
+    // the unsaved tab (the × in the dot's place), and the pointer on the × itself
+    func hover(_ controller: DocumentWindowController, _ index: Int) {
+      strips.hover(at: strips.tab(index, in: controller), in: controller)
+    }
+    func leave(_ controller: DocumentWindowController) {
+      controller.tabStrip.row.mouseExited(with: NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+                                                                      windowNumber: controller.window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!)
+    }
+    let three = window(3, width: 900, shown: 0)
+    _ = try await shot(three, "14-pill-normal-dark.png")
+    hover(three, 1)
+    _ = try await shot(three, "15-pill-hovered-dark.png")
+    leave(three)
+    tests.tabs(of: three)[2].textView.insertText("New words. ", replacementRange: NSRange(location: 0, length: 0))
+    await tests.settle(0.2)
+    _ = try await shot(three, "16-pill-unsaved-dark.png")
+    hover(three, 2)
+    _ = try await shot(three, "17-pill-hovered-unsaved-dark.png")
+    let slot = three.tabStrip.closeFrame(2)
+    strips.hover(at: three.tabStrip.convert(NSPoint(x: slot.midX, y: slot.midY), to: nil), in: three)
+    _ = try await shot(three, "18-pill-on-the-close-dark.png")
+    leave(three)
+    // the same two in light
+    try tests.store.mutate(.activeProfileCustomTheme(.light))
+    try tests.store.mutate(.activeProfileTheme(.light))
+    _ = try await shot(three, "19-pill-unsaved-light.png")
+    hover(three, 2)
+    _ = try await shot(three, "20-pill-hovered-unsaved-light.png")
+    leave(three)
+    try tests.store.mutate(.activeProfileCustomTheme(.dark))
+    try tests.store.mutate(.activeProfileTheme(.dark))
+    // many tabs in a narrow window, the pointer on one of those in view: nothing moves
+    let many = window(30, width: 500, shown: 15)
+    hover(many, 14)
+    _ = try await shot(many, "21-pill-many-tabs-hovered-dark.png")
+    leave(many)
     // five, one unsaved and one under the pointer, with its ×
     let five = window(5, width: 900, shown: 1)
     let fiveTabs = tests.tabs(of: five)
@@ -61,9 +100,15 @@ import Testing
     await tests.settle(0.2)
     five.tabStrip.hoveredIndex = 2
     _ = try await shot(five, "03-five-tabs-unsaved-and-hover-dark.png")
+    // the change saves itself after a moment, and the dot goes with it: typed again before each picture
+    func unsavedAgain() async {
+      fiveTabs[3].textView.insertText("And again. ", replacementRange: NSRange(location: 0, length: 0))
+      await tests.settle(0.2)
+    }
     // light
     try tests.store.mutate(.activeProfileCustomTheme(.light))
     try tests.store.mutate(.activeProfileTheme(.light))
+    await unsavedAgain()
     _ = try await shot(five, "04-five-tabs-light.png")
     // twelve in a wide window, two files called notes.md told apart by their folders
     let twelve = window(12, width: 1100, shown: 4, names: { $0 == 2 ? "Lisbon/notes.md" : $0 == 7 ? "Porto/notes.md" : Self.name($0) })
@@ -83,6 +128,7 @@ import Testing
     pictured.backgroundMedia = BackgroundMedia(id: "dusk", name: "dusk.png", path: try FindProofTests.dusk(in: tests.folder).path, kind: .image)
     try tests.store.mutate(.activeProfileCustomTheme(pictured))
     await tests.settle(0.5)
+    await unsavedAgain()
     _ = try await shot(five, "09-five-tabs-picture.png")
     // Regions, a header colour of its own
     var regions = CustomTheme.dark
@@ -95,6 +141,7 @@ import Testing
     regions.headerBackgroundOpacity = 1
     regions.footerBackgroundOpacity = 1
     try tests.store.mutate(.activeProfileCustomTheme(regions))
+    await unsavedAgain()
     _ = try await shot(five, "10-five-tabs-header-colour.png")
     try tests.store.mutate(.activeProfileCustomTheme(.dark))
 

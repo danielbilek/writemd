@@ -1,8 +1,14 @@
 /* The tabs of a window, drawn by the app in the strip at the top, beside the window's three buttons, where the file's
    name is while the window has one tab. Each tab is a window of a real tab group (App.swift): the system's own tab bar
    is kept hidden, and this strip shows the group in the profile's colours. Many tabs do not break it: the tabs narrow
-   down to a least width, their names losing their middle, and past that the strip scrolls sideways, keeping the
+   down to a least width, their names keeping their start, and past that the strip scrolls sideways, keeping the
    selected tab in view, with its cut edges faded.
+   The tabs are drawn as Prokop draws its own: the selected one raised, its name in the strip's text colour; the others
+   with no background, their names faint, a hover background under the pointer. At every tab's right is the place of
+   its ×, always kept, so that nothing moves: the × on the selected tab and on the tab under the pointer (fading in),
+   the dot of unsaved changes there otherwise. The pointer changes only colours: the tab's background, the faint square
+   behind the × when the pointer is on the × itself, the × dimmed while it is pressed. The tab closes when the button
+   is let go over the ×, so that a drag begun there closes nothing.
    The tabs are drawn, not made of a view each: every tab of a group has a strip of its own, mostly in windows that are
    not on screen, and a group of 60 tabs made of views held 60 times 60 of them. */
 import AppKit
@@ -43,13 +49,24 @@ enum TabTitles {
   }
 }
 
+/// What the place at a tab's right shows: nothing, the dot of a text with unsaved changes, or the × that closes the tab.
+enum TabSlotMark: Equatable { case none, dot, close }
+
 /// The strip of tabs: the row of tabs, and the + after it. Its empty room is not a target: a press there moves the
 /// window, as the strip does without tabs.
 final class TabStripView: NSView {
-  static let pillHeight: CGFloat = 26, gap: CGFloat = 4, plusWidth: CGFloat = 26
+  static let pillHeight: CGFloat = 26, gap: CGFloat = 2, plusWidth: CGFloat = 24
   /// A tab is as wide as its title, between these; with more tabs than fit, they narrow to the least, then scroll.
-  static let minimumPillWidth: CGFloat = 96, maximumPillWidth: CGFloat = 220
-  static let padding: CGFloat = 10, closeSize: CGFloat = 16
+  static let minimumPillWidth: CGFloat = 88, maximumPillWidth: CGFloat = 208
+  /// The room at a tab's ends: before its name, and after its ×.
+  static let leadingPadding: CGFloat = 9, trailingPadding: CGFloat = 4
+  /// The place of the × at every tab's right, kept whether it shows or not, so that nothing moves: a 16-point square
+  /// centred on the name's visual middle, 6 points after the name.
+  static let closeSize: CGFloat = 16, closeGap: CGFloat = 6
+  /// The corners of a tab, and of the square behind its ×.
+  static let pillRadius: CGFloat = 6, closeRadius: CGFloat = 4
+  /// How long the × takes to fade in.
+  static let closeFade: TimeInterval = 0.12
   /// How far the cut edges fade.
   static let fadeWidth: CGFloat = 18
 
@@ -84,8 +101,17 @@ final class TabStripView: NSView {
   /// The row's whole width, and how far it is scrolled.
   private(set) var contentWidth: CGFloat = 0
   private(set) var scrollOffset: CGFloat = 0
-  /// The tab under the pointer, which shows its ×.
-  var hoveredIndex: Int? { didSet { if hoveredIndex != oldValue { row.needsDisplay = true } } }
+  /// The tab under the pointer, whose slot shows the ×.
+  var hoveredIndex: Int? {
+    didSet {
+      guard hoveredIndex != oldValue else { return }
+      if let index = hoveredIndex { beginCloseFade(of: index) } else { endCloseFade() }
+      row.needsDisplay = true
+    }
+  }
+  /// The × of the tab under the pointer as it fades in, from 0 to 1: nil when no tab shows it.
+  private var closeFade: (index: Int, alpha: CGFloat)?
+  private var closeTimer: Timer?
   /// The tab pressed, where in the row of tabs (not as scrolled), and whether on its ×; how far it has been dragged,
   /// nil before it moves a few points.
   fileprivate var press: (index: Int, startX: CGFloat, closing: Bool)?
@@ -124,6 +150,7 @@ final class TabStripView: NSView {
     self.items = items
     self.selected = min(max(0, selected), max(0, items.count - 1))
     if let hovered = hoveredIndex, hovered >= items.count { hoveredIndex = nil }
+    if let fade = closeFade, fade.index >= items.count { endCloseFade() }
     // the tabs' places at once, so that there are never more or fewer of them than tabs
     placeTabs()
     needsLayout = true
@@ -140,9 +167,46 @@ final class TabStripView: NSView {
     row.needsDisplay = true
   }
 
+  /// The × of tab `index` as it is now: nothing, or how far it has faded in.
+  func closeAlpha(_ index: Int) -> CGFloat { closeFade.map { $0.index == index ? $0.alpha : 0 } ?? 0 }
+
+  /// The pointer came onto `index`: its × fades in, a little more with each frame.
+  private func beginCloseFade(of index: Int) {
+    endCloseFade()
+    closeFade = (index, 0)
+    scheduleCloseFrame()
+  }
+
+  /// The next frame of the fade, in 1/60 of a second. The timer does not repeat: one that does would go on firing
+  /// after the strip was let go of in the middle of a fade.
+  private func scheduleCloseFrame() {
+    closeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: false) { [weak self] _ in
+      MainActor.assumeIsolated { self?.fadeCloseFurther() }
+    }
+  }
+
+  private func fadeCloseFurther() {
+    closeTimer = nil
+    guard let fade = closeFade else { return }
+    // a frame's worth of the fade, as a CGFloat for the alpha it is added to
+    let step: CGFloat = 1 / CGFloat(60 * Self.closeFade)
+    let alpha = min(CGFloat(1), fade.alpha + step)
+    closeFade = (fade.index, alpha)
+    row.needsDisplay = true
+    if alpha < 1 { scheduleCloseFrame() }
+  }
+
+  /// The pointer left the tab: the × is gone at once (the dot is back if the text is unsaved).
+  private func endCloseFade() {
+    closeTimer?.invalidate()
+    closeTimer = nil
+    closeFade = nil
+  }
+
   func apply(_ palette: Palette) {
     self.palette = palette
     measured = [:]
+    row.closeMarks = [:]
     plus.attributedTitle = NSAttributedString(string: "+", attributes: [
       .font: NSFont.systemFont(ofSize: 15, weight: .regular), .foregroundColor: palette.headerTextMuted,
     ])
@@ -152,28 +216,45 @@ final class TabStripView: NSView {
 
   // MARK: titles
 
-  private static let titleFont = NSFont.systemFont(ofSize: 12, weight: .medium)
-  private static let selectedTitleFont = NSFont.systemFont(ofSize: 12, weight: .semibold)
+  private static let titleFont = NSFont.systemFont(ofSize: 12, weight: .regular)
+  private static let selectedTitleFont = NSFont.systemFont(ofSize: 12, weight: .medium)
 
-  /// A tab's title as drawn: the dot first while unsaved, the name losing its middle when it does not fit.
+  /// A tab's title as drawn: its name, keeping its start and losing its end when it does not fit. The dot of unsaved
+  /// changes is not part of it: it is in the ×'s place, so that saving changes no width. The selected tab's name and
+  /// the one under the pointer are in the strip's text colour, the others faint.
   func title(_ index: Int) -> NSAttributedString {
     let item = items[index], isSelected = index == selected
-    let color = (isSelected ? palette?.headerTextSecondary : palette?.headerTextMuted) ?? .labelColor
+    let strong = isSelected || index == hoveredIndex
+    let color = (strong ? palette?.headerTextSecondary : palette?.headerTextMuted) ?? .labelColor
     let oneLine = NSMutableParagraphStyle()
-    oneLine.lineBreakMode = .byTruncatingMiddle
-    oneLine.alignment = .center
-    let title = NSMutableAttributedString()
-    if item.isEdited {
-      title.append(NSAttributedString(string: "● ", attributes: [.font: NSFont.systemFont(ofSize: 8), .foregroundColor: palette?.headerTextMuted ?? color, .baselineOffset: 1.5]))
-    }
-    title.append(NSAttributedString(string: item.title, attributes: [.font: isSelected ? Self.selectedTitleFont : Self.titleFont, .foregroundColor: color]))
+    oneLine.lineBreakMode = .byTruncatingTail
+    oneLine.alignment = .left
+    let title = NSMutableAttributedString(string: item.title, attributes: [.font: isSelected ? Self.selectedTitleFont : Self.titleFont, .foregroundColor: color])
     title.addAttribute(.paragraphStyle, value: oneLine, range: NSRange(location: 0, length: title.length))
     return title
   }
 
-  /// How wide a tab would be for its whole title, with room for the × beside it.
+  /// The font of tab `index`'s name.
+  fileprivate func nameFont(_ index: Int) -> NSFont { index == selected ? Self.selectedTitleFont : Self.titleFont }
+
+  /// Where a tab's name goes in its pill `shown` (in the row): from the padding to the gap before the ×.
+  fileprivate func nameRect(in shown: NSRect) -> NSRect {
+    NSRect(x: shown.minX + Self.leadingPadding, y: shown.minY,
+           width: max(0, shown.width - Self.leadingPadding - Self.closeGap - Self.closeSize - Self.trailingPadding), height: shown.height)
+  }
+
+  /// Where tab `index`'s name sits in its pill (in the row): the baseline its capital letters stand on, and the
+  /// name's visual middle, the middle of their band, on which the × is centred. The band is centred on the pill,
+  /// not the font's line box, whose descender room would set the letters too high.
+  fileprivate func nameLine(_ index: Int, in shown: NSRect) -> (baseline: CGFloat, middle: CGFloat) {
+    let capHeight = nameFont(index).capHeight
+    let baseline = (shown.midY - capHeight / 2).rounded()
+    return (baseline, baseline + capHeight / 2)
+  }
+
+  /// How wide a tab would be for its whole name, with its × and padding.
   func naturalWidth(_ index: Int) -> CGFloat {
-    let key = (items[index].isEdited ? "●" : "") + (index == selected ? "B" : "R") + items[index].title
+    let key = (index == selected ? "B" : "R") + items[index].title
     let width: CGFloat
     if let known = measured[key] {
       width = known
@@ -181,7 +262,7 @@ final class TabStripView: NSView {
       width = title(index).size().width.rounded(.up)
       measured[key] = width
     }
-    return width + 2 * Self.padding + Self.closeSize
+    return width + Self.leadingPadding + Self.closeGap + Self.closeSize + Self.trailingPadding
   }
 
   /// Each tab's width, as many as fit in `room`: their own, or all narrowed alike, but never under the least width.
@@ -253,11 +334,20 @@ final class TabStripView: NSView {
     row.updateToolTips()
     row.needsDisplay = true
     // the tab under the pointer is another one now
-    if let pointer = row.pointer { hoveredIndex = row.index(at: pointer) }
+    if row.pointer != nil { row.pointerMoved() }
   }
 
   /// Whether each edge is faded now: where tabs are cut off, and only there.
   var fadedEdges: (left: Bool, right: Bool) { (scrollOffset > 0.5, scrollOffset + row.frame.width < contentWidth - 0.5) }
+
+  /// What the place at tab `index`'s right shows now: the × while the pointer is on the tab; else the dot while its
+  /// text has unsaved changes; else the × on the selected tab; else nothing.
+  func mark(_ index: Int) -> TabSlotMark {
+    guard items.indices.contains(index) else { return .none }
+    if index == hoveredIndex { return .close }
+    if items[index].isEdited { return .dot }
+    return index == selected ? .close : .none
+  }
 
   /// A tab's place in the strip, as it is shown now.
   func shownFrame(_ index: Int) -> NSRect {
@@ -266,10 +356,25 @@ final class TabStripView: NSView {
     if let dragOffset, press?.index == index, !pointerIsOut { frame.origin.x += dragOffset }
     return convert(frame, from: row)
   }
-  /// Where a tab's × is, in the strip; it is drawn while the pointer is over the tab.
+  /// The place of a tab's ×, in the strip: the 16-point square at its right in which its ×, or its dot, is drawn,
+  /// centred on the name's middle. Where the × is pressed.
   func closeFrame(_ index: Int) -> NSRect {
-    let frame = shownFrame(index)
-    return NSRect(x: frame.maxX - Self.padding / 2 - Self.closeSize, y: frame.midY - Self.closeSize / 2, width: Self.closeSize, height: Self.closeSize)
+    guard frames.indices.contains(index), items.indices.contains(index) else { return .zero }
+    let frame = frames[index]
+    let middle = nameLine(index, in: frame).middle
+    let rect = NSRect(x: frame.maxX - Self.trailingPadding - Self.closeSize, y: middle - Self.closeSize / 2, width: Self.closeSize, height: Self.closeSize)
+    return convert(rect.offsetBy(dx: -scrollOffset, dy: 0), from: row)
+  }
+
+  /// The selected tab's surface, as Prokop raises its own: the strip's text colour faintly over a dark strip, white
+  /// over a light one.
+  static func raised(on palette: Palette) -> NSColor {
+    palette.darkBackground ? palette.headerTextSecondary.withAlphaComponent(0.22) : NSColor.white.withAlphaComponent(0.92)
+  }
+
+  /// The background of a tab under the pointer: well below the selected tab's, so that the two are never mistaken.
+  static func hovered(on palette: Palette) -> NSColor {
+    palette.headerTextSecondary.withAlphaComponent(palette.darkBackground ? 0.05 : 0.05)
   }
 
   @objc private func plusPressed() { onNewTab?() }
@@ -314,6 +419,8 @@ final class TabRowView: NSView {
   private let fade = CAGradientLayer()
   /// Where the pointer is over the row, while it is.
   private(set) var pointer: NSPoint?
+  /// Whether the pointer is on the × of the tab under it: a faint round background is drawn behind the × then.
+  private(set) var onTheClose = false
   /// Where the press went down, where the pointer was in the last drag, and what scrolls the row while it is held
   /// near an edge.
   private var pressPoint: NSPoint?
@@ -370,32 +477,83 @@ final class TabRowView: NSView {
       NSGraphicsContext.current?.saveGraphicsState()
       defer { NSGraphicsContext.current?.restoreGraphicsState() }
       if isLeaving { NSGraphicsContext.current?.cgContext.setAlpha(0.35) }
+      let pill = NSBezierPath(roundedRect: shown, xRadius: TabStripView.pillRadius, yRadius: TabStripView.pillRadius)
       if index == dragged {
         palette.bgGlassStrong.setFill()
-        NSBezierPath(roundedRect: shown, xRadius: 7, yRadius: 7).fill()
+        pill.fill()
       }
-      // a faint wash of the strip's text colour: lighter on a dark strip, darker on a light one
-      let wash: CGFloat = isSelected ? 0.13 : isHovered ? 0.06 : 0
-      if wash > 0 {
-        palette.headerTextSecondary.withAlphaComponent(wash).setFill()
-        NSBezierPath(roundedRect: shown, xRadius: 7, yRadius: 7).fill()
+      // the selected tab raised, as Prokop's: a lighter surface on a dark strip, white with a hairline on a light one;
+      // the tab under the pointer a hover background; the others none
+      if isSelected {
+        TabStripView.raised(on: palette).setFill()
+        pill.fill()
+        if !palette.darkBackground {
+          NSColor.black.withAlphaComponent(0.08).setStroke()
+          let edge = NSBezierPath(roundedRect: shown.insetBy(dx: 0.25, dy: 0.25), xRadius: TabStripView.pillRadius, yRadius: TabStripView.pillRadius)
+          edge.lineWidth = 0.5
+          edge.stroke()
+        }
+      } else if isHovered {
+        TabStripView.hovered(on: palette).setFill()
+        pill.fill()
       }
-      let title = strip.title(index)
-      let height = title.size().height.rounded(.up)
-      let room: CGFloat = isHovered ? TabStripView.closeSize : 0
-      title.draw(with: NSRect(x: shown.minX + TabStripView.padding, y: (shown.midY - height / 2).rounded(),
-                              width: max(0, shown.width - 2 * TabStripView.padding - room), height: height),
-                 options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-      if isHovered {
-        let close = convert(strip.closeFrame(index), from: strip)
-        let mark = NSAttributedString(string: "×", attributes: [
-          .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-          .foregroundColor: isSelected ? palette.headerTextSecondary : palette.headerTextMuted,
-        ])
-        let size = mark.size()
-        mark.draw(at: NSPoint(x: close.midX - size.width / 2, y: close.midY - size.height / 2))
+      // the name from the padding, its capital letters' band centred on the pill
+      let nameRect = strip.nameRect(in: shown)
+      let font = strip.nameFont(index)
+      let line = strip.nameLine(index, in: shown)
+      // the line's box from its descender room up to its ascender: the baseline is a descent above its bottom
+      strip.title(index).draw(with: NSRect(x: nameRect.minX, y: line.baseline + font.descender, width: nameRect.width, height: font.ascender - font.descender),
+                              options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+      // the place of the × at the right: the ×, or the dot of unsaved changes
+      let square = NSRect(x: shown.maxX - TabStripView.trailingPadding - TabStripView.closeSize, y: line.middle - TabStripView.closeSize / 2,
+                          width: TabStripView.closeSize, height: TabStripView.closeSize)
+      let markColor = isSelected || isHovered ? palette.headerTextSecondary : palette.headerTextMuted
+      switch strip.mark(index) {
+      case .none:
+        break
+      case .dot:
+        markColor.setFill()
+        NSBezierPath(ovalIn: NSRect(x: square.midX - 3.5, y: square.midY - 3.5, width: 7, height: 7)).fill()
+      case .close:
+        // pressed: the × dims and its square is a little stronger; the pointer on the × itself: a faint square behind it
+        let pressed = strip.press.map { $0.closing && $0.index == index } ?? false
+        if onTheClose && isHovered {
+          palette.surfaceHover.setFill()
+          NSBezierPath(roundedRect: square, xRadius: TabStripView.closeRadius, yRadius: TabStripView.closeRadius).fill()
+          if pressed {
+            palette.surfaceHover.setFill()
+            NSBezierPath(roundedRect: square, xRadius: TabStripView.closeRadius, yRadius: TabStripView.closeRadius).fill()
+          }
+        }
+        if let image = closeMark(in: markColor) {
+          // the selected tab's × is there already: only the tab coming under the pointer fades it in
+          let shownAlpha = isSelected ? 1 : strip.closeAlpha(index)
+          let alpha = shownAlpha * (pressed ? 0.55 : 1)
+          image.draw(in: NSRect(x: square.midX - image.size.width / 2, y: square.midY - image.size.height / 2, width: image.size.width, height: image.size.height),
+                     from: .zero, operation: .sourceOver, fraction: alpha)
+        }
       }
     }
+  }
+
+  /// The × of a tab: the system's small xmark, of medium weight.
+  private static let closeMark = NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)?
+    .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .medium, scale: .small))
+  /// The × tinted, once for each colour it is drawn in (a template image draws black by itself).
+  fileprivate var closeMarks: [ObjectIdentifier: NSImage] = [:]
+
+  private func closeMark(in color: NSColor) -> NSImage? {
+    guard let mark = Self.closeMark else { return nil }
+    let key = ObjectIdentifier(color)
+    if let known = closeMarks[key] { return known }
+    let tinted = NSImage(size: mark.size, flipped: false) { rect in
+      mark.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1)
+      color.setFill()
+      rect.fill(using: .sourceAtop)
+      return true
+    }
+    closeMarks[key] = tinted
+    return tinted
   }
 
   // MARK: tooltips: each tab's file
@@ -425,15 +583,33 @@ final class TabRowView: NSView {
 
   override func mouseMoved(with event: NSEvent) {
     pointer = point(event)
-    strip?.hoveredIndex = index(at: point(event))
+    pointerMoved()
+  }
+  /// The pointer is at `pointer` (or nowhere): the tab under it shows its ×, and when the pointer is on the × itself
+  /// a round background comes behind it.
+  func pointerMoved() {
+    guard let strip else { return }
+    // not called `index`: inside the closure that would hide index(at:)
+    let hovered: Int? = pointer.flatMap { index(at: $0) }
+    strip.hoveredIndex = hovered
+    var on = false
+    if let hovered = hovered, let point = pointer {
+      on = onClose(hovered, at: point)
+    }
+    if on != onTheClose {
+      onTheClose = on
+      needsDisplay = true
+    }
   }
   override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
   override func mouseExited(with event: NSEvent) {
     pointer = nil
-    strip?.hoveredIndex = nil
+    pointerMoved()
   }
 
-  private func onClose(_ index: Int, at point: NSPoint) -> Bool {
+  /// Whether a point of the row is on the × of tab `index`: its place, with a little room around it, while the
+  /// pointer is on that tab.
+  func onClose(_ index: Int, at point: NSPoint) -> Bool {
     guard let strip, strip.hoveredIndex == index else { return false }
     return convert(strip.closeFrame(index), from: strip).insetBy(dx: -2, dy: -2).contains(point)
   }

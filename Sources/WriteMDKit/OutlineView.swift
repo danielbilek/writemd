@@ -1,6 +1,6 @@
-/* The outline: a column at the window's left with the text's headings, indented by level, the one the caret is in
-   marked in the accent colour. A click on one takes the text there. Its rows are drawn as they are scrolled to and
-   used again, so a text of thousands of headings costs the rows on screen. Its sizes are its own: the text's zoom
+/* The outline: the view of the sidebar (SidebarColumn.swift) with the text's headings, indented by level, the one the
+   caret is in marked in the accent colour. A click on one takes the text there. Its rows are drawn as they are scrolled
+   to and used again, so a text of thousands of headings costs the rows on screen. Its sizes are its own: the text's zoom
    does not reach it, as it does not reach the status bar. */
 import AppKit
 
@@ -87,7 +87,8 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
   let empty = NSTextField(labelWithString: "No headings")
   let scrollView = NSScrollView()
   let table = OutlineTableView()
-  private let edge = ColorView()
+  /// How far the caption is from the top: the sidebar's switch sits above it (SidebarColumnView).
+  private var captionTop: NSLayoutConstraint!
 
   /// The headings shown.
   public private(set) var items: [OutlineItem] = []
@@ -125,40 +126,38 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
     scrollView.automaticallyAdjustsContentInsets = false
     scrollView.contentView.drawsBackground = false
 
-    for view in [caption, scrollView, empty, edge] as [NSView] {
+    for view in [caption, scrollView, empty] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
+    captionTop = caption.topAnchor.constraint(equalTo: topAnchor, constant: 10)
     NSLayoutConstraint.activate([
       caption.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset + Self.rowInset),
-      caption.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+      captionTop,
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset),
       scrollView.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 6),
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
       empty.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
       empty.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 10),
-      // the faint line down its right edge
-      edge.trailingAnchor.constraint(equalTo: trailingAnchor),
-      edge.topAnchor.constraint(equalTo: topAnchor),
-      edge.bottomAnchor.constraint(equalTo: bottomAnchor),
-      edge.widthAnchor.constraint(equalToConstant: 1),
     ])
     setAccessibilityElement(false)
     show([])
   }
   required init?(coder: NSCoder) { fatalError() }
 
-  /// "OUTLINE", small and spaced out, as a caption over a list.
-  static func captionText(color: NSColor) -> NSAttributedString {
-    NSAttributedString(string: "OUTLINE", attributes: [.kern: 0.7, .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color])
+  /// The caption as far from the top as the switch above it leaves room.
+  func insetCaption(by top: CGFloat) { captionTop.constant = top }
+
+  /// "OUTLINE", small and spaced out, as a caption over a list; the Files view captions its folder the same way.
+  static func captionText(_ words: String = "OUTLINE", color: NSColor) -> NSAttributedString {
+    NSAttributedString(string: words, attributes: [.kern: 0.7, .font: NSFont.systemFont(ofSize: 11, weight: .semibold), .foregroundColor: color])
   }
 
   func apply(_ palette: Palette) {
     self.palette = palette
     caption.attributedStringValue = Self.captionText(color: palette.textMuted)
     empty.textColor = palette.textMuted
-    edge.color = palette.border
     // the rows on screen; the others take the colours as they are made
     table.enumerateAvailableRowViews { rowView, row in
       if let rowView = rowView as? OutlineRowView { rowView.fill = palette.accent.withAlphaComponent(0.22) }
@@ -250,7 +249,7 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
   func rectOfRow(_ row: Int) -> NSRect { table.convert(table.rect(ofRow: row), to: nil) }
 }
 
-/// The outline's right edge, which a drag moves: a strip a few points wide over the line, with the pointer for it.
+/// The sidebar's right edge, which a drag moves: a strip a few points wide over the line, with the pointer for it.
 final class OutlineEdgeHandle: NSView {
   static let width: CGFloat = 8
   /// While the edge is dragged: the width asked for.
@@ -267,7 +266,7 @@ final class OutlineEdgeHandle: NSView {
     super.init(frame: frame)
     setAccessibilityElement(true)
     setAccessibilityRole(.splitter)
-    setAccessibilityLabel("Outline width")
+    setAccessibilityLabel("Sidebar width")
   }
   required init?(coder: NSCoder) { fatalError() }
 

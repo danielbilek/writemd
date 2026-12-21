@@ -22,6 +22,9 @@ nonisolated struct DocumentPictures: Sendable {
   /// Where an untitled text's pictures are kept.
   let draftFolder: URL
 
+  /// The kinds of file that keeps its pictures in such a folder: Markdown documents, not plain text.
+  nonisolated static let markdownExtensions: Set<String> = ["md", "markdown", "mdx"]
+
   /// `notes.md` → `notes.assets`, beside it.
   static func assetsFolder(forDocument path: String) -> URL {
     let file = URL(fileURLWithPath: path)
@@ -200,6 +203,26 @@ nonisolated struct DocumentPictures: Sendable {
     return target.removingPercentEncoding ?? target
   }
 
+  /// A document renamed from `old` to `new` in its folder, its pictures folder with it (`<old name>.assets`, now
+  /// `<new name>.assets`): the text with every link that led into the old folder leading into the new one. Only links
+  /// whose file is really in that folder are rewritten, as whole targets (targets), never code; the rest is as it was.
+  static func renamedPictures(fromDocument old: String, toDocument new: String, in text: String) -> String {
+    let folder = URL(fileURLWithPath: old).deletingLastPathComponent()
+    let oldName = assetsFolder(forDocument: old).lastPathComponent, newName = assetsFolder(forDocument: new).lastPathComponent
+    guard oldName != newName, text.contains(oldName) || text.contains(encoded(oldName)) else { return text }
+    let inside = real(assetsFolder(forDocument: old)) + "/"
+    var edits: [(NSRange, String)] = []
+    for target in targets(in: text) {
+      guard let path = Self.path(fromTarget: target.written), !path.hasPrefix("/"),
+            real(URL(fileURLWithPath: path, relativeTo: folder)).hasPrefix(inside) else { continue }
+      let plain = path.replacingOccurrences(of: oldName, with: newName)
+      let rewritten = plain != path ? plain : path.replacingOccurrences(of: encoded(oldName), with: encoded(newName))
+      guard rewritten != path else { continue }
+      edits.append((target.range, retarget(target.written, with: rewritten)))
+    }
+    return applying(edits, to: text)
+  }
+
   /// A target written again with `path`, in the form it had: in `< >` when it was.
   private static func retarget(_ written: String, with path: String) -> String {
     written.hasPrefix("<") && written.hasSuffix(">") ? "<\(encoded(path))>" : encoded(path)
@@ -280,7 +303,7 @@ nonisolated struct DocumentPictures: Sendable {
     return carried
   }
 
-  private static func applying(_ edits: [(NSRange, String)], to text: String) -> String {
+  static func applying(_ edits: [(NSRange, String)], to text: String) -> String {
     let changed = NSMutableString(string: text)
     for (range, replacement) in edits.sorted(by: { $0.0.location > $1.0.location }) { changed.replaceCharacters(in: range, with: replacement) }
     return changed as String

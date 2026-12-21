@@ -2,6 +2,19 @@
    and written whole. Every change is saved at once and every window is told, as its main process did. */
 import AppKit
 
+/// Which view the sidebar at the window's left shows: the outline of the document's headings, or the files of the open
+/// folder (SidebarColumn.swift). The switch at its top and the View menu's items are made from all of these, so a view
+/// added later (a search in the folder) slots in as a case.
+public enum SidebarViewKind: String, CaseIterable, Sendable {
+  case outline, files
+
+  /// What the switch calls it, and the View menu: "Show Files" and "Hide Files".
+  public var title: String { self == .outline ? "Outline" : "Files" }
+  /// The letter of its shortcut in the View menu, with ⌃⌘: O for the outline, E for files (Files). A view added later
+  /// takes a letter here that no menu item has (App.swift).
+  var key: String { self == .outline ? "o" : "e" }
+}
+
 public struct RecentFile: Equatable, Sendable {
   public var path: String
   public var name: String
@@ -24,10 +37,18 @@ public final class SettingsStore {
   /// Actual Size. Kept beside the settings, not in a profile, so that a profile's font size stays as it was chosen.
   public private(set) var textZoom: Int
   public static let textZoomRange = 50...300, textZoomStep = 10
-  /// Whether every window shows the outline of its headings at its left (View > Show Outline), and how wide it is.
-  /// Kept beside the settings, as the zoom is: they are the app's, not a profile's.
+  /// Whether every window shows the sidebar at its left (View > Show Outline and Show Files), and how wide it is.
+  /// Kept beside the settings, as the zoom is: they are the app's, not a profile's. The key is the one the outline
+  /// had when the sidebar showed the outline only, so that a setting kept before still opens the sidebar.
   public private(set) var outlineShown: Bool
   public private(set) var outlineWidth: Double
+  /// Which view the sidebar shows: the outline, until Files is chosen.
+  public private(set) var sidebarView: SidebarViewKind
+  /// The folders left open in a Files view, by their whole paths, so that they open again; the oldest first.
+  private(set) var expandedFolders: [String]
+  /// The same as a set: a folder's lookup does not walk the list.
+  private var expanded: Set<String> = []
+  static let keptExpandedFolders = 5_000
   public static let outlineWidthRange = 150.0...320.0, defaultOutlineWidth = 190.0
   /// View > Focus Mode and View > Typewriter Mode, in every window: the app's, as the outline is. Off until chosen.
   public private(set) var focusMode: Bool
@@ -78,6 +99,9 @@ public final class SettingsStore {
     outlineWidth = Self.outlineWidth(CustomTheme.number(root["outlineWidth"]) ?? Self.defaultOutlineWidth)
     focusMode = CustomTheme.bool(root["focusMode"]) ?? false
     typewriterMode = CustomTheme.bool(root["typewriterMode"]) ?? false
+    sidebarView = (root["sidebarView"] as? String).flatMap(SidebarViewKind.init(rawValue:)) ?? .outline
+    expandedFolders = (root["expandedFolders"] as? [Any])?.compactMap { $0 as? String } ?? []
+    expanded = Set(expandedFolders)
     openWindows = (root["openWindows"] as? [Any] ?? []).compactMap(WindowPlace.init(json:))
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
@@ -101,6 +125,8 @@ public final class SettingsStore {
       "outlineWidth": outlineWidth,
       "focusMode": focusMode,
       "typewriterMode": typewriterMode,
+      "sidebarView": sidebarView.rawValue,
+      "expandedFolders": expandedFolders,
     ]
     guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return }
     try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -119,6 +145,23 @@ public final class SettingsStore {
     save()
     NotificationCenter.default.post(name: Self.didChange, object: self)
     return settings
+  }
+
+  /// A file, or a folder, was renamed on disk: the recent files under `old` are under `new`, where they were in the
+  /// list. Names are compared with links followed, as /var and /private/var.
+  public func renameRecentFile(from old: String, to new: String) {
+    let realOld = DocumentPictures.real(URL(fileURLWithPath: old))
+    var changed = false
+    for index in recentFiles.indices {
+      let real = DocumentPictures.real(URL(fileURLWithPath: recentFiles[index].path))
+      guard real == realOld || real.hasPrefix(realOld + "/") else { continue }
+      let path = new + real.dropFirst(realOld.count)
+      recentFiles[index] = RecentFile(path: path, name: (path as NSString).lastPathComponent)
+      changed = true
+    }
+    guard changed else { return }
+    save()
+    NotificationCenter.default.post(name: Self.didChange, object: self)
   }
 
   /// Newest first, each path once, ten at most.
@@ -159,7 +202,22 @@ public final class SettingsStore {
     NotificationCenter.default.post(name: Self.didChange, object: self)
   }
 
-  /// The outline shown or hidden in every window. Every window is told.
+  /// View > Show Outline and View > Show Files: the sidebar shows `view` in every window, or goes away when it shows
+  /// that view already. Every window is told.
+  public func toggleSidebar(_ view: SidebarViewKind) {
+    if outlineShown && sidebarView == view { setOutlineShown(false) } else { setSidebarView(view) }
+  }
+
+  /// The sidebar on `view` in every window, shown when it was not. Every window is told.
+  public func setSidebarView(_ view: SidebarViewKind) {
+    guard !outlineShown || sidebarView != view else { return }
+    sidebarView = view
+    outlineShown = true
+    save()
+    NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// The sidebar shown or hidden in every window. Every window is told.
   public func setOutlineShown(_ shown: Bool) {
     guard shown != outlineShown else { return }
     outlineShown = shown
@@ -196,6 +254,31 @@ public final class SettingsStore {
     outlineWidth = width
     save()
     NotificationCenter.default.post(name: Self.didChange, object: self)
+  }
+
+  /// Whether the folder at `path` was left expanded in a Files view.
+  public func isFolderExpanded(_ path: String) -> Bool { expandedFolders.contains(path) }
+
+  /// A folder was expanded or closed in a Files view: remembered, the oldest let go past a few thousand. Nothing any
+  /// window shows changes now, so none is told.
+  public func setFolderExpanded(_ path: String, _ open: Bool) {
+    expandedFolders.removeAll { $0 == path }
+    if open {
+      expandedFolders.append(path)
+      if expandedFolders.count > Self.keptExpandedFolders { expandedFolders.removeFirst(expandedFolders.count - Self.keptExpandedFolders) }
+    }
+    expanded = Set(expandedFolders)
+    save()
+  }
+
+  /// A folder was renamed: what was remembered of it and of the folders in it is remembered under the new names.
+  func renameExpandedFolders(from old: String, to new: String) {
+    let before = expandedFolders
+    expandedFolders = expandedFolders.map { $0 == old || $0.hasPrefix(old + "/") ? new + $0.dropFirst(old.count) : $0 }
+    if expandedFolders != before {
+      expanded = Set(expandedFolders)
+      save()
+    }
   }
 
   /// Remembers the windows that are open, for the next launch. Nothing a window shows changes, so none is told.

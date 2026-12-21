@@ -132,8 +132,9 @@ import Testing
     made[1].textView.insertText("More. ", replacementRange: NSRange(location: 0, length: 0))
     await tests.settle()
     #expect(made[0].tabStrip.items.map(\.isEdited) == [false, true])
-    #expect(made[0].tabStrip.title(1).string.hasPrefix("● "))
-    #expect(!made[0].tabStrip.title(0).string.contains("●"))
+    // the unsaved tab shows its dot; the selected one, saved, its ×
+    #expect(made[0].tabStrip.mark(1) == .dot && made[0].tabStrip.mark(0) == .close)
+    #expect(made[0].tabStrip.title(1).string == "note 2.md" && !made[0].tabStrip.title(0).string.contains("●"))
     let row = made[0].tabStrip.row
     #expect(row.toolTip(at: row.convert(tab(1, in: made[0]), from: nil)) == made[1].path)
     // saved: the dot goes, in every strip of the group
@@ -311,15 +312,15 @@ import Testing
     tests.closeAll([app])
   }
 
-  @Test func aLongNameLosesItsMiddleAndTheWheelScrollsTheTabs() async throws {
+  @Test func aLongNameKeepsItsStartAndTheWheelScrollsTheTabs() async throws {
     let made = tabs(30, width: 500, name: { "a long name for the notes about the trip to Lisbon, part \($0 + 1).md" })
     let strip = made[0].tabStrip
     #expect(strip.overflows)
     #expect(strip.scrollOffset == 0)
     #expect(strip.fadedEdges == (false, true))
     let style = strip.title(0).attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
-    #expect(style?.lineBreakMode == .byTruncatingMiddle)
-    #expect(strip.naturalWidth(0) > strip.frames[0].width)   // the long name does not fit, and loses its middle
+    #expect(style?.lineBreakMode == .byTruncatingTail)
+    #expect(strip.naturalWidth(0) > strip.frames[0].width)   // the long name does not fit, and loses its end
     // a mouse's wheel, turned down, scrolls them sideways
     let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: -3, wheel2: 0, wheel3: 0))
     strip.row.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
@@ -571,6 +572,235 @@ import Testing
     tests.closeAll([app])
   }
 
+  // MARK: the row as pixels: a tab never moves under the pointer, and the × in its slot
+
+  /// The row of a strip as it is drawn now over the window's tint, `scale` pixels to a point, read by how far each
+  /// pixel is from that tint: the name and the marks are far from it, the wash of a pill under the pointer and the
+  /// round background behind the × are near it.
+  struct Ink {
+    let rep: NSBitmapImageRep
+    let strip: TabStripView
+    let scale: CGFloat
+    let tint: NSColor
+
+    private func channels(_ color: NSColor) -> [CGFloat] {
+      guard let color = color.usingColorSpace(.deviceRGB) else { return [0, 0, 0] }
+      return [color.redComponent, color.greenComponent, color.blueComponent]
+    }
+
+    /// How far the pixel at a point of the row is from the tint: 0 for the tint, towards 1 for a colour far from it.
+    func ink(_ x: CGFloat, _ y: CGFloat) -> CGFloat {
+      let px = min(rep.pixelsWide - 1, max(0, Int((x * scale).rounded(.down))))
+      let py = min(rep.pixelsHigh - 1, max(0, Int((y * scale).rounded(.down))))
+      // the bitmap's first row is the top of the row of tabs
+      guard let color = rep.colorAt(x: px, y: rep.pixelsHigh - 1 - py) else { return 0 }
+      let pixel = channels(color), back = channels(tint)
+      return zip(pixel, back).map { abs($0 - $1) }.max() ?? 0
+    }
+
+    /// The bounds of what is drawn at least `least` far from the tint in `rect` (in the row), in points; nil when
+    /// there is none.
+    func bounds(in rect: NSRect, least: CGFloat = 0.16) -> NSRect? {
+      var found: NSRect?
+      for py in 0..<rep.pixelsHigh {
+        for px in 0..<rep.pixelsWide {
+          let x = CGFloat(px) / scale, y = CGFloat(rep.pixelsHigh - 1 - py) / scale
+          guard rect.contains(NSPoint(x: x, y: y)), ink(x, y) > least else { continue }
+          let pixel = NSRect(x: x, y: y, width: 1 / scale, height: 1 / scale)
+          found = found.map { $0.union(pixel) } ?? pixel
+        }
+      }
+      return found
+    }
+
+    /// A rect of the strip as the row sees it.
+    func inRow(_ rect: NSRect) -> NSRect { strip.row.convert(rect, from: strip) }
+  }
+
+  func ink(_ window: DocumentWindowController, scale: CGFloat = 2) -> Ink {
+    let strip = window.tabStrip
+    let row = strip.row
+    let size = row.bounds.size
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int((size.width * scale).rounded()), pixelsHigh: Int((size.height * scale).rounded()),
+                               bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+    rep.size = size
+    // the window's tint behind the strip: the profile's background colour, opaque (over the glass it lets the
+    // desktop through, which no test can draw)
+    let tint = RGB(hex: window.palette.theme.backgroundColor)?.color() ?? .black
+    NSGraphicsContext.saveGraphicsState()
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+    (tint.usingColorSpace(.deviceRGB) ?? tint).setFill()
+    NSRect(origin: .zero, size: size).fill()
+    row.draw(row.bounds)
+    NSGraphicsContext.restoreGraphicsState()
+    return Ink(rep: rep, strip: strip, scale: scale, tint: tint)
+  }
+
+  /// Where a tab's name is drawn: its pill from the padding to the place of its × at the right.
+  func nameAreas(_ index: Int, of strip: TabStripView) -> [NSRect] {
+    let pill = strip.shownFrame(index), close = strip.closeFrame(index)
+    let name = NSRect(x: pill.minX + TabStripView.leadingPadding, y: pill.minY, width: max(0, close.minX - 1 - pill.minX - TabStripView.leadingPadding), height: pill.height)
+    return [name].filter { $0.width > 0 }.map { strip.row.convert($0, from: strip) }
+  }
+
+  @Test(arguments: [(3, 900, false), (30, 500, false), (30, 500, true)])
+  func thePillAndItsNameStayWhereTheyAreWhenThePointerComesOntoATab(count: Int, width: Int, scrolled: Bool) async throws {
+    let made = tabs(count, width: CGFloat(width))
+    let strip = made[0].tabStrip
+    let index = count == 3 ? 1 : scrolled ? 20 : 2   // a tab in view
+    if scrolled { strip.scroll(to: strip.frames[index].minX - 20) }
+    let frames = strip.frames, shown = strip.frames.indices.map { strip.shownFrame($0) }
+    let before = ink(made[0])
+    let names = strip.frames.indices.filter { strip.shownRect.intersects(strip.frames[$0]) }.map { nameAreas($0, of: strip) }
+    hover(at: tab(index, in: made[0]), in: made[0])
+    await tests.settle(0.3)
+    // hovered: the pill is lighter, and nothing else moved
+    #expect(strip.hoveredIndex == index)
+    #expect(strip.frames == frames)
+    #expect(strip.frames.indices.map { strip.shownFrame($0) } == shown)
+    let after = ink(made[0])
+    let visible = strip.frames.indices.filter { strip.shownRect.intersects(strip.frames[$0]) }
+    for (position, tab) in visible.enumerated() {
+      for area in names[position] {
+        let was = before.bounds(in: area), now = after.bounds(in: area)
+        // the name under the pointer is in a stronger colour, so half a point more of its letters' soft edges counts as
+        // ink; a name that moved would be off by much more than a point
+        let same = was.flatMap { was in now.map { now in abs(was.midX - now.midX) <= 0.5 && abs(was.midY - now.midY) <= 0.5 && abs(was.width - now.width) <= 1 && abs(was.height - now.height) <= 1 } } ?? (was == nil && now == nil)
+        #expect(same, "the name of tab \(tab) moved under the pointer: \(String(describing: was)) to \(String(describing: now))")
+      }
+    }
+    // the pill under the pointer is a little lighter than it was
+    // a blank point of the pill, under the name's letters
+    let pill = after.inRow(strip.shownFrame(index))
+    let blank = NSPoint(x: pill.midX, y: pill.minY + 1.5)
+    #expect(before.ink(blank.x, blank.y) < 0.01 && after.ink(blank.x, blank.y) > before.ink(blank.x, blank.y) + 0.015)
+    tests.closeAll([app])
+  }
+
+  @Test(arguments: [false, true])
+  func theCloseMarkSitsAtTheTabsRightCentredOnTheNamesMiddle(selected: Bool) async throws {
+    // capitals only: the middle of their band is the name's visual middle, whatever the font's line box
+    let made = tabs(2, name: { $0 == 0 ? "NOTES.md" : "IDEAS.md" })
+    let strip = made[0].tabStrip
+    let index = selected ? 0 : 1
+    hover(at: tab(index, in: made[0]), in: made[0])
+    await tests.settle(0.3)
+    let pixels = ink(made[0])
+    let pill = strip.shownFrame(index), slot = strip.closeFrame(index)
+    // the × is the last thing in the pill, after the name
+    #expect(abs(pill.maxX - TabStripView.trailingPadding - slot.maxX) < 0.01)
+    #expect(slot.width == 16 && slot.height == 16)
+    let mark = try #require(pixels.bounds(in: pixels.inRow(slot).insetBy(dx: -1, dy: -1)), "no × in the slot")
+    let name = try #require(pixels.bounds(in: nameAreas(index, of: strip)[0]), "no name before the ×")
+    #expect(name.maxX <= pixels.inRow(slot).minX, "the name runs into the ×")
+    #expect(abs(mark.midY - name.midY) <= 0.5, "the × is \(mark.midY - name.midY) points from the name's middle")
+    #expect(abs(pixels.inRow(slot).midY - name.midY) <= 0.5, "the slot is \(pixels.inRow(slot).midY - name.midY) points from the name's middle")
+    // a small ×: as wide as tall, well inside its square
+    #expect(abs(mark.width - mark.height) <= 0.5 && mark.width < 9)
+    tests.closeAll([app])
+  }
+
+  @Test func anUnsavedTabShowsADotWhereItsCloseMarkGoesWhichTheCloseMarkReplacesUnderThePointer() async throws {
+    let made = tabs(2)
+    made[1].textView.insertText("More. ", replacementRange: NSRange(location: 0, length: 0))
+    await tests.settle()
+    let strip = made[0].tabStrip
+    var pixels = ink(made[0])
+    // not under the pointer: a round dot in the slot
+    let dot = try #require(pixels.bounds(in: pixels.inRow(strip.closeFrame(1))), "no dot in the slot")
+    #expect(abs(dot.width - dot.height) < 1)
+    let full = pixels.ink(dot.midX, dot.midY)   // the colour of a mark, whole
+    #expect(full > 0.2)
+    #expect(pixels.ink(dot.midX - 2, dot.midY) > full * 0.8)      // round: ink left of its middle
+    #expect(pixels.ink(dot.midX + 2.5, dot.midY + 2.5) < full * 0.3)   // none towards a corner
+    // the pointer on the tab: the × is there in its place
+    hover(at: tab(1, in: made[0]), in: made[0])
+    await tests.settle(0.3)
+    #expect(strip.mark(1) == .close)
+    pixels = ink(made[0])
+    let mark = try #require(pixels.bounds(in: pixels.inRow(strip.closeFrame(1))), "no × in the slot")
+    #expect(pixels.ink(mark.midX + 2.5, mark.midY + 2.5) > full * 0.5)   // an ×: ink towards the corners
+    #expect(pixels.ink(mark.midX - 2, mark.midY) < full * 0.3)           // none left of its middle
+    // the pointer gone: the dot is back; the text saved: nothing
+    strip.row.mouseExited(with: NSEvent.enterExitEvent(with: .mouseExited, location: .zero, modifierFlags: [], timestamp: 0,
+                                                       windowNumber: made[0].window.windowNumber, context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)!)
+    #expect(strip.mark(1) == .dot)
+    made[1].save()
+    #expect(strip.mark(1) == .none)
+    pixels = ink(made[0])
+    #expect(pixels.bounds(in: pixels.inRow(strip.closeFrame(1))) == nil)
+    tests.closeAll([app])
+  }
+
+  @Test func theCloseMarkFadesInOverAboutATwelfthOfASecond() async throws {
+    let made = tabs(2)
+    let strip = made[0].tabStrip
+    hover(at: tab(1, in: made[0]), in: made[0])
+    // nothing of it at once, part of it soon, all of it in a moment
+    let slot = ink(made[0]).inRow(strip.closeFrame(1))
+    let middle = NSPoint(x: slot.midX, y: slot.midY)
+    let atOnce = ink(made[0]).ink(middle.x, middle.y)
+    await tests.settle(0.06)
+    let soon = ink(made[0]).ink(middle.x, middle.y)
+    await tests.settle(0.25)
+    let whole = ink(made[0]).ink(middle.x, middle.y)
+    #expect(whole > 0.2, "the × is not drawn: \(whole)")
+    #expect(atOnce < whole * 0.5, "the × is there at once: \(atOnce) of \(whole)")
+    #expect(soon > whole * 0.05 && soon < whole * 0.95, "after 0.06 s the × is \(soon) of \(whole)")
+    tests.closeAll([app])
+  }
+
+  @Test func theCloseMarkClosesOnMouseUpOverItAndADragFromItClosesNothing() async throws {
+    let made = tabs(3)
+    let person = WindowTabsTests.Person()
+    made.forEach { tests.listen($0, as: person) }
+    let strip = made[0].tabStrip
+    let slot = strip.closeFrame(2)
+    let onMark = strip.convert(NSPoint(x: slot.midX, y: slot.midY), to: nil)
+    let onName = strip.convert(NSPoint(x: slot.minX - 20, y: slot.midY), to: nil)
+    let square = ink(made[0]).inRow(slot)
+    let centre = NSPoint(x: square.midX, y: square.midY)
+    let edge = ink(made[0]).inRow(NSRect(x: slot.minX + 1, y: slot.midY - 0.5, width: 1, height: 1)).origin
+    hover(at: onName, in: made[0])
+    await tests.settle(0.3)
+    let overTheName = ink(made[0])
+    let wash = overTheName.ink(edge.x, edge.y), inkOfMark = overTheName.ink(centre.x, centre.y)
+    // the pointer on the × itself: a faint round background behind it
+    hover(at: onMark, in: made[0])
+    await tests.settle(0.2)
+    let onIt = ink(made[0]).ink(edge.x, edge.y)
+    #expect(onIt > wash + 0.04, "behind the ×: \(onIt) against \(wash) with the pointer on the name")
+    // pressed: the × dims
+    send(.leftMouseDown, at: onMark, to: made[0])
+    #expect(ink(made[0]).ink(centre.x, centre.y) < inkOfMark * 0.8)
+    // dragged away and let go elsewhere: nothing closes, nothing is chosen, the tabs are as they were
+    let away = NSPoint(x: onMark.x + 150, y: onMark.y - 120)
+    send(.leftMouseDragged, at: away, to: made[0])
+    send(.leftMouseUp, at: away, to: made[0])
+    #expect(person.asked.isEmpty && chosen.tabs.isEmpty)
+    #expect(app.controllers.count == 3 && tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md", "note 3.md"])
+    // pressed on it and let go on it: the tab closes (a saved file closes at once)
+    hover(at: onMark, in: made[0])
+    click(at: onMark, in: made[0])
+    #expect(person.asked.isEmpty)
+    #expect(app.controllers.count == 2 && tests.names(tests.tabs(of: made[0])) == ["note 1.md", "note 2.md"])
+    tests.closeAll([app])
+  }
+
+  @Test func aTabIsAsWideSavedAsUnsaved() async throws {
+    let made = tabs(3)
+    let strip = made[0].tabStrip
+    let widths = strip.frames.map(\.width), natural = strip.frames.indices.map { strip.naturalWidth($0) }
+    made[2].textView.insertText("More. ", replacementRange: NSRange(location: 0, length: 0))
+    await tests.settle()
+    #expect(strip.items.map(\.isEdited) == [false, false, true])
+    #expect(strip.frames.indices.map { strip.naturalWidth($0) } == natural)
+    #expect(strip.frames.map(\.width) == widths)
+    made[2].save()
+    #expect(strip.frames.map(\.width) == widths)
+    tests.closeAll([app])
+  }
+
   @Test func mergeAllWindowsWaitsForADocumentWindowInFront() throws {
     _ = (tests.window(tests.file("one.md")), tests.window(tests.file("two.md")))
     let item = try #require(tests.menu("Window").items.first { $0.action == #selector(WriteMDApp.mergeAllWindowsAction(_:)) })
@@ -689,6 +919,46 @@ import Testing
     #expect(selected.windows.count == 1 && selected.windows.first !== current)
     #expect(group.windows.contains(current))
     #expect(chosen.tabs.isEmpty)
+    tests.closeAll([app])
+  }
+  // MARK: the look, as Prokop's tabs
+
+  @Test func theSelectedTabIsRaisedAndShowsItsCloseMarkTheOthersOnlyUnderThePointer() async throws {
+    let made = tabs(3)
+    let strip = made[0].tabStrip
+    let pixels = ink(made[0])
+    // a blank point low in each pill, under the name: the selected tab has a surface there, the others none
+    func blank(_ index: Int) -> CGFloat {
+      let pill = pixels.inRow(strip.shownFrame(index))
+      return pixels.ink(pill.minX + 4, pill.minY + 2)
+    }
+    #expect(strip.selected == 0)
+    #expect(blank(0) > blank(1) + 0.04, "the selected tab is not raised: \(blank(0)) against \(blank(1))")
+    #expect(blank(1) < 0.01 && blank(2) < 0.01)
+    // its × shows without the pointer; the others' places are empty
+    #expect(strip.mark(0) == .close && strip.mark(1) == .none && strip.mark(2) == .none)
+    #expect(pixels.bounds(in: pixels.inRow(strip.closeFrame(0))) != nil)
+    #expect(pixels.bounds(in: pixels.inRow(strip.closeFrame(1))) == nil)
+    // the selected tab's name is of medium weight, the others regular
+    let selectedFont = strip.title(0).attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+    let otherFont = strip.title(1).attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+    #expect(selectedFont?.fontDescriptor.object(forKey: .traits) != nil)
+    #expect((selectedFont.map { NSFontManager.shared.weight(of: $0) } ?? 0) > (otherFont.map { NSFontManager.shared.weight(of: $0) } ?? 0))
+    tests.closeAll([app])
+  }
+
+  @Test func namesStartAtTheTabsLeftAndKeepTheirStart() throws {
+    let made = tabs(3, width: 1200, name: { $0 == 1 ? "old-home-project-MEMORY-and-more-words.md" : "n\($0).md" })
+    let strip = made[0].tabStrip
+    let pixels = ink(made[0])
+    // the name begins right after the padding: no hole before it
+    let pill = strip.shownFrame(1)
+    let name = try #require(pixels.bounds(in: nameAreas(1, of: strip)[0]))
+    #expect(name.minX - pixels.inRow(pill).minX <= TabStripView.leadingPadding + 1.5, "the name starts \(name.minX - pixels.inRow(pill).minX) points into its tab")
+    // too long for the most width: its start kept, its end cut
+    #expect(strip.frames[1].width == TabStripView.maximumPillWidth)
+    let style = strip.title(1).attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+    #expect(style?.lineBreakMode == .byTruncatingTail && style?.alignment == .left)
     tests.closeAll([app])
   }
 }

@@ -1173,6 +1173,9 @@ open class MarkdownTextView: VimTextView {
   public var storePictures: (([PictureSource], @escaping @MainActor ([String]) -> Void) -> Bool)?
   /// Opens Markdown and text files dropped on the editor, each as ⌘O would. Without it they are AppKit's.
   public var openDocuments: (([URL]) -> Void)?
+  /// Links files dragged from the app's Files view where they are dropped: handed the files, it gives the Markdown of
+  /// each (a link to the file), or nothing to link none. Without it they are AppKit's.
+  public var linkFiles: (([URL]) -> [String])?
   /// Whether pictures pasted or dropped are still being written, their links not yet put in.
   public var isWritingPictures: Bool { !pendingPictures.isEmpty }
 
@@ -1252,6 +1255,7 @@ open class MarkdownTextView: VimTextView {
   private struct DropPlan {
     var documents: [URL]
     var pictures: [PictureSource]
+    var links: [URL]
     var webAddress: URL?
   }
 
@@ -1260,10 +1264,11 @@ open class MarkdownTextView: VimTextView {
     let content = PastedContent(pasteboard)
     let documents = openDocuments == nil ? [] : content.documents
     let pictures = storePictures == nil ? [] : content.droppedPictures(from: pasteboard)
+    let links = linkFiles == nil ? [] : content.linkedFiles
     // a picture's web address alone, dragged from a browser: linked, and nothing downloaded
     let webAddress = content.hasFiles || content.pictureData != nil ? nil : content.webAddress
-    guard !documents.isEmpty || !pictures.isEmpty || webAddress != nil else { return nil }
-    return DropPlan(documents: documents, pictures: pictures, webAddress: webAddress)
+    guard !documents.isEmpty || !pictures.isEmpty || !links.isEmpty || webAddress != nil else { return nil }
+    return DropPlan(documents: documents, pictures: pictures, links: links, webAddress: webAddress)
   }
 
   /// Whether a drop of what `pasteboard` holds is one the editor takes itself: pictures, Markdown files, a web address.
@@ -1279,6 +1284,14 @@ open class MarkdownTextView: VimTextView {
     let at = NSRange(location: min(location ?? selectedRange().location, (string as NSString).length), length: 0)
     var taken = false
     if !plan.pictures.isEmpty { taken = writePictures(plan.pictures, at: at, onLinesOfTheirOwn: true) }
+    // files from the app's Files view: linked where they are dropped, in the line
+    if !plan.links.isEmpty, let linkFiles {
+      let links = linkFiles(plan.links)
+      if !links.isEmpty {
+        put(links, at: at, onLinesOfTheirOwn: false)
+        taken = true
+      }
+    }
     if let address = plan.webAddress {
       let target = address.absoluteString
       put(["![](\(target.contains("(") || target.contains(")") ? "<\(target)>" : target))"], at: at, onLinesOfTheirOwn: true)
