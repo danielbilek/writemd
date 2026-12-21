@@ -534,6 +534,45 @@ import VimMode
     }
   }
 
+  /// Vim's command line takes a line's height from the foot of the pane as it opens, and gives it back as it closes:
+  /// the caret's line is in the middle of the pane that is left, straight away, not only after the next key.
+  @Test func vimsCommandLineKeepsTheCaretsLineInTheMiddleAsItOpensAndCloses() async throws {
+    await openLong()
+    await tests.choose("Typewriter Mode")
+    controller.toggleVim()
+    defer { controller.toggleVim() }
+    view.setSelectedRange(NSRange(location: (view.string as NSString).range(of: "Section 5").location, length: 0))
+    type("jj")
+    #expect(abs(caretOffCentre()) <= 1, "before the command line opens")
+    let height = clip.bounds.height
+    type(":")
+    await tests.settle(0.1)
+    #expect(controller.vimBarForTests.isPromptOpen)
+    #expect(clip.bounds.height < height - 10, "the command line takes room from the pane")
+    #expect(abs(caretOffCentre()) <= 1, "the caret's line is \(caretOffCentre()) points from the middle with the command line open")
+    // Escape in the command line closes it
+    let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                  windowNumber: controller.window.windowNumber, context: nil, characters: "\u{1B}",
+                                  charactersIgnoringModifiers: "\u{1B}", isARepeat: false, keyCode: 53)!
+    (controller.window.firstResponder as? NSResponder)?.keyDown(with: escape)
+    await tests.settle(0.1)
+    #expect(!controller.vimBarForTests.isPromptOpen)
+    #expect(abs(clip.bounds.height - height) < 0.5)
+    #expect(abs(caretOffCentre()) <= 1, "the caret's line is \(caretOffCentre()) points from the middle once the command line closed")
+
+    // scrolled away with the mouse, the pane stays where it was scrolled to when the command line opens
+    let away = NSPoint(x: clip.bounds.minX, y: clip.bounds.minY + 600)
+    clip.scroll(to: away)
+    view.enclosingScrollView!.reflectScrolledClipView(clip)
+    await tests.settle(0.2)
+    type(":")
+    await tests.settle(0.1)
+    #expect(controller.vimBarForTests.isPromptOpen)
+    #expect(abs(clip.bounds.minY - away.y) < 0.5, "the pane moved from \(away.y) to \(clip.bounds.minY)")
+    (controller.window.firstResponder as? NSResponder)?.keyDown(with: escape)
+    await tests.settle(0.1)
+  }
+
   @Test func theCurrentMatchStaysReadableInADimmedBlock() async throws {
     controller.open(path: tests.file("blocks.md", Self.blocks))
     let find = controller.find

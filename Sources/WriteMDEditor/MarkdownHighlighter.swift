@@ -362,7 +362,8 @@ nonisolated public enum MarkdownHighlighter {
       }
       // === or --- under a paragraph
       if let level = setextLevel(text, from: p, to: end), let previous, previous.kind == .paragraph,
-         previous.quoteDepth == line.quoteDepth, !line.startsItem {
+         previous.quoteDepth == line.quoteDepth, !line.startsItem,
+         underlinesParagraph(lines, column: p - whole.location, quoteDepth: line.quoteDepth, inList: state.inList) {
         line.kind = .setextUnderline(level)
         line.marks.append(NSRange(location: p, length: end - p))
         var i = lines.count - 1
@@ -452,6 +453,21 @@ nonisolated public enum MarkdownHighlighter {
       i += 1
     }
     return count >= 3
+  }
+
+  /// Whether a `===` or `---` whose text starts at `column` of its line is in the same block as the paragraph above it,
+  /// the last of `lines`, and so makes it a heading, as CommonMark reads it. An underline is never read on lazily: under
+  /// a quote's line, or a line read on into it, it is outside the quote; under a list item's text it is in the item only
+  /// when indented as far as the item's text is. Otherwise a `---` is a rule and a `===` is text.
+  private static func underlinesParagraph(_ lines: [MarkdownLine], column: Int, quoteDepth: Int, inList: Bool) -> Bool {
+    // the paragraph's first line: back over the lines read on lazily into a quote, up to the line an item starts on
+    var first = lines.count - 1
+    while first > 0, !lines[first].startsItem, lines[first - 1].kind == .paragraph,
+          lines[first - 1].quoteDepth >= lines[first].quoteDepth { first -= 1 }
+    let opening = lines[first]
+    guard opening.quoteDepth == quoteDepth else { return false }
+    guard opening.startsItem || inList else { return true }
+    return column >= opening.contentStart - opening.range.location
   }
 
   private static func setextLevel(_ text: NSString, from: Int, to: Int) -> Int? {

@@ -690,6 +690,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     var zoomed = palette
     zoomed.theme.fontSize = palette.theme.fontSize * scale
     zoomed.theme.contentWidth = text * scale + (width - text)
+    zoomed.zoom = CGFloat(scale)
     return zoomed
   }
 

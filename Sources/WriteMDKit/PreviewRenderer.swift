@@ -641,7 +641,7 @@ struct PreviewRenderer {
     switch images.state(of: url) {
     case .loaded(let image):
       let attachment = NSTextAttachment()
-      attachment.attachmentCell = PreviewImageCell(image: image, border: palette.border)
+      attachment.attachmentCell = PreviewImageCell(image: image, border: palette.border, zoom: palette.zoom)
       // a picture with words for it stands on a line of its own
       let own = !alt.isEmpty
       if own, out.length > 0, !out.string.hasSuffix("\u{2028}"), !out.string.hasSuffix("\t") { out.append(NSAttributedString(string: "\u{2028}", attributes: [.font: font(size)])) }
@@ -811,12 +811,15 @@ final class PreviewSource {
 final class PreviewImageCell: NSTextAttachmentCell {
   let picture: NSImage
   let border: NSColor
+  /// The text's zoom: a picture is drawn as many times its own size as the words are, up to the column's width.
+  let zoom: CGFloat
   /// The column's width, set by the view before it lays the text out.
   nonisolated(unsafe) static var maxWidth: CGFloat = 720
 
-  init(image: NSImage, border: NSColor) {
+  init(image: NSImage, border: NSColor, zoom: CGFloat = 1) {
     picture = image
     self.border = border
+    self.zoom = zoom
     super.init()
   }
   required init(coder: NSCoder) { fatalError() }
@@ -824,7 +827,7 @@ final class PreviewImageCell: NSTextAttachmentCell {
   override nonisolated func cellSize() -> NSSize {
     let natural = picture.size
     guard natural.width > 0, natural.height > 0 else { return .zero }
-    let scale = min(1, Self.maxWidth / natural.width)
+    let scale = min(zoom, Self.maxWidth / natural.width)
     return NSSize(width: (natural.width * scale).rounded(), height: (natural.height * scale).rounded())
   }
 
