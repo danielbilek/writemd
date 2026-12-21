@@ -115,6 +115,18 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       failures.append("KaTeX did not make a formula")
     }
     if Settings(json: nil).appearanceProfiles.count != 1 { failures.append("the default settings are wrong") }
+    // one tiny diagram, drawn by the Mermaid the app carries
+    var diagram: MermaidResult?
+    let look = Mermaid.look(for: Palette(theme: .light, resolvedTheme: .light))
+    MermaidEngine.shared.draw([MermaidKey(code: "flowchart LR\n  A --> B", look: look)], timeout: 20) { diagram = $0.values.first }
+    let drawBy = Date(timeIntervalSinceNow: 20)
+    while diagram == nil, Date() < drawBy { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    switch diagram {
+    case .drawn(let made)?:
+      if !made.svg.contains("<svg") || made.image.size.width <= 0 { failures.append("the diagram was drawn empty") }
+    case .failed(let message)?: failures.append("the diagram was not drawn: \(message)")
+    case nil: failures.append("the diagram was not drawn in 20 seconds")
+    }
     // what a person does first: a window, a file opened, a moment for the corrections, a change, a save
     _ = NSApplication.shared
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-self-test-\(UUID().uuidString)")

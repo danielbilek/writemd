@@ -229,6 +229,8 @@ nonisolated struct HTMLLook {
       ("hr", "hr", "border: 0; border-top: 1px solid \(Self.css(palette.borderStrong)); margin: 1.8em 0;"),
       ("img", "img", "max-width: 100%; height: auto; border: 1px solid \(lines); border-radius: 10px; vertical-align: middle;"),
       ("img.block", "img.block", "display: block; margin: 0.3em 0;"),
+      ("figure.mermaid", "figure.mermaid", "margin: 0.8em 0; padding: 16px 19px; background: \(Self.css(palette.bgElevated)); border: 1px solid \(lines); "
+        + "border-radius: 10px; overflow-x: auto; text-align: center;"),
       ("toc ul", "nav.toc ul", "list-style: none; margin: 0; padding-left: 1.2em;"),
       ("toc ul.top", "nav.toc > ul", "padding-left: 0; margin: 0.6em 0;"),
       ("section.footnotes", "section.footnotes", "margin-top: 1.8em;"),
@@ -256,7 +258,7 @@ nonisolated struct HTMLLook {
   /// The style sheet of a file: the rules, and on paper the page's own margins with no column.
   var sheet: String {
     var out = rules.map { "\($0.selector) { \($0.css) }" }.joined(separator: "\n")
-    out += "\nh1, h2, h3, h4, h5, h6 { break-after: avoid; }\npre, blockquote, aside, tr, img { break-inside: avoid; }"
+    out += "\nh1, h2, h3, h4, h5, h6 { break-after: avoid; }\npre, blockquote, aside, tr, img, figure { break-inside: avoid; }"
     out += "\n@media print { article { max-width: none; padding: 0; } }"
     return out
   }
@@ -329,6 +331,8 @@ nonisolated final class HTMLWriter {
   /// KaTeX could not make was written as its TeX.
   private var mathHTML = ""
   private var mathErrors = false
+  /// How many diagrams have been written, which names each one.
+  private var diagrams = 0
 
   init(parsed: PreviewRenderer.Parsed, palette: Palette, styling: HTMLStyling, pictures: HTMLPictures, clip: HTMLClip? = nil) {
     self.parsed = parsed
@@ -468,7 +472,13 @@ nonisolated final class HTMLWriter {
     case .code(let language):
       var code = block.pieces.map(\.text).joined()
       if code.hasSuffix("\n") { code.removeLast() }
-      writeCode(code, language: language, block: number)
+      if Mermaid.isDiagram(language), case .drawn(let diagram)? = pictures.images?.diagrams.results[code] {
+        // the diagram as the SVG Mermaid drew, in the page: no script, and a name of its own for each one shown
+        diagrams += 1
+        out += "<figure class=\"mermaid\"\(style(["figure.mermaid"]))>\(diagram.svg(named: "mermaid-\(diagrams)"))</figure>\n"
+      } else {
+        writeCode(code, language: language, block: number)
+      }
     case .heading(let level):
       let heading = headingIDs[number].map { " id=\"\(Self.escape($0, quotes: true))\"" } ?? id
       out += "<h\(level)\(heading)\(style(["h\(level)"]))>"
@@ -1118,9 +1128,13 @@ extension DocumentWindowController {
       images.whenRead(timeout: timeout) {
         images.onChange = {}
         guard job.isLive else { return }
-        var ready = renderer
-        ready.frozen = images.snapshot()
-        done(ready, made.0)
+        // the diagrams are drawn in the same look, and waited for as the pictures are
+        MermaidEngine.shared.drawn(in: made.0, palette: renderer.palette, timeout: timeout) { diagrams in
+          guard job.isLive else { return }
+          var ready = renderer
+          ready.frozen = images.snapshot().with(diagrams)
+          done(ready, made.0)
+        }
       }
     })
   }
@@ -1204,7 +1218,7 @@ extension DocumentWindowController {
       // and the selection found in it; nothing of the preview is asked for, so it is not set again
       var renderer = PreviewRenderer(palette: palette, images: preview.readPictures, folder: documentFolder)
       renderer.origins = PreviewOrigins()
-      renderer.frozen = preview.readPictures.asDrawn()
+      renderer.frozen = preview.readPictures.asDrawn().with(preview.drawnDiagrams)
       let markdown = preview.renderedMarkdown
       let wanted = preview.textView.selectedRange()
       away(job, renderer, { renderer -> CopyMade in

@@ -253,6 +253,7 @@ public final class PreviewView: NSView, NSTextViewDelegate {
   private let storage = NSTextStorage()
   private let layout = PreviewLayoutManager()
   private let images = PreviewImages()
+  private let diagrams = PreviewDiagrams()
   private var markdown = ""
   private var palette: Palette?
   private var folder: URL?
@@ -299,6 +300,7 @@ public final class PreviewView: NSView, NSTextViewDelegate {
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
     ])
     images.onChange = { [weak self] in self?.setNeedsRender() }
+    diagrams.onChange = { [weak self] in self?.setNeedsRender() }
   }
   public required init?(coder: NSCoder) { fatalError() }
 
@@ -328,8 +330,12 @@ public final class PreviewView: NSView, NSTextViewDelegate {
     textView.selectedTextAttributes = [.backgroundColor: palette.selection]
     let offset = scrollView.contentView.bounds.origin
     images.beginRendering()
-    storage.setAttributedString(PreviewRenderer(palette: palette, images: images, folder: folder).render(markdown))
+    diagrams.beginRendering()
+    var renderer = PreviewRenderer(palette: palette, images: images, folder: folder)
+    renderer.diagrams = diagrams
+    storage.setAttributedString(renderer.render(markdown))
     images.endRendering()
+    diagrams.endRendering()
     renderedMarkdown = markdown
     scrollView.contentView.scroll(to: offset)
     scrollView.reflectScrolledClipView(scrollView.contentView)
@@ -369,6 +375,8 @@ public final class PreviewView: NSView, NSTextViewDelegate {
 
   /// The pictures it has read, which printing starts from.
   var readPictures: PreviewImages { images }
+  /// The diagrams as the last rendering showed them, by their text.
+  var drawnDiagrams: MermaidDrawn { diagrams.drawnLast }
 
   /// For tests: the page as it is set, and its pictures.
   var rendered: NSAttributedString { storage }

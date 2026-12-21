@@ -1,12 +1,14 @@
 /* The files the app carries with it: highlight.js, for the colours of code, GitHub's table of emoji shortcodes, and
-   KaTeX (its script, its style sheet and its fonts, in the folder `katex`), for math.
+   KaTeX (its script, its style sheet and its fonts, in the folder `katex`), for math, and Mermaid, which draws
+   diagrams.
 
    They are looked for here, not through Swift's own `Bundle.module`. That looks in places that depend on the version
    of the tools the app was built with, and stops the app when it finds nothing: 2.0.0 as GitHub's machine built it
    looked beside the app's folders, not in its Resources, and closed itself the first time a text was checked. Built
    on the Mac it was tried on, the same code found them in the build's own folder, so nothing showed.
 
-   A file that is not found is nil, and what needed it does without: no colours in code, shortcodes left as written. */
+   A file that is not found is nil, and what needed it does without: no colours in code, shortcodes left as written,
+   diagrams shown as their code. */
 import Foundation
 
 nonisolated enum AppResources {
@@ -50,7 +52,7 @@ nonisolated enum AppResources {
 
   /// The files the app cannot do its work without. Empty when all are there.
   static var missing: [String] {
-    (["highlight.min.js", "katex/katex.min.js", "katex/katex.min.css"] + MathTeX.fontFiles.map { "katex/fonts/\($0)" })
+    (["highlight.min.js", "mermaid.min.js", "katex/katex.min.js", "katex/katex.min.css"] + MathTeX.fontFiles.map { "katex/fonts/\($0)" })
       .filter { url($0) == nil }
   }
 }

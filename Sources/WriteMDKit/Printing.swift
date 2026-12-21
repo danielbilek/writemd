@@ -491,24 +491,28 @@ extension DocumentWindowController {
       autoreleasepool { for url in made.1 { _ = images.state(of: url) } }
       images.whenRead(timeout: timeout) {
         images.onChange = {}
-        guard let self, job.isLive else { return }
-        var ready = renderer
-        ready.frozen = images.snapshot()
-        // what the reading of a long text leaves to be let go later is let go at once
-        self.away(job, (ready, made.0), { input in
-          Handed(autoreleasepool { PrintLayout.paperText(from: input.0.render(input.1)) })
-        }, then: { [weak self] paper in
-          let limits = PrintPictureCell.Limits()
-          PrintLayout.setPictures(in: paper.value, border: palette.border, limits: limits)
-          self?.away(job, paper, { paper -> PrintLayout in
-            let layout = PrintLayout(paper: paper.value, palette: palette, limits: limits)
-            if let size { autoreleasepool { _ = layout.paginate(for: size) } }
-            return layout
-          }, then: { [weak self] layout in
-            if given == nil { self?.finishJob(job) }
-            done(PrintView(layout: layout, palette: palette, title: title))
+        guard job.isLive else { return }
+        // the diagrams in the paper's look, waited for as the pictures are
+        MermaidEngine.shared.drawn(in: made.0, palette: palette, timeout: timeout) { [weak self] diagrams in
+          guard let self, job.isLive else { return }
+          var ready = renderer
+          ready.frozen = images.snapshot().with(diagrams)
+          // what the reading of a long text leaves to be let go later is let go at once
+          self.away(job, (ready, made.0), { input in
+            Handed(autoreleasepool { PrintLayout.paperText(from: input.0.render(input.1)) })
+          }, then: { [weak self] paper in
+            let limits = PrintPictureCell.Limits()
+            PrintLayout.setPictures(in: paper.value, border: palette.border, limits: limits)
+            self?.away(job, paper, { paper -> PrintLayout in
+              let layout = PrintLayout(paper: paper.value, palette: palette, limits: limits)
+              if let size { autoreleasepool { _ = layout.paginate(for: size) } }
+              return layout
+            }, then: { [weak self] layout in
+              if given == nil { self?.finishJob(job) }
+              done(PrintView(layout: layout, palette: palette, title: title))
+            })
           })
-        })
+        }
       }
     })
   }
