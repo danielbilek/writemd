@@ -117,6 +117,8 @@ public struct Palette: Equatable {
   var seenFooter: RGB
   /// The background as it is seen behind the text: the colour chosen over the picture or the glass behind it.
   var seenBackground: RGB
+  /// How many times the profile's own size the text is drawn at: the window's zoom, which the preview's pictures follow.
+  var zoom: CGFloat = 1
 
   /// `color` as it is, or moved towards black or white until it can be read in the status bar.
   func onFooter(_ color: NSColor) -> NSColor {

@@ -111,6 +111,47 @@ import WriteMDEditor
                          NSSize(width: 44, height: 34)])
   }
 
+  /// The sizes the preview lays its pictures out at, in points, in the order of the text.
+  var drawnPictures: [NSSize] {
+    let text = controller.preview.textView
+    guard let layout = text.layoutManager, let container = text.textContainer, let storage = text.textStorage else { return [] }
+    layout.ensureLayout(for: container)
+    var sizes: [NSSize] = []
+    storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, range, _ in
+      guard (value as? NSTextAttachment)?.attachmentCell is PreviewImageCell else { return }
+      let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      sizes.append(layout.attachmentSize(forGlyphAt: glyphs.location))
+    }
+    return sizes
+  }
+
+  /// ⌘+ makes the preview's pictures bigger with its words, and ⌘0 brings them back; a picture wider than the column
+  /// still fits it.
+  @Test func picturesGrowAndShrinkWithTheTextsZoom() async throws {
+    try Self.png(folder.appendingPathComponent("small.png"), width: 200, height: 100)
+    try Self.png(folder.appendingPathComponent("wide.png"), width: 4000, height: 400)
+    let path = file("zoom.md", "# Pictures\n\n![small](small.png)\n\n![wide](wide.png)\n")
+    controller.window.setContentSize(NSSize(width: 1000, height: 700))
+    controller.togglePreview()
+    #expect(controller.open(path: path))
+    #expect(await wait { drawnPictures.count == 2 }, "the preview shows \(drawnPictures.count) of the 2 pictures")
+    let normal = drawnPictures
+    #expect(normal.first == NSSize(width: 200, height: 100))
+    let column = PreviewImageCell.maxWidth
+    #expect(abs(normal[1].width - column) <= 1, "the wide picture is \(normal[1].width) wide in a column of \(column)")
+
+    store.setTextZoom(150)
+    await settle(0.3)
+    let zoomed = drawnPictures
+    #expect(zoomed.first == NSSize(width: 300, height: 150), "at 150% the small picture is \(String(describing: zoomed.first))")
+    let wider = PreviewImageCell.maxWidth
+    #expect(zoomed.count == 2 && abs(zoomed[1].width - wider) <= 1, "the wide picture is \(zoomed.last?.width ?? 0) wide in a column of \(wider)")
+
+    store.setTextZoom(100)
+    await settle(0.3)
+    #expect(drawnPictures == normal)
+  }
+
   @Test func anUntitledTextLeavesRelativePathsUnresolved() async throws {
     // the folder the tests run in has a picture of the name, which an untitled text must not find
     let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
