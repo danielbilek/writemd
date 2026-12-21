@@ -215,6 +215,8 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     fieldBox.layer?.cornerCurve = .continuous
     let row = NSStackView(views: [field, caseButton, regexButton])
     row.spacing = 0
+    // the field's own padding reaches past its alignment: room so that its edge does not meet Aa's
+    row.setCustomSpacing(4, after: field)
     row.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 2)
     row.translatesAutoresizingMaskIntoConstraints = false
     fieldBox.addSubview(row)

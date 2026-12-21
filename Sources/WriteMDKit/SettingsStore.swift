@@ -62,7 +62,7 @@ public final class SettingsStore {
   /// The same as a set: a folder's lookup does not walk the list.
   private var expanded: Set<String> = []
   static let keptExpandedFolders = 5_000
-  public static let outlineWidthRange = 150.0...320.0, defaultOutlineWidth = 190.0
+  public static let outlineWidthRange = 200.0...360.0, defaultOutlineWidth = 220.0
   /// View > Focus Mode and View > Typewriter Mode, in every window: the app's, as the outline is. Off until chosen.
   public private(set) var focusMode: Bool
   public private(set) var typewriterMode: Bool
@@ -254,7 +254,8 @@ public final class SettingsStore {
     NotificationCenter.default.post(name: Self.didChange, object: self)
   }
 
-  /// A width between 150 and 320 points, whole; the default for what is not a number.
+  /// A width between 200 and 360 points, whole; the default for what is not a number. The sidebar has three views
+  /// side by side in its switch, which need 200: a width kept from before (150 at the least) opens at 200.
   static func outlineWidth(_ value: Double) -> Double {
     guard value.isFinite else { return defaultOutlineWidth }
     return min(outlineWidthRange.upperBound, max(outlineWidthRange.lowerBound, value.rounded()))

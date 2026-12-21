@@ -108,6 +108,26 @@ import Testing
     try await tests.type("gondola")
     await tests.found("No results")
     _ = try shot("7-no-results.png")
+
+    // the narrowest sidebar, 200 points, in each profile and at the largest zoom (which the sidebar ignores)
+    tests.store.setOutlineWidth(SettingsStore.outlineWidthRange.lowerBound)
+    try await tests.type("tram")
+    await tests.found("9 results in 5 files")
+    await tests.settle(0.3)
+    _ = try shot("8-narrowest-dark.png")
+    try tests.store.mutate(.activeProfileCustomTheme(.light))
+    try tests.store.mutate(.activeProfileTheme(.light))
+    await tests.settle(0.5)
+    _ = try shot("9-narrowest-light.png")
+    try tests.store.mutate(.activeProfileTheme(.dark))
+    try tests.store.mutate(.activeProfileCustomTheme(pictured))
+    await tests.settle(0.8)
+    _ = try shot("10-narrowest-picture.png")
+    try tests.store.mutate(.activeProfileCustomTheme(.dark))
+    tests.store.setTextZoom(SettingsStore.textZoomRange.upperBound)
+    await tests.settle(0.8)
+    _ = try shot("11-narrowest-zoom-300.png")
+    tests.store.setTextZoom(100)
     NSApp.appearance = nil
   }
 }

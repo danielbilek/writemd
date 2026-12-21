@@ -563,6 +563,55 @@ import Testing
     #expect(toggle("Match Case")?.accessibilityValue() as? Bool == false)
   }
 
+  /// At the narrowest sidebar, 200 points, the switch's three names and the search's field with its two toggles fit
+  /// without touching, in a dark, a light and a picture profile and at the largest zoom (which the sidebar ignores).
+  @Test func atTheNarrowestSidebarTheSwitchAndTheFieldFitInEveryProfileAndZoom() async throws {
+    fixture()
+    controller.window.setContentSize(NSSize(width: 1000, height: 600))
+    store.setOutlineWidth(SettingsStore.outlineWidthRange.lowerBound)
+    #expect(store.outlineWidth == 200)
+    controller.open(path: make("Travel/Ideas.md", "# Ideas\n"))
+    try await type("tram")
+    await found("6 results in 4 files")
+    var pictured = CustomTheme.dark
+    pictured.backdropMode = .clear
+    pictured.backgroundOpacity = 0.45
+    pictured.backgroundMedia = BackgroundMedia(id: "dusk", name: "dusk.png", path: try FindProofTests.dusk(in: root).path, kind: .image)
+    for (name, theme, zoom) in [("dark", CustomTheme.dark, 100), ("light", CustomTheme.light, 100), ("picture", pictured, 100), ("dark", CustomTheme.dark, SettingsStore.textZoomRange.upperBound)] {
+      try store.mutate(.activeProfileCustomTheme(theme))
+      store.setTextZoom(zoom)
+      await settle(0.3)
+      controller.window.contentView?.layoutSubtreeIfNeeded()
+      let field = try #require(self.field, "\(name)")
+      let column = try #require(field.superview?.superview?.superview)
+      #expect(column.frame.width == 200, "\(name) at \(zoom)%")
+      let buttons = Self.views(NSButton.self, in: controller) { ["Outline", "Files", "Search"].contains($0.accessibilityLabel() ?? "") }
+      #expect(buttons.count == 3)
+      for button in buttons {
+        let frame = button.convert(button.bounds, to: column)
+        let title = button.attributedTitle.size().width
+        // the name with room around it, inside the column
+        #expect(title + 8 <= frame.width, "\(button.title) is crowded in \(name) at \(zoom)%: \(title) in \(frame.width)")
+        #expect(column.bounds.contains(frame), "\(button.title) is cut off in \(name)")
+      }
+      for (index, one) in buttons.enumerated() {
+        for other in buttons[(index + 1)...] {
+          #expect(!one.convert(one.bounds, to: column).intersects(other.convert(other.bounds, to: column)))
+        }
+      }
+      // the field keeps room to type in, and its two toggles are inside its box
+      let box = try #require(field.superview?.superview)
+      #expect(field.frame.width >= 100, "the field is \(field.frame.width) wide in \(name)")
+      for label in ["Match Case", "Regular Expression"] {
+        let toggle = try #require(self.toggle(label))
+        #expect(box.bounds.contains(toggle.convert(toggle.bounds, to: box)), "\(label) is cut off in \(name)")
+        #expect(!toggle.convert(toggle.bounds, to: box).intersects(field.convert(field.bounds, to: box)),
+                "\(label) at \(toggle.convert(toggle.bounds, to: box)) over the field at \(field.convert(field.bounds, to: box)) in \(name)")
+      }
+    }
+    store.setTextZoom(100)
+  }
+
   @Test func aNarrowWindowPutsTheSearchAsideAndTheZoomDoesNotScaleIt() async throws {
     fixture()
     controller.open(path: make("Travel/Ideas.md", "# Ideas\n"))
@@ -574,7 +623,7 @@ import Testing
     await settle()
     #expect((list?.view(atColumn: 0, row: 1, makeIfNecessary: true) as? NSTableCellView)?.textField?.font?.pointSize == font)
     store.setTextZoom(100)
-    controller.window.setContentSize(NSSize(width: 520, height: 600))
+    controller.window.setContentSize(NSSize(width: 579, height: 600))
     await settle()
     #expect(field == nil, "the search stayed in a window too narrow for it")
     controller.window.setContentSize(NSSize(width: 900, height: 600))

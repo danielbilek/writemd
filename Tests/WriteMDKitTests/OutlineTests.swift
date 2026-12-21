@@ -418,22 +418,42 @@ import Testing
 
   // MARK: its size and place
 
-  @Test func draggingTheEdgeResizesItBetween150And320AndEveryWindowKeepsTheWidth() async throws {
+  /// 220 points on a fresh install, between 200 and 360 when dragged (150 to 320, 190 at first, before the sidebar
+  /// had three views).
+  @Test func draggingTheEdgeResizesItBetween200And360AndEveryWindowKeepsTheWidth() async throws {
     let other = app.newWindow(visibly: false)
+    controller.window.setContentSize(NSSize(width: 1000, height: 600))
+    other.window.setContentSize(NSSize(width: 1000, height: 600))
     await showOutline()
     let column = try #require(Self.column(in: controller))
-    #expect(column.frame.width == 190)
-    await drag(edgeBy: 60)
-    #expect(column.frame.width == 250)
-    #expect(Self.column(in: other)?.frame.width == 250)
-    await drag(edgeBy: 300)
-    #expect(column.frame.width == 320)
-    await drag(edgeBy: -400)
-    #expect(column.frame.width == 150)
-    await drag(edgeBy: 70)
     #expect(column.frame.width == 220)
+    await drag(edgeBy: 60)
+    #expect(column.frame.width == 280)
+    #expect(Self.column(in: other)?.frame.width == 280)
+    await drag(edgeBy: 300)
+    #expect(column.frame.width == 360)
+    await drag(edgeBy: -400)
+    #expect(column.frame.width == 200)
+    await drag(edgeBy: 70)
+    #expect(column.frame.width == 270)
     let next = WriteMDApp(store: SettingsStore(fileURL: store.fileURL)).newWindow(visibly: false)
-    #expect(Self.column(in: next)?.frame.width == 220)
+    #expect(Self.column(in: next)?.frame.width == 270)
+  }
+
+  /// A width kept before the limits were raised: one below 200 opens at 200, one above the old 320 stays.
+  @Test func aKeptWidthBelowTheMinimumOpensAtTheMinimum() async throws {
+    for (saved, opens) in [(150.0, 200.0), (190, 200), (340, 340), (400, 360)] {
+      let url = FileManager.default.temporaryDirectory.appendingPathComponent("writemd-\(UUID().uuidString)/config.json")
+      try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try #"{"outlineShown": true, "outlineWidth": \#(saved)}"#.write(to: url, atomically: true, encoding: .utf8)
+      let kept = SettingsStore(fileURL: url)
+      #expect(kept.outlineWidth == opens, "saved \(saved)")
+      let window = WriteMDApp(store: kept).newWindow(visibly: false)
+      window.window.setContentSize(NSSize(width: 1000, height: 600))
+      window.open(path: file("kept.md", Self.headings))
+      await settle()
+      #expect(Self.column(in: window)?.frame.width == CGFloat(opens), "saved \(saved)")
+    }
   }
 
   @Test func inANarrowWindowTheEdgeStopsWhereTheTextKeepsItsRoom() async throws {
@@ -445,6 +465,16 @@ import Testing
     #expect(column.frame.width == 240)
     let pane = controller.textView.enclosingScrollView!
     #expect(pane.frame.width >= 360)
+    // at the narrowest, 200 points: shown while the text keeps its 360, aside one point narrower
+    await drag(edgeBy: -200)
+    #expect(column.frame.width == 200)
+    controller.window.setContentSize(NSSize(width: 560, height: 600))
+    await settle()
+    #expect(table != nil)
+    #expect(Self.column(in: controller)?.frame.width == 200)
+    controller.window.setContentSize(NSSize(width: 559, height: 600))
+    await settle()
+    #expect(table == nil)
   }
 
   @Test func zoomingTheTextDoesNotScaleTheOutline() async throws {
@@ -593,10 +623,10 @@ import Testing
     controller.open(path: file("trip.md", Self.headings))
     controller.toggleSplitView()
     await showOutline()
-    controller.window.setContentSize(NSSize(width: 190 + 720 - 1, height: 600))
+    controller.window.setContentSize(NSSize(width: 220 + 720 - 1, height: 600))
     await settle()
     #expect(table == nil)
-    controller.window.setContentSize(NSSize(width: 190 + 720, height: 600))
+    controller.window.setContentSize(NSSize(width: 220 + 720, height: 600))
     await settle()
     #expect(table != nil)
     // the narrowest pane: open Find and Replace in the editor's
@@ -632,12 +662,15 @@ import Testing
     await showOutline()
     #expect(Self.table(in: other) != nil)
     await drag(edgeBy: 200)
-    #expect(Self.column(in: controller)?.frame.width == 320)
+    #expect(Self.column(in: controller)?.frame.width == 360)
     #expect(Self.table(in: other) == nil)
     #expect(viewItem("Hide Outline") != nil)
-    other.window.setContentSize(NSSize(width: 700, height: 600))
+    other.window.setContentSize(NSSize(width: 719, height: 600))
+    await settle()
+    #expect(Self.table(in: other) == nil)
+    other.window.setContentSize(NSSize(width: 720, height: 600))
     await settle()
     #expect(Self.table(in: other) != nil)
-    #expect(Self.column(in: other)?.frame.width == 320)
+    #expect(Self.column(in: other)?.frame.width == 360)
   }
 }
