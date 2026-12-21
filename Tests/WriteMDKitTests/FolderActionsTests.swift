@@ -192,6 +192,11 @@ import Testing
     await settle(0.3)
   }
 
+  /// The windows of `window`'s tab group, in the order of their tabs.
+  func tabs(of window: DocumentWindowController) -> [DocumentWindowController] {
+    (window.window.tabGroup?.windows ?? [window.window]).compactMap { tab in app.controllers.first { $0.window === tab } }
+  }
+
   func chooseFile(_ title: String) async {
     guard let item = fileItem(title), let action = item.action else { Issue.record("File has no \(title)"); return }
     NSApp.sendAction(action, to: item.target, from: item)
@@ -298,8 +303,9 @@ import Testing
     plus.performClick(nil)
     await settle(0.3)
     #expect(fileExists("Travel/Untitled.md") && text("Travel/Untitled.md") == "")
-    // opened as a click opens it: this window has a text, so a window of its own, where its name is being renamed
+    // opened as a click opens it: a tab after the current one of this window, where its name is being renamed
     #expect(app.controllers.count == 2)
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Untitled.md"])
     let window = try #require(app.controllers.last)
     #expect(window.path == url("Travel/Untitled.md").path && window.name == "Untitled.md")
     let renaming = try #require(renameField(in: window))
@@ -310,6 +316,7 @@ import Testing
     await settle(0.3)
     let second = try #require(app.controllers.last)
     #expect(second !== window && second.name == "Untitled 2.md")
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Untitled.md", "Untitled 2.md"])   // in their order
     #expect(text("Travel/Untitled 2.md") == "")
     #expect(renameField(in: window) == nil)
     await escapeRename(in: second)
@@ -337,12 +344,28 @@ import Testing
     #expect(await wait { self.fileExists("Travel/Work/Untitled.md") })
     let window = try #require(app.controllers.last)
     #expect(window.path == url("Travel/Work/Untitled.md").path)
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Untitled.md"])
     #expect(await wait { self.renameField(in: window)?.field.stringValue == "Untitled.md" })
     await rename(to: "later.md", in: window)
     #expect(fileExists("Travel/Work/later.md"))
     // on no row: in the folder shown
     await choose("New File", from: menu(in: table))
     #expect(await wait { self.fileExists("Travel/Untitled.md") })
+  }
+
+  /// The + in an empty untitled window with a folder: the file takes that window, as an opened file does.
+  @Test func newFileFromThePlusInAnEmptyWindowOpensItThere() async throws {
+    fixture()
+    app.chooseFolder = { self.documents }
+    app.tabbingPreference = { .manual }
+    await showFiles()
+    await chooseFile("Open Folder...")
+    _ = try #require(await rows(2))
+    plusButton()?.performClick(nil)
+    await settle(0.3)
+    #expect(fileExists("Untitled.md"))
+    #expect(controller.name == "Untitled.md" && controller.path == url("Untitled.md").path)
+    #expect(app.controllers.count == 1 && tabs(of: controller).count == 1)
   }
 
   @Test func newFolderIsMadeBesideTheRowOrInsideAFoldersAndNamedInline() async throws {

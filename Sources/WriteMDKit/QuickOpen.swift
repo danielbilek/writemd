@@ -356,7 +356,8 @@ nonisolated final class QuickOpenReader: @unchecked Sendable {
   }
 }
 
-/// The palette, what it lists, and its keys. `openFile` opens a file as ⌘O does (WriteMDApp.open(path:from:visibly:)).
+/// The palette, what it lists, and its keys. `openFile` opens a file as WriteMDApp.open(path:from:visibly:how:) does:
+/// in a tab of the window in front, or in a window of its own with ⌘Return.
 final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDelegate, NSTextFieldDelegate {
   /// The palette's top is this far under the strip at the top of the window.
   static let topSpacing: CGFloat = 22
@@ -388,9 +389,9 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   private var observers: [NSObjectProtocol] = []
   private var clickMonitor: Any?
   private let store: SettingsStore
-  private let openFile: (String, DocumentWindowController?, Bool) -> DocumentWindowController?
+  private let openFile: (String, WriteMDApp.Opening, DocumentWindowController?, Bool) -> DocumentWindowController?
 
-  init(store: SettingsStore, openFile: @escaping (String, DocumentWindowController?, Bool) -> DocumentWindowController?) {
+  init(store: SettingsStore, openFile: @escaping (String, WriteMDApp.Opening, DocumentWindowController?, Bool) -> DocumentWindowController?) {
     self.store = store
     self.openFile = openFile
     super.init()
@@ -573,8 +574,8 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
     if let row { panel.table.scrollRowToVisible(row) }
   }
 
-  /// Return, or ⌘Return with `inNewWindow`: the file the highlight is on opens as ⌘O opens it, or in a window of its
-  /// own, and the palette closes. A file that cannot be read opens nothing.
+  /// Return, or ⌘Return with `inNewWindow`: the file the highlight is on opens in a tab of the window in front after
+  /// its current tab, or in a window of its own, and the palette closes. A file that cannot be read opens nothing.
   func openHighlighted(inNewWindow: Bool) {
     guard let current else { return }
     open(row: current, inNewWindow: inNewWindow)
@@ -582,10 +583,9 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
 
   func open(row: Int, inNewWindow: Bool) {
     guard rows.indices.contains(row), let file = rows[row].file else { return }
-    let from = inNewWindow ? nil : controller
     let visibly = window?.isVisible ?? false
     close()
-    openFile(file.path, from, visibly)
+    openFile(file.path, inNewWindow ? .inItsOwnWindow : .inATab, controller, visibly)
   }
 
   /// A press outside the palette closes it; the press itself goes on to what it was on. Whether it was outside.

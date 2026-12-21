@@ -257,6 +257,11 @@ import Testing
     return field.convert(field.bounds, to: nil).minX
   }
 
+  /// The windows of `window`'s tab group, in the order of their tabs.
+  func tabs(of window: DocumentWindowController) -> [DocumentWindowController] {
+    (window.window.tabGroup?.windows ?? [window.window]).compactMap { tab in app.controllers.first { $0.window === tab } }
+  }
+
   // MARK: the switch
 
   @Test func viewShowFilesShowsTheFolderInTheSidebarInsteadOfTheOutlineAndTheSwitchGoesBack() async throws {
@@ -405,48 +410,67 @@ import Testing
 
   // MARK: a click
 
-  @Test func aClickOnAFileOpensItAsCmdODoes() async throws {
+  @Test(arguments: [NSWindow.UserTabbingPreference.manual, .always])
+  func aClickOnAFileOpensItAsATabAfterTheCurrentOneWhateverTheTabSetting(preference: NSWindow.UserTabbingPreference) async throws {
     fixture()
+    app.tabbingPreference = { preference }
     controller.open(path: make("Travel/Ideas.md"))
     await showFiles()
     let table = try #require(await rows(5))
+    // a tab of the window the file was chosen in, after the tab in front; that window keeps its file
     await click(row: try #require(row("Inbox.md", in: table)), table: table)
-    // this window keeps its text: a window of its own, as ⌘O opens a second file
-    #expect(app.controllers.count == 2)
-    #expect(app.controllers.last?.name == "Inbox.md")
-    await click(row: try #require(row("Inbox.md", in: table)), table: table)
-    #expect(app.controllers.count == 2)   // shown already: brought forward, not opened twice
-    await click(row: try #require(row("Ideas.md", in: table)), modifiers: [.command], table: table)
-    #expect(app.controllers.count == 2)   // one document to a window, even asked for a new one
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Inbox.md"])
+    #expect(controller.name == "Ideas.md")
+    // files opened one after another from the same window keep their order
+    await pressTriangle(row: try #require(row("Lisbon", in: table)), in: table)
+    let open = try #require(await rows(9))
+    await click(row: try #require(row("Budget.md", in: open)), table: open)
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Inbox.md", "Budget.md"])
+    // a file a window shows already is brought forward, not opened twice
+    await click(row: try #require(row("Inbox.md", in: open)), table: open)
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Inbox.md", "Budget.md"])
+    #expect(app.controllers.count == 3)
+    #expect(app.controllers.allSatisfy { !$0.window.isVisible })
   }
 
-  @Test func commandClickAndOpenInNewWindowOpenAWindowOfTheirOwnWhateverTheTabSetting() async throws {
+  /// An empty untitled tab in front with a folder takes the file chosen in it: no second tab.
+  @Test func anEmptyUntitledTabThatHasAFolderTakesTheFileChosenInIt() async throws {
     fixture()
-    app.tabbingPreference = { .always }
+    app.tabbingPreference = { .manual }
+    controller.open(path: make("Travel/Ideas.md"))
+    await showFiles()
+    let empty = app.newTab(visibly: false, from: controller)
+    empty.open(folder: documents.appendingPathComponent("Travel/Lisbon", isDirectory: true))
+    let table = try #require(await rows(4, in: empty))
+    await click(row: try #require(row("Packing.md", in: table)), table: table, in: empty)
+    #expect(empty.name == "Packing.md" && !empty.isEmptyUntitled)
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md", "Packing.md"])
+    #expect(app.controllers.count == 2)
+  }
+
+  @Test(arguments: [NSWindow.UserTabbingPreference.manual, .always])
+  func commandClickAndOpenInNewWindowOpenAWindowOfTheirOwnWhateverTheTabSetting(preference: NSWindow.UserTabbingPreference) async throws {
+    fixture()
+    app.tabbingPreference = { preference }
     controller.open(path: make("Travel/Ideas.md"))
     await showFiles()
     var table = try #require(await rows(5))
-    // ⌘-click: a window of its own, though tabs are preferred
+    // ⌘-click: a window of its own, whatever the setting
     await click(row: try #require(row("Inbox.md", in: table)), modifiers: [.command], table: table)
     #expect(app.controllers.count == 2)
     #expect(app.controllers.last?.name == "Inbox.md")
     #expect(app.controllers.last?.window.tabGroup?.windows.count ?? 1 == 1)
-    // a plain click: a tab of this window
-    await pressTriangle(row: try #require(row("Porto", in: table)), in: table)
-    table = try #require(await rows(6))
-    await click(row: try #require(row("notes.txt", in: table)), table: table)
-    #expect(app.controllers.count == 3)
-    #expect(controller.window.tabGroup?.windows.count == 2)
+    await pressTriangle(row: try #require(row("Lisbon", in: table)), in: table)
+    table = try #require(await rows(9))
     // the context menu's Open in New Window: a window of its own again
     await choose("Open in New Window", from: menu(row: row("Ideas.md", in: table), in: table))
-    #expect(app.controllers.count == 3)   // shown in this window already: brought forward, never twice
-    await pressTriangle(row: try #require(row("Lisbon", in: table)), in: table)
-    table = try #require(await rows(10))
+    #expect(app.controllers.count == 2)   // shown in this window already: brought forward, never twice
     await choose("Open in New Window", from: menu(row: row("Packing.md", in: table), in: table))
-    #expect(app.controllers.count == 4)
+    #expect(app.controllers.count == 3)
     #expect(app.controllers.last?.name == "Packing.md")
     #expect(app.controllers.last?.window.tabGroup?.windows.count ?? 1 == 1)
-    #expect(controller.window.tabGroup?.windows.count == 2)
+    #expect(tabs(of: controller).map(\.name) == ["Ideas.md"])
+    #expect(app.controllers.allSatisfy { !$0.window.isVisible })
   }
 
   // MARK: folders

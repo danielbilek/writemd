@@ -16,8 +16,8 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   private var agentListener: AgentListener?
   private lazy var agentTools = AgentTools(app: self)
   /// Quick Open's palette (QuickOpen.swift), made the first time it is opened: one for the app, put in the window in front.
-  lazy var quickOpen = QuickOpenController(store: store, openFile: { [weak self] path, from, visibly in
-    self?.open(path: path, from: from, visibly: visibly)
+  lazy var quickOpen = QuickOpenController(store: store, openFile: { [weak self] path, how, from, visibly in
+    self?.open(path: path, from: from, visibly: visibly, how: how)
   })
   /// Tells AppKit whether to quit, after the questions a quit asked were answered. The tests hear it themselves.
   var replyToQuit: @MainActor (Bool) -> Void = { NSApp.reply(toApplicationShouldTerminate: $0) }
@@ -254,12 +254,13 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controller.onPlaceChange = { [weak self] changed in self?.recordWindows(changed: changed) }
     controller.onOpenFiles = { [weak self] paths, window in self?.openDropped(paths, on: window) }
     controller.fieldEditorFor = { [weak self] field in self?.quickOpen.fieldEditor(for: field) }
-    // the Files view of the open folder (FilesView.swift): a click opens, a rename or the Trash reaches every window
+    // the Files view of the open folder (FilesView.swift): a click opens the file in a tab, ⌘-click in a window of
+    // its own; a rename or the Trash reaches every window
     controller.files.openFile = { [weak self, weak controller] path, ownWindow in
       guard let self else { return nil }
       // shown when the window the file was chosen in is (the tests' are not)
       let visibly = controller?.window.isVisible ?? false
-      return ownWindow ? self.openInOwnWindow(path: path, visibly: visibly) : self.open(path: path, from: controller, visibly: visibly)
+      return self.open(path: path, from: controller, visibly: visibly, how: ownWindow ? .inItsOwnWindow : .inATab)
     }
     controller.files.editedPaths = { [weak self] in self?.editedPaths() ?? [] }
     controller.files.fileRenamed = { [weak self] old, new, pictures in self?.fileRenamed(from: old, to: new, pictures: pictures) }
@@ -536,24 +537,36 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     closedFiles.contains { $0.place.path.map(FileManager.default.isReadableFile(atPath:)) ?? false }
   }
 
+  /// How a file opens when no window shows it already. `asTheMacSets`: as the Mac's tab setting says, a new window or
+  /// a tab of the window in front (⌘O, Open Recent, Finder). `inATab`: always a new tab of the window in front, after
+  /// its current tab, whatever the setting; a window of its own when no window is open (a click in the Files view,
+  /// Quick Open, a new file made from the sidebar). `inItsOwnWindow`: always a window of its own (⌘-click, Open in New
+  /// Window, Quick Open's ⌘Return).
+  enum Opening { case asTheMacSets, inATab, inItsOwnWindow }
+
   /// Opens a file as Mac apps do, one document to a window: a window that shows it already is brought to the front; the
-  /// window in front takes it when it is an empty untitled one; any other window keeps what it has, and the file opens
-  /// in a new window, or in a new tab of the window in front when the Mac is set to prefer tabs. Returns the window it
-  /// is in; nil, with nothing changed, when the file could not be read.
+  /// window in front takes it when it is an empty untitled one (not when a window of its own is asked for); any other
+  /// window keeps what it has, and the file opens as `how` says. Returns the window it is in; nil, with nothing
+  /// changed, when the file could not be read.
   @discardableResult
-  func open(path: String, from front: DocumentWindowController?, visibly: Bool = true) -> DocumentWindowController? {
+  func open(path: String, from front: DocumentWindowController?, visibly: Bool = true, how: Opening = .asTheMacSets) -> DocumentWindowController? {
     if let shown = controllers.first(where: { Self.same($0.path, path) }) {
       if visibly { shown.showWindow() }
       return shown
     }
     // read before any window is made for it: a file that cannot be read leaves nothing behind, not even for a moment
     guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-    if let front, front.isEmptyUntitled {
+    if how != .inItsOwnWindow, let front, front.isEmptyUntitled {
       front.open(path: path, text: text)
       if visibly { front.showWindow() }
       return front
     }
-    let tabOf = opensAsTab(of: front) ? front : nil
+    let tabOf: DocumentWindowController?
+    switch how {
+    case .asTheMacSets: tabOf = opensAsTab(of: front) ? front : nil
+    case .inATab: tabOf = front   // no window open: one of its own
+    case .inItsOwnWindow: tabOf = nil
+    }
     // after the tab opened from the same window last, while that window has stayed in front: files opened together are
     // in their order
     let after = tabOf.flatMap { front in
@@ -574,16 +587,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// a ⌘-click. A window that shows it already is brought to the front, as one document has one window.
   @discardableResult
   func openInOwnWindow(path: String, visibly: Bool = true) -> DocumentWindowController? {
-    if let shown = controllers.first(where: { Self.same($0.path, path) }) {
-      if visibly { shown.showWindow() }
-      return shown
-    }
-    // read before any window is made for it: a file that cannot be read leaves nothing behind
-    guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
-    let made = newWindow(visibly: false)
-    made.open(path: path, text: text)
-    if visibly { made.showWindow() }
-    return made
+    open(path: path, from: nil, visibly: visibly, how: .inItsOwnWindow)
   }
 
   /// The paths of the files shown in a window that have unsaved changes: what the Files view puts its dot on.

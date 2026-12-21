@@ -185,8 +185,9 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
   let renameField = NSTextField()
   private var captionTop: NSLayoutConstraint!
 
-  /// Opens a file as a click on its row does: in this window by the one-document rule, or in a window of its own with
-  /// ⌘-click or the menu. The window that shows it is handed back.
+  /// Opens a file as a click on its row does: in a new tab of the window it was chosen in, after its current tab,
+  /// whatever the Mac's tab setting; or in a window of its own with ⌘-click or the menu. A file a window shows already
+  /// is brought forward, and an empty untitled tab in front takes it. The window that shows it is handed back.
   var openFile: ((_ path: String, _ inNewWindow: Bool) -> DocumentWindowController?)?
   /// A file was renamed on disk from `old` to `new`: each window showing it follows. `pictures`: its pictures folder
   /// was renamed with it, and the links to it are renamed too.
