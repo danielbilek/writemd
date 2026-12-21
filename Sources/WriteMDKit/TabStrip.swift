@@ -170,19 +170,26 @@ final class TabStripView: NSView {
 
   /// The pointer came onto `index`: its × fades in, a little more with each frame.
   private func beginCloseFade(of index: Int) {
-    closeTimer?.invalidate()
+    endCloseFade()
     closeFade = (index, 0)
-    closeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+    scheduleCloseFrame()
+  }
+
+  /// The next frame of the fade, in 1/60 of a second. The timer does not repeat: one that does would go on firing
+  /// after the strip was let go of in the middle of a fade.
+  private func scheduleCloseFrame() {
+    closeTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60, repeats: false) { [weak self] _ in
       MainActor.assumeIsolated { self?.fadeCloseFurther() }
     }
   }
 
   private func fadeCloseFurther() {
-    guard let fade = closeFade else { return endCloseFade() }
+    closeTimer = nil
+    guard let fade = closeFade else { return }
     let alpha = min(1, fade.alpha + (1.0 / 60) / Self.closeFade)
     closeFade = (fade.index, alpha)
     row.needsDisplay = true
-    if alpha >= 1 { closeTimer?.invalidate(); closeTimer = nil }
+    if alpha < 1 { scheduleCloseFrame() }
   }
 
   /// The pointer left the tab: the × is gone at once (the dot is back if the text is unsaved).
@@ -557,7 +564,8 @@ final class TabRowView: NSView {
     guard let strip else { return }
     let index = pointer.flatMap { index(at: $0) }
     strip.hoveredIndex = index
-    let on = index.map { onClose($0, at: pointer!) } ?? false
+    var on = false
+    if let index, let pointer { on = onClose(index, at: pointer) }
     if on != onTheClose {
       onTheClose = on
       needsDisplay = true
