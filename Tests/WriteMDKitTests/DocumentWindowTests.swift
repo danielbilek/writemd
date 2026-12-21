@@ -366,7 +366,7 @@ import VimMode
                           "-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])   // PrintTests, HTMLMenuTests, QuickOpenTests, FilesViewTests
     #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
     #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
-    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Corrections", "Show Outline", "Show Files", "Show Search", "-",
+    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Spelling", "Show Outline", "Show Files", "Show Search", "-",
                           "Focus Mode", "Typewriter Mode", "-",
                           "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Show All Tabs", "-", "Toggle Full Screen"])
     // Outline: OutlineTests; Files: FilesViewTests; Search: FolderSearchTests; Focus Mode and Typewriter Mode: FocusTypewriterTests; Zoom: TextZoomTests; tabs: WindowTabsTests

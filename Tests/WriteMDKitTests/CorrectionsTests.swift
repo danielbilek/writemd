@@ -90,4 +90,19 @@ import WriteMDEditor
     await settle(0.2)
     #expect(controller.statusBar.correctionsStatus == .clean)
   }
+
+  /// The View menu's switch for the spelling check says what it is: Toggle Spelling, on ⇧⌘C. No menu item anywhere
+  /// calls the check "corrections".
+  @Test func theViewMenuSwitchIsCalledToggleSpellingOnShiftCommandC() {
+    let app = WriteMDApp(store: store)
+    app.keepsWindowsOnQuit = { false }   // the Mac's setting, never the real one
+    let menu = app.makeMenu()
+    let view = menu.items.first { $0.submenu?.title == "View" }!.submenu!
+    let item = view.items.first { $0.action == #selector(WriteMDApp.toggleCorrectionsAction(_:)) }
+    #expect(item?.title == "Toggle Spelling")
+    #expect(item?.keyEquivalent == "c")
+    #expect(item?.keyEquivalentModifierMask == [.command, .shift])
+    func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
+    #expect(all(menu).filter { $0.title.localizedCaseInsensitiveContains("correction") }.map(\.title) == [])
+  }
 }

@@ -1079,7 +1079,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Toggle Split View", #selector(toggleSplitAction(_:)), "/", target: self),
       item("Toggle Preview", #selector(togglePreviewAction(_:)), PrintKeys.togglePreview.key, PrintKeys.togglePreview.modifiers, target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
-      item("Toggle Corrections", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
+      item("Toggle Spelling", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
       sidebarItem(.outline), sidebarItem(.files), sidebarItem(.search),
       .separator(),
       // the editor's two ways of writing, for every window; ticked while on
