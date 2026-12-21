@@ -100,4 +100,62 @@ import Testing
     #expect(!again.controllers.contains { $0.name == "a.md" })
     t.closeAll([t.app, again])
   }
+
+  // MARK: the real quit, in a process of its own
+
+  /// The settings folder of a worktree's dev app, as the app names it from its bundle identifier, in a folder of the
+  /// test's own (never the Mac's Application Support).
+  static func devSettings(in folder: URL) -> URL {
+    folder.appendingPathComponent(SettingsStore.devFolder(bundleIdentifier: "app.writemd.desktop.native-dev.leftover-extras"))
+      .appendingPathComponent("config.json")
+  }
+
+  /// Run only as the child of the test below: a window on a file, then ⌥⌘Q pressed as the menu bar takes it, and
+  /// AppKit's own terminate, which ends this process.
+  @Test func childQuitsWithOptionCommandQ() async throws {
+    guard let folder = ProcessInfo.processInfo.environment["WRITEMD_QUIT_CHILD"] else { return }
+    _ = NSApplication.shared
+    let root = URL(fileURLWithPath: folder)
+    let app = WriteMDApp(store: SettingsStore(fileURL: Self.devSettings(in: root)))
+    app.keepsWindowsOnQuit = { false }   // this Mac's setting: "Close windows when quitting an application" on
+    app.newWindow(visibly: false).open(path: root.appendingPathComponent("a.md").path)
+    NSApp.delegate = app
+    NSApp.mainMenu = app.makeMenu()
+    let key = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .option], timestamp: 0, windowNumber: 0, context: nil,
+                               characters: "\u{0153}", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12)!
+    _ = NSApp.mainMenu?.performKeyEquivalent(with: key)
+    Issue.record("the app did not quit")
+  }
+
+  @Test func optionCommandQThroughAppKitsOwnQuitBringsTheWindowsBackAtTheNextLaunch() async throws {
+    guard ProcessInfo.processInfo.environment["WRITEMD_QUIT_CHILD"] == nil else { return }
+    let root = t.folder
+    _ = t.file("a.md", "# A\n")
+    // the same test bundle, run again with only the child test, as swift test runs it
+    var arguments = Array(CommandLine.arguments.dropFirst())
+    let filter = "QuitKeepWindowsTests/childQuitsWithOptionCommandQ"
+    if let at = arguments.firstIndex(of: "--filter"), at + 1 < arguments.count { arguments[at + 1] = filter } else { arguments += ["--filter", filter] }
+    let child = Process()
+    child.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
+    child.arguments = arguments
+    var environment = ProcessInfo.processInfo.environment
+    environment["WRITEMD_QUIT_CHILD"] = root.path
+    child.environment = environment
+    child.standardOutput = FileHandle.nullDevice
+    child.standardError = FileHandle.nullDevice
+    try child.run()
+    let deadline = Date(timeIntervalSinceNow: 60)
+    while child.isRunning, Date() < deadline { await t.settle(0.1) }
+    if child.isRunning { child.terminate(); Issue.record("the child did not end") }
+    #expect(child.terminationStatus == 0, "the child ended with \(child.terminationStatus)")
+    // the next launch, the Mac still set to close windows: the window comes back, once
+    let settings = Self.devSettings(in: root)
+    let again = WriteMDApp(store: SettingsStore(fileURL: settings))
+    again.keepsWindowsOnQuit = { false }
+    again.openWindowsAtLaunch(arguments: [], visibly: false)
+    #expect(again.controllers.map(\.name) == ["a.md"])
+    #expect(SettingsStore(fileURL: settings).windowsAtNextLaunch == nil)
+    #expect(again.controllers.allSatisfy { !$0.window.isVisible })
+    t.closeAll([again])
+  }
 }

@@ -220,6 +220,10 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
   /// A file, or a folder with what is in it, went to the Trash: a window showing one of them keeps its text as an
   /// untitled text.
   var fileTrashed: ((_ path: String, _ folder: Bool) -> Void)?
+  /// A file, or a folder with what is in it, went to the Trash to make room for one moved in its place (Replace): a
+  /// window showing one of them closes when it has no unsaved changes, and keeps its text as an untitled text when it
+  /// has.
+  var fileReplaced: ((_ path: String, _ folder: Bool) -> Void)?
   /// The paths of the files shown in any window that have unsaved changes.
   var editedPaths: () -> Set<String> = { [] }
   /// Asks before a file goes to the Trash; `answer` says whether it may. The real one is a sheet on the window.
@@ -545,7 +549,7 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     }
     let new = moved.url.path
     // what went to the Trash for it: a window showing it keeps its text as an untitled text
-    for gone in moved.replaced { fileTrashed?(gone.url.path, gone.isFolder) }
+    for gone in moved.replaced { fileReplaced?(gone.url.path, gone.isFolder) }
     // the rows: those that went from the folder it was in, and those that came into the one it went to
     if let node = tree.node(atPath: path) { tree.remove(node) }
     if let pictures, let node = tree.node(atPath: pictures.path) { tree.remove(node) }

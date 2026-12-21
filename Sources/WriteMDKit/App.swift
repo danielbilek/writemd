@@ -286,6 +286,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controller.onTextChange = { [weak self] changed in self?.textChanged(in: changed) }
     controller.files.fileRenamed = { [weak self] old, new, pictures in self?.fileRenamed(from: old, to: new, pictures: pictures) }
     controller.files.fileTrashed = { [weak self] path, folder in self?.fileTrashed(path, folder: folder) }
+    controller.files.fileReplaced = { [weak self] path, folder in self?.fileReplaced(path, folder: folder) }
     controller.files.isOpen = { [weak self] path in self?.controllers.contains { Self.same($0.path, path) } ?? false }
     controller.textsOfOtherWindows = { [weak self, weak controller] in
       guard let self else { return [] }
@@ -649,6 +650,22 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// untitled text.
   func fileTrashed(_ path: String, folder: Bool) {
     controllers.forEach { $0.fileTrashed(path, wasFolder: folder) }
+    filesMarksChanged()
+    recordWindows()
+  }
+
+  /// A file, or a folder with what is in it, went to the Trash for one dragged in its place (Replace). Called before
+  /// the windows of the file that moved follow it, so a window still on this path is one of the replaced file's: it
+  /// closes when it has no unsaved changes, and keeps its text, unsaved, as an untitled text when it has, so that no
+  /// two windows show the new file and none saves over it.
+  func fileReplaced(_ path: String, folder: Bool) {
+    let real = DocumentPictures.real(URL(fileURLWithPath: path))
+    let showing = controllers.filter { controller in
+      guard let shown = controller.path else { return false }
+      return Self.same(shown, path) || (folder && DocumentPictures.real(URL(fileURLWithPath: shown)).hasPrefix(real + "/"))
+    }
+    for controller in showing where !controller.isDirty { controller.window.close() }
+    for controller in showing where controller.isDirty { controller.fileTrashed(path, wasFolder: folder) }
     filesMarksChanged()
     recordWindows()
   }

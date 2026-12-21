@@ -203,14 +203,14 @@ import Testing
     #expect(asked.questions.count == 2, "no name was taken: nothing to ask")
     t.make("Travel/Inbox.md", "# The new inbox\n")
     t.make("Other/Inbox.md", "# The old inbox\n")
-    // the windows on the file that is replaced keep its text, unsaved
+    // a window on the file that is replaced, with no unsaved changes, closes (owner's rule, PR #24 review)
     let old = try #require(t.app.open(path: t.url("Other/Inbox.md").path, from: nil, visibly: false, how: .inItsOwnWindow))
     table = try #require(await t.rows(6))
     #expect(await drag("Inbox.md", onto: "Other", in: table) == .move)
     #expect(asked.questions.count == 3)
     #expect(t.text("Other/Inbox.md") == "# The new inbox\n" && !t.fileExists("Travel/Inbox.md"))
     #expect((try? String(contentsOf: t.trash.appendingPathComponent("Inbox.md"), encoding: .utf8)) == "# The old inbox\n")
-    #expect(old.path == nil && old.textView.string == "# The old inbox\n")
+    #expect(!t.app.controllers.contains { $0 === old })
   }
 
   @Test func keepBothForADocumentWithPicturesRenamesItsPicturesFolderAndTheLinksInIt() async throws {
@@ -232,5 +232,65 @@ import Testing
     #expect(t.fileExists("Other/Trip 2.assets/tram.png"))
     #expect(t.text("Other/Trip.md") == "# Another trip\n\n![bus](Trip.assets/bus.png)\n" && t.fileExists("Other/Trip.assets/bus.png"))
     #expect(!t.fileExists("Travel/Trip.md") && !t.folderExists("Travel/Trip.assets"))
+  }
+
+  // MARK: Replace with both files open
+
+  /// A/x.md and B/x.md both open, as tabs of one window or in windows of their own, the replaced one (B/x.md) edited
+  /// or not; A/x.md dragged onto B and Replace chosen. What the windows show after.
+  func replaceWithBothOpen(asTabs: Bool, replacedEdited: Bool) async throws -> (moved: DocumentWindowController, replaced: DocumentWindowController) {
+    t.make("A/x.md", "# The moved x\n")
+    t.make("B/x.md", "# The replaced x\n")
+    t.app.chooseFolder = { self.t.documents }
+    t.controller.open(path: t.url("A/x.md").path)
+    await t.chooseFile("Open Folder...")
+    let replaced = try #require(t.app.open(path: t.url("B/x.md").path, from: t.controller, visibly: false, how: asTabs ? .inATab : .inItsOwnWindow))
+    #expect((t.controller.window.tabGroup?.windows.count ?? 1) == (asTabs ? 2 : 1))
+    if replacedEdited { replaced.textView.insertText("Kept. ", replacementRange: NSRange(location: 0, length: 0)) }
+    var table = try #require(await t.rows(2))
+    await t.pressTriangle(row: try #require(t.row("A", in: table)), in: table)
+    table = try #require(await t.rows(3))
+    t.controller.tellPerson = { _, _, _ in }
+    replaced.tellPerson = { _, _, _ in }
+    let asked = answer([.replace])
+    #expect(await drag("x.md", onto: "B", in: table) == .move)
+    #expect(asked.questions == ["x.md in B"])
+    await t.settle(0.3)
+    return (t.controller, replaced)
+  }
+
+  /// No two windows show one file.
+  func noFileShownTwice() {
+    let paths = t.app.controllers.compactMap(\.path)
+    #expect(Set(paths).count == paths.count, "a file is shown twice: \(paths)")
+  }
+
+  @Test(arguments: [true, false]) func replacingAFileOpenWithoutChangesClosesItsWindowOrTab(asTabs: Bool) async throws {
+    let (moved, replaced) = try await replaceWithBothOpen(asTabs: asTabs, replacedEdited: false)
+    #expect(moved.path == t.url("B/x.md").path && moved.textView.string == "# The moved x\n")
+    #expect(!t.app.controllers.contains { $0 === replaced }, "the replaced document's window is still open")
+    #expect(t.app.controllers.count == 1)
+    #expect(t.text("B/x.md") == "# The moved x\n" && !t.fileExists("A/x.md"))
+    noFileShownTwice()
+    #expect(t.app.controllers.allSatisfy { !$0.window.isVisible }, "a window was put on screen")
+  }
+
+  @Test(arguments: [true, false]) func replacingAFileOpenWithChangesKeepsItsTextEditedAndSaveAsksWhere(asTabs: Bool) async throws {
+    let (moved, replaced) = try await replaceWithBothOpen(asTabs: asTabs, replacedEdited: true)
+    #expect(moved.path == t.url("B/x.md").path && moved.textView.string == "# The moved x\n")
+    #expect(t.app.controllers.contains { $0 === replaced })
+    #expect(replaced.path == nil, "the replaced text still names \(replaced.path ?? "")")
+    #expect(replaced.textView.string == "Kept. # The replaced x\n" && replaced.isDirty)
+    noFileShownTwice()
+    // ⌘S asks where, and never writes over the moved file
+    var asked = 0
+    let elsewhere = t.url("kept x.md")
+    replaced.chooseSaveLocation = { asked += 1; return elsewhere }
+    replaced.save()
+    await t.settle(0.3)
+    #expect(asked == 1)
+    #expect(t.text("B/x.md") == "# The moved x\n")
+    #expect(t.text("kept x.md") == "Kept. # The replaced x\n")
+    #expect(t.app.controllers.allSatisfy { !$0.window.isVisible }, "a window was put on screen")
   }
 }
