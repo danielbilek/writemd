@@ -137,11 +137,17 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
   private var ready = false
   private var whenReady: [() -> Void] = []
   private var results: [MermaidKey: MermaidResult] = [:]
-  /// The order the results were made in, oldest first: the oldest are let go past `kept`.
+  /// The order the results were last used in, least recently first: past `kept`, the least recently used that no
+  /// preview shows and no command waits for are let go.
   private var order: [MermaidKey] = []
-  private let kept = 200
+  /// How many results are kept at most, unless more are on screen. A setting for tests.
+  var kept = 200
   /// What each preview shows now and has not been drawn, by the preview.
   private var wanted: [ObjectIdentifier: (owner: Weak, keys: [MermaidKey])] = [:]
+  /// What each preview showed in its last rendering, drawn or not, by the preview: never let go while shown.
+  private var shown: [ObjectIdentifier: (owner: Weak, keys: Set<MermaidKey>)] = [:]
+  /// Asked for by a command that has not finished waiting: never let go before it has them.
+  private var pinned: [MermaidKey: Int] = [:]
   /// Asked for by a command that waits for them (print, export, copy), with what to call once each is drawn.
   private var waiting: [MermaidKey: [(MermaidResult) -> Void]] = [:]
   private var queue: [MermaidKey] = []
@@ -152,11 +158,16 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
 
   final class Weak { weak var value: PreviewDiagrams?; init(_ value: PreviewDiagrams) { self.value = value } }
 
-  func result(_ key: MermaidKey) -> MermaidResult? { results[key] }
+  func result(_ key: MermaidKey) -> MermaidResult? {
+    guard let result = results[key] else { return nil }
+    if order.last != key, let at = order.lastIndex(of: key) { order.remove(at: at); order.append(key) }
+    return result
+  }
 
-  /// The diagrams a preview shows now and has not got: drawn once the text has been still for `settleSeconds`. What
-  /// it asked for before and does not show now is not drawn.
-  func want(_ keys: [MermaidKey], for owner: PreviewDiagrams) {
+  /// The diagrams a preview shows now (`shown`), and those it has not got (`keys`): drawn once the text has been still
+  /// for `settleSeconds`. What it asked for before and does not show now is not drawn.
+  func want(_ keys: [MermaidKey], shown all: Set<MermaidKey>, for owner: PreviewDiagrams) {
+    shown[ObjectIdentifier(owner)] = all.isEmpty ? nil : (Weak(owner), all)
     let missing = keys.filter { results[$0] == nil }
     if missing.isEmpty { wanted[ObjectIdentifier(owner)] = nil } else { wanted[ObjectIdentifier(owner)] = (Weak(owner), missing) }
     guard !missing.isEmpty else { return }
@@ -178,11 +189,15 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
     let missing = unique.filter { results[$0] == nil }
     let wait = Wait(left: missing.count)
     wait.done = done
+    for key in unique { pinned[key, default: 0] += 1 }
     let finish = { [weak self] in
       guard let done = wait.done else { return }
       wait.done = nil
       var made: [MermaidKey: MermaidResult] = [:]
-      for key in unique { if let result = self?.results[key] { made[key] = result } }
+      for key in unique {
+        if let result = self?.results[key] { made[key] = result }
+        if let count = self?.pinned[key] { self?.pinned[key] = count > 1 ? count - 1 : nil }
+      }
       done(made)
     }
     guard !missing.isEmpty else { finish(); return }
@@ -240,11 +255,9 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
   private func finished(_ key: MermaidKey, _ result: MermaidResult) {
     drawing = nil
     results[key] = result
+    order.removeAll { $0 == key }
     order.append(key)
-    if order.count > kept {
-      let old = order.removeFirst()
-      results[old] = nil
-    }
+    letGoUnused()
     for call in waiting.removeValue(forKey: key) ?? [] { call(result) }
     var told: [PreviewDiagrams] = []
     for (id, entry) in wanted where entry.keys.contains(key) {
@@ -252,6 +265,24 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
     }
     for owner in told { owner.drawn() }
     next()
+  }
+
+  /// Past `kept`, the least recently used results that nothing shows or waits for are let go. Those on screen are kept
+  /// however many there are: letting one go would draw it again at once, and that again let another go.
+  private func letGoUnused() {
+    guard order.count > kept else { return }
+    var inUse = Set(pinned.keys)
+    if let drawing { inUse.insert(drawing) }
+    for (id, entry) in shown {
+      if entry.owner.value == nil { shown[id] = nil } else { inUse.formUnion(entry.keys) }
+    }
+    var over = order.count - kept
+    order.removeAll { key in
+      guard over > 0, !inUse.contains(key) else { return false }
+      over -= 1
+      results[key] = nil
+      return true
+    }
   }
 
   private func scheduleUnload() {
@@ -439,6 +470,7 @@ final class PreviewDiagrams {
   private var now: [Int: Shown] = [:]
   private var count = 0
   private var asked: [MermaidKey] = []
+  private var all = Set<MermaidKey>()
   /// The diagrams as the last rendering had them, by their text.
   private var drawnNow = MermaidDrawn()
   private(set) var drawnLast = MermaidDrawn()
@@ -448,6 +480,7 @@ final class PreviewDiagrams {
   func beginRendering() {
     now.removeAll(keepingCapacity: true)
     asked.removeAll(keepingCapacity: true)
+    all.removeAll(keepingCapacity: true)
     drawnNow = MermaidDrawn()
     count = 0
   }
@@ -456,6 +489,7 @@ final class PreviewDiagrams {
     let place = count
     count += 1
     let key = MermaidKey(code: code, look: look)
+    all.insert(key)
     var shown: Shown
     switch engine.result(key) {
     case .drawn(let diagram)?: shown = .diagram(diagram); drawnNow.results[code] = .drawn(diagram)
@@ -471,7 +505,7 @@ final class PreviewDiagrams {
   func endRendering() {
     last = now
     drawnLast = drawnNow
-    engine.want(asked, for: self)
+    engine.want(asked, shown: all, for: self)
   }
 
   /// A diagram this preview asked for has been drawn.

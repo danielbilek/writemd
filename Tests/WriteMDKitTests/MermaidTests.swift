@@ -164,6 +164,23 @@ import Testing
 
   // MARK: memory
 
+  /// More diagrams on screen than the engine keeps: each is drawn once, and then nothing more is drawn. Letting go of
+  /// one on screen would draw it again, which would let go of the next, without end.
+  @Test func moreDiagramsOnScreenThanAreKeptAreDrawnOnceAndNoMore() async throws {
+    let before = engine.kept
+    defer { engine.kept = before }
+    engine.kept = 2
+    let codes = (1...4).map { "flowchart LR\n  Step\($0) --> Next\($0)" }
+    openInSplitView(Self.document(codes[0], codes[1], codes[2], codes[3]))
+    #expect(await window.wait(20) { shown.count == 4 }, "the preview shows \(shown.count) of 4 diagrams")
+    await window.settle(0.5)
+    let renders = engine.renders
+    await window.settle(2)
+    #expect(engine.renders == renders, "\(engine.renders - renders) more diagrams were drawn with nothing changed")
+    #expect(shown.count == 4)
+    noWindowOnScreen()
+  }
+
   @Test func nothingIsLoadedWithoutADiagramAndItIsLetGoAfter() async throws {
     let before = (idle: engine.idleSeconds, settle: engine.settleSeconds)
     defer { engine.idleSeconds = before.idle; engine.settleSeconds = before.settle }
