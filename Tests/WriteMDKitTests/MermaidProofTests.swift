@@ -152,8 +152,17 @@ import WebKit
     window.controller.textView.insertText(" now", replacementRange: NSRange(location: place + 8, length: 0))
     _ = await window.wait(30) { MermaidTests.diagrams(in: window.controller.preview.rendered).first !== drawn }
     let again = Date().timeIntervalSince(started)
+    // let go: the web view and its process, the diagram kept as a picture
+    let idle = engine.idleSeconds
+    defer { engine.idleSeconds = idle }
+    engine.idleSeconds = 0.5
+    _ = await window.wait(10) { !engine.isLoaded }
+    await window.settle(3)
+    let after = LinearBlurTests.footprint()
+    let gone = pid > 0 ? Self.footprint(of: pid) : -1
     print("SPEED Mermaid: first diagram shown \(ms(first)) after it was typed (Mermaid not loaded, \(ms(engine.settleSeconds)) of it the wait for the typing to stop); "
       + "a changed diagram \(ms(again)) (loaded, the same wait); app memory \(mb(without)) with no diagram, \(mb(with)) with one; "
-      + "the drawing web process \(mb(web)) while it is kept")
+      + "the drawing web process \(mb(web)) while it is kept; after Mermaid was let go the app \(mb(after)), the web process "
+      + (gone < 0 ? "ended" : "still \(mb(gone))"))
   }
 }
