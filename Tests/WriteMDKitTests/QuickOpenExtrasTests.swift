@@ -113,10 +113,10 @@ import Testing
     t.bringToFront(t.controller)
     try await t.open()
     #expect(await t.wait { heard() == ["Recent", "b.md, X, open", "a.md, X, open", "In X", "c.md, X"] }, "the list is \(heard())")
-    // the mark is drawn after the name
+    // the mark is drawn after the name of those two lines
     let table = try #require(t.palette.flatMap(QuickOpenTests.list(in:)))
-    let marks = t.cells(table).compactMap { cell in (cell as? QuickOpenCellView).map { $0.openMark.isHidden ? "" : $0.openMark.stringValue } }
-    #expect(marks == ["", "open", "open", "", ""])
+    let marks = t.cells(table).compactMap { ($0 as? QuickOpenCellView)?.marksOpen }
+    #expect(marks == [false, true, true, false, false])
     // chosen: the window that shows it, not a second one
     await t.press("\r", 36)
     #expect(t.palette == nil)

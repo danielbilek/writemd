@@ -182,9 +182,9 @@ nonisolated enum QuickOpenFiles {
         files.append((path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path, found))
         return true
       }
-      let depth = { (folder: URL) in max(0, folder.standardizedFileURL.pathComponents.count - scope.walked.standardizedFileURL.pathComponents.count) }
+      // the document's own folder first, so that the cap never leaves it out; then the rest of the folder read whole
       if let first = scope.first { walk(first, maxDepth: maxDepth, keys: [.contentModificationDateKey], visit: add) }
-      walk(scope.walked, maxDepth: maxDepth + (scope.first.map(depth) ?? 0), skipping: scope.first, keys: [.contentModificationDateKey], visit: add)
+      walk(scope.walked, maxDepth: maxDepth, skipping: scope.first, keys: [.contentModificationDateKey], visit: add)
       for entry in aboveFiles where !add(entry) { break }
     }
     files.sort { $0.key.localizedStandardCompare($1.key) == .orderedAscending }

@@ -21,7 +21,12 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       self?.open(path: path, from: from, visibly: visibly, how: how)
     })
     // a file a window shows already is marked open
-    made.openPaths = { [weak self] in Set(self?.controllers.compactMap { $0.path.map { DocumentPictures.real(URL(fileURLWithPath: $0)) } } ?? []) }
+    made.openPaths = { [weak self] in
+      Set(self?.controllers.compactMap(\.path).flatMap { path -> [String] in
+        let url = URL(fileURLWithPath: path)
+        return [path, url.standardizedFileURL.path, DocumentPictures.real(url)]
+      } ?? [])
+    }
     return made
   }()
   /// Tells AppKit whether to quit, after the questions a quit asked were answered. The tests hear it themselves.

@@ -56,8 +56,14 @@ final class QuickOpenCellView: NSTableCellView {
   let folder = NSTextField(labelWithString: "")
   let caption = NSTextField(labelWithString: "")
   /// "open", after the name of a file a window shows already.
-  let openMark = NSTextField(labelWithString: "")
-  private var openGap: NSLayoutConstraint!
+  /// Whether "open" is drawn after the name: a file a window shows already. It is drawn, not a view of its own, as
+  /// the list is laid out again at each letter typed.
+  private(set) var marksOpen = false
+  private var markColor: NSColor = .tertiaryLabelColor
+  /// Between the name and the folder: wider on a line marked open, for the mark.
+  private var nameGap: NSLayoutConstraint!
+  private static let markText = "open"
+  private static var markWidth: CGFloat { (markText as NSString).size(withAttributes: [.font: captionFont]).width }
 
   init() {
     super.init(frame: .zero)
@@ -72,23 +78,17 @@ final class QuickOpenCellView: NSTableCellView {
     let half = folder.widthAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 0.5)
     half.priority = .defaultHigh
     caption.font = Self.captionFont
-    openMark.font = Self.captionFont
-    openMark.setContentCompressionResistancePriority(.required, for: .horizontal)
-    openMark.setContentHuggingPriority(.required, for: .horizontal)
-    openMark.setAccessibilityElement(false)
-    for label in [title, folder, caption, openMark] {
+    for label in [title, folder, caption] {
       label.maximumNumberOfLines = 1
       label.cell?.wraps = false
       label.translatesAutoresizingMaskIntoConstraints = false
       addSubview(label)
     }
     title.lineBreakMode = .byTruncatingMiddle
-    openGap = openMark.leadingAnchor.constraint(equalTo: title.trailingAnchor, constant: 0)
+    nameGap = title.trailingAnchor.constraint(equalTo: folder.leadingAnchor, constant: -8)
     NSLayoutConstraint.activate([
       title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 10),
-      openGap,
-      openMark.trailingAnchor.constraint(equalTo: folder.leadingAnchor, constant: -8),
-      openMark.firstBaselineAnchor.constraint(equalTo: title.firstBaselineAnchor),
+      nameGap,
       title.centerYAnchor.constraint(equalTo: centerYAnchor),
       folder.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
       folder.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -100,11 +100,17 @@ final class QuickOpenCellView: NSTableCellView {
   required init?(coder: NSCoder) { fatalError() }
 
   func show(_ row: QuickOpenRow, isCurrent: Bool, isOpen: Bool = false, palette: Palette) {
+    // set only when it changes: each change lays the line out again, and the list is made again at each letter
     let shown = isOpen && row.file != nil
-    openMark.stringValue = shown ? "open" : ""
-    openMark.isHidden = !shown
-    openMark.textColor = palette.textMuted
-    openGap.constant = shown ? 6 : 0
+    if marksOpen != shown {
+      marksOpen = shown
+      nameGap.constant = shown ? -(14 + Self.markWidth) : -8
+      needsDisplay = true
+    }
+    if markColor != palette.textMuted {
+      markColor = palette.textMuted
+      if shown { needsDisplay = true }
+    }
     switch row {
     case .group(let name):
       setAccessibilityValue(nil)
@@ -132,6 +138,18 @@ final class QuickOpenCellView: NSTableCellView {
       setAccessibilityValue(shown ? "open" : nil)
     }
     for label in [title, caption] { label.setAccessibilityLabel(accessibilityLabel()) }
+  }
+
+  /// "open", small and muted, just before the folder, on the name's line.
+  override func draw(_ dirtyRect: NSRect) {
+    super.draw(dirtyRect)
+    guard marksOpen, !folder.isHidden else { return }
+    let attributes: [NSAttributedString.Key: Any] = [.font: Self.captionFont, .foregroundColor: markColor]
+    let size = (Self.markText as NSString).size(withAttributes: attributes)
+    let x = folder.frame.minX - 8 - size.width
+    // centred on the line, as the folder is
+    let y = folder.frame.midY - size.height / 2
+    (Self.markText as NSString).draw(at: NSPoint(x: x, y: y), withAttributes: attributes)
   }
 
   /// The name as drawn: the letters the query found heavier, in the accent colour, or in the text's colour on the line
@@ -410,7 +428,8 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   private var clickMonitor: Any?
   private let store: SettingsStore
   private let openFile: (String, WriteMDApp.Opening, DocumentWindowController?, Bool) -> DocumentWindowController?
-  /// The files open in a window now, by their paths with links followed: each is marked "open" in the list.
+  /// The files open in a window now, each by its path as given and with links followed: each is marked "open".
+  /// Asked once each time the palette opens.
   var openPaths: () -> Set<String> = { [] }
   /// The same, as they were when the list was last made.
   private var open: Set<String> = []
@@ -535,6 +554,8 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   /// Where the files are read for the document in front: its folder, and the window's open folder around it or the
   /// folders just above; nil for an untitled text.
   private var scopeOfDocument: QuickOpenScope? { QuickOpenFiles.scope(document: controller?.path, openFolder: controller?.folder) }
+  /// The scope's key as the palette opened: the document and its folder do not change while it is open.
+  private var scopeKey: String?
 
   /// The folder of the document in front and the recent files, read off the main thread. A reading still waiting to
   /// start is cancelled, and one that comes back after the palette was opened again is dropped: it is of another moment.
@@ -542,6 +563,8 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
     generation += 1
     let generation = self.generation
     let scope = scopeOfDocument
+    scopeKey = scope?.key
+    open = openPaths()
     let recent = store.recentFiles
     isReading = true
     pending?.cancel()
@@ -568,9 +591,7 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   private func refresh(keeping path: String?) {
     let query = self.query
     // what was read last, if it was read for the folders of the document in front; another folder's list is never shown
-    let scope = scopeOfDocument?.key
-    let last = reading.flatMap { $0.scope == scope ? $0 : nil }
-    open = openPaths()
+    let last = reading.flatMap { $0.scope == scopeKey ? $0 : nil }
     rows = last.map { QuickOpenFiles.rows(for: query, of: $0) } ?? []
     fileRows = rows.indices.filter { rows[$0].file != nil }
     let kept = path.flatMap { path in fileRows.first { rows[$0].file?.path == path } }
@@ -698,6 +719,6 @@ final class QuickOpenController: NSObject, NSTableViewDataSource, NSTableViewDel
   /// Whether a window shows the file of `row` already.
   private func isOpen(_ row: QuickOpenRow) -> Bool {
     guard let file = row.file, !open.isEmpty else { return false }
-    return open.contains(file.path) || open.contains(URL(fileURLWithPath: file.path).resolvingSymlinksInPath().standardizedFileURL.path)
+    return open.contains(file.path)
   }
 }
