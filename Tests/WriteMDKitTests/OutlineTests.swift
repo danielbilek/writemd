@@ -598,11 +598,11 @@ import Testing
 
   // MARK: headings the preview reads otherwise
 
-  /// `- Foo` over `---` is a heading to the editor but a list and a rule to the preview: in the preview alone a click
-  /// on it goes to the next heading the preview has.
+  /// `# Foo` under a line that is only an HTML tag, `<span>`, is a heading to the editor but HTML to the preview: in
+  /// the preview alone a click on it goes to the next heading the preview has.
   @Test func inThePreviewAloneAHeadingThePreviewDoesNotHaveGoesToTheNextOne() async {
     let filler = String(repeating: "Alfama in the morning, the tram up to the castle after lunch, and the river walk back at sunset.\n\n", count: 10)
-    controller.open(path: file("odd.md", "# Start\n\n\(filler)- Foo\n---\n\n\(filler)# After\n\n\(filler)# Last\n\n\(filler)"))
+    controller.open(path: file("odd.md", "# Start\n\n\(filler)<span>\n# Foo\n\n\(filler)# After\n\n\(filler)# Last\n\n\(filler)"))
     controller.togglePreview()
     await showOutline()
     await settle(0.3)
