@@ -108,7 +108,7 @@ final class TabStripView: NSView {
     }
   }
   /// The × of the tab under the pointer as it fades in, from 0 to 1: nil when no tab shows it.
-  fileprivate var closeFade: (index: Int, alpha: CGFloat)?
+  private var closeFade: (index: Int, alpha: CGFloat)?
   private var closeTimer: Timer?
   /// The tab pressed, where in the row of tabs (not as scrolled), and whether on its ×; how far it has been dragged,
   /// nil before it moves a few points.
@@ -356,13 +356,6 @@ final class TabStripView: NSView {
     let frame = frames[index]
     let middle = nameLine(index, in: frame).middle
     let rect = NSRect(x: frame.minX + Self.padding, y: middle - Self.slotSize / 2, width: Self.slotSize, height: Self.slotSize)
-    return convert(rect.offsetBy(dx: -scrollOffset, dy: 0), from: row)
-  }
-
-  /// Where a tab's name is drawn, in the strip.
-  func nameFrame(_ index: Int) -> NSRect {
-    guard frames.indices.contains(index) else { return .zero }
-    let rect = nameRect(in: frames[index])
     return convert(rect.offsetBy(dx: -scrollOffset, dy: 0), from: row)
   }
 
