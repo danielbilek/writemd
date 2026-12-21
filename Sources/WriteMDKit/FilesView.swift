@@ -277,6 +277,10 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     detail.maximumNumberOfLines = 2
     renameField.identifier = NSUserInterfaceItemIdentifier("writemd.rename")
     renameField.font = Self.font
+    // drawn as the row's own name is, without a bezel's inset, so that the name stays where it was
+    renameField.isBezeled = false
+    renameField.isBordered = false
+    renameField.drawsBackground = true
     renameField.usesSingleLineMode = true
     renameField.lineBreakMode = .byTruncatingTail
     renameField.delegate = self
@@ -586,6 +590,8 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     let unsaved = isUnsaved(node)
     let color = node.isMore || node.isPictures ? palette.textMuted : palette.textSecondary
     cell.show(node, color: current ? palette.text : color, marks: palette.textMuted, unsaved: unsaved)
+    // under the field while its name is being typed; a cell used again for another row shows its name
+    cell.label.isHidden = node === renaming
   }
 
   private func isCurrent(_ node: FolderNode) -> Bool {
@@ -604,6 +610,7 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     if !change.inserted.isEmpty { table.insertRows(at: change.inserted, withAnimation: []) }
     showState()
     restyleVisible()
+    if renaming != nil { placeRenameField() }
     if pendingRename != nil { revealRename() }
   }
 
@@ -735,9 +742,8 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     FilesView.renamingView = self
     renaming = node
     renameField.stringValue = node.name
-    let label = cell.label.convert(cell.label.bounds, to: table)
-    let rowRect = table.rect(ofRow: row)
-    renameField.frame = NSRect(x: label.minX - 3, y: rowRect.minY + 2, width: max(60, table.bounds.width - label.minX - 10), height: rowRect.height - 4)
+    renameField.alignment = cell.label.alignment
+    placeRenameField()
     renameField.isHidden = false
     window?.makeFirstResponder(renameField)
     // the name without its extension, as Finder selects it; a folder's whole name
@@ -745,10 +751,22 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     (renameField.currentEditor() as? NSTextView)?.setSelectedRange(NSRange(location: 0, length: (base as NSString).length))
   }
 
+  /// The field over the name of the row being renamed, wherever that row is now: exactly where the row's name is, as
+  /// wide as the row leaves room, and the row's own name hidden under it. Again after rows come or go above it.
+  private func placeRenameField() {
+    guard let renaming, let row = tree.row(of: renaming),
+          let cell = table.view(atColumn: 0, row: row, makeIfNecessary: true) as? FilesCellView else { return }
+    cell.layoutSubtreeIfNeeded()
+    let label = cell.label.convert(cell.label.bounds, to: table)
+    renameField.frame = NSRect(x: label.minX, y: label.minY, width: max(label.width, max(60, table.bounds.width - label.minX - Self.rowInset)), height: label.height)
+    cell.label.isHidden = true
+  }
+
   /// The rename ends: committed with the name typed, or cancelled. The keys go back to the text.
   private func endRename(commit: Bool) {
     guard let node = renaming else { return }
     renaming = nil
+    restyleVisible()   // the row's own name shown again
     if FilesView.renamingView === self { FilesView.renamingView = nil }
     let typed = renameField.stringValue
     renameField.isHidden = true
