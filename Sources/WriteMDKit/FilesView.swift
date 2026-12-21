@@ -44,11 +44,17 @@ final class FilesTableView: NSTableView {
 
   /// The mouse moved since the press: a drag of the file or folder pressed.
   override func mouseDragged(with event: NSEvent) {
-    guard let press, let item = (dataSource as? NSTableViewDataSource)?.tableView?(self, pasteboardWriterForRow: press.row) else { return }
+    guard let press else { return }
     let point = convert(event.locationInWindow, from: nil)
-    guard hypot(point.x - press.point.x, point.y - press.point.y) > 4 else { return }
+    guard hypot(point.x - press.point.x, point.y - press.point.y) > 4, let item = draggingItem(forRow: press.row) else { return }
     self.press = nil
-    beginDraggingSession(with: [NSDraggingItem(pasteboardWriter: item)], event: event, source: self)
+    beginDraggingSession(with: [item], event: event, source: self)
+  }
+
+  /// What a drag of the row carries and shows; nil for a row that cannot be dragged.
+  func draggingItem(forRow row: Int) -> NSDraggingItem? {
+    guard let writer = (dataSource as? NSTableViewDataSource)?.tableView?(self, pasteboardWriterForRow: row) else { return nil }
+    return NSDraggingItem(pasteboardWriter: writer)
   }
 
   /// Let go on the row the press was on, having moved nowhere: a click.
