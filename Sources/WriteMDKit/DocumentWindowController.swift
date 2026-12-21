@@ -238,6 +238,32 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     return alert
   }
 
+  /// Asks what to do with a file or folder dragged into a folder that has its name already (Replace, Keep Both or
+  /// Stop). The tests answer it themselves.
+  var askOnClash: @MainActor (DocumentWindowController, _ name: String, _ folder: String, _ isFolder: Bool, @escaping (FileActions.Clash) -> Void) -> Void = DocumentWindowController.askClashWithSheet
+
+  /// The question before a move onto a name that is taken, as Finder asks it: Replace, Keep Both, or Stop.
+  static func clashAlert(name: String, folder: String, isFolder: Bool) -> NSAlert {
+    let alert = NSAlert()
+    alert.messageText = "An item named “\(name)” already exists in “\(folder)”. Do you want to replace it with the one you’re moving?"
+    alert.informativeText = isFolder ? "Replace moves the folder that is there, with everything in it, to the Trash."
+      : "Replace moves the file that is there to the Trash. Keep Both gives the one you’re moving a new name."
+    alert.addButton(withTitle: "Replace").hasDestructiveAction = true
+    alert.addButton(withTitle: "Keep Both")
+    alert.addButton(withTitle: "Stop")
+    return alert
+  }
+
+  static func askClashWithSheet(_ controller: DocumentWindowController, _ name: String, _ folder: String, _ isFolder: Bool, _ answer: @escaping (FileActions.Clash) -> Void) {
+    clashAlert(name: name, folder: folder, isFolder: isFolder).beginSheetModal(for: controller.window) { response in
+      switch response {
+      case .alertFirstButtonReturn: answer(.replace)
+      case .alertSecondButtonReturn: answer(.keepBoth)
+      default: answer(.stop)
+      }
+    }
+  }
+
   /// The question as a sheet on the window; `answer` says whether the file may go.
   static func askTrashWithSheet(_ controller: DocumentWindowController, _ name: String, _ isFolder: Bool, _ answer: @escaping (Bool) -> Void) {
     trashAlert(name: name, isFolder: isFolder).beginSheetModal(for: controller.window) { answer($0 == .alertFirstButtonReturn) }
@@ -533,6 +559,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     files.askToTrash = { [weak self] name, isFolder, answer in
       guard let self else { return }
       self.askToTrash(self, name, isFolder, answer)
+    }
+    files.askOnClash = { [weak self] name, folder, isFolder, answer in
+      guard let self else { return }
+      self.askOnClash(self, name, folder, isFolder, answer)
     }
     sidebar.onSwitch = { [weak self] kind in self?.store.setSidebarView(kind) }
     search.keysToText = { [weak self] in self?.keysBackToText() }

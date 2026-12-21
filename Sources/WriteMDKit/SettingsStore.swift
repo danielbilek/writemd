@@ -68,6 +68,9 @@ public final class SettingsStore {
   public private(set) var typewriterMode: Bool
   /// The windows open when the app last quit, or when they last changed, the one in front last (WindowPlaces.swift).
   private(set) var openWindows: [WindowPlace]
+  /// Set by the Option key's Quit: true after Quit and Keep Windows, false after Quit and Close All Windows. The next
+  /// launch does that with the windows, once, whatever the Mac's setting says; nil leaves it to the setting.
+  private(set) var windowsAtNextLaunch: Bool?
 
   /// The Electron app's file when this is the packaged app that replaces it. Run from a build folder it is a file of
   /// its own, copied from the Electron app's the first time, so that trying a build cannot spoil the real settings.
@@ -116,6 +119,7 @@ public final class SettingsStore {
     expandedFolders = (root["expandedFolders"] as? [Any])?.compactMap { $0 as? String } ?? []
     expanded = Set(expandedFolders)
     openWindows = (root["openWindows"] as? [Any] ?? []).compactMap(WindowPlace.init(json:))
+    windowsAtNextLaunch = CustomTheme.bool(root["windowsAtNextLaunch"])
     mediaAuthorization = [:]
     if let stored = root["backgroundMediaAuthorization"] as? [String: Any] {
       if let single = BackgroundMedia(json: stored) {   // the first form: one media, not a table of them
@@ -127,7 +131,7 @@ public final class SettingsStore {
   }
 
   private func save() {
-    let root: [String: Any] = [
+    var root: [String: Any] = [
       "settings": settings.json,
       "recentFiles": recentFiles.map { ["path": $0.path, "name": $0.name] },
       "backgroundMediaAuthorization": mediaAuthorization.mapValues(\.json),
@@ -141,6 +145,7 @@ public final class SettingsStore {
       "sidebarView": sidebarView.rawValue,
       "expandedFolders": expandedFolders,
     ]
+    if let windowsAtNextLaunch { root["windowsAtNextLaunch"] = windowsAtNextLaunch }
     guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else { return }
     try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
     try? data.write(to: fileURL, options: .atomic)
@@ -299,6 +304,13 @@ public final class SettingsStore {
   func setOpenWindows(_ places: [WindowPlace]) {
     guard places != openWindows else { return }
     openWindows = places
+    save()
+  }
+
+  /// What the next launch does with the windows kept at quit, once: see `windowsAtNextLaunch`.
+  func setWindowsAtNextLaunch(_ keep: Bool?) {
+    guard keep != windowsAtNextLaunch else { return }
+    windowsAtNextLaunch = keep
     save()
   }
 

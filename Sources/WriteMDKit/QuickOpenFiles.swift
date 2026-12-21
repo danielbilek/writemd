@@ -1,5 +1,6 @@
-/* The files Quick Open lists (QuickOpen.swift): the recent files and the Markdown and text files in the folder of the
-   document in front, read off the main thread with a cap, and the fuzzy match that finds them as the person types. */
+/* The files Quick Open lists (QuickOpen.swift): the recent files and the Markdown and text files around the document
+   in front (its folder, and the window's open folder or the folders just above), read off the main thread with a cap,
+   and the fuzzy match that finds them as the person types. */
 import Foundation
 
 /// A file Quick Open can list.
@@ -17,6 +18,10 @@ nonisolated struct QuickOpenFile: Sendable, Equatable {
   var order: Int
   /// A file of the folder that is a recent file too: it is listed under Recent alone.
   var listedAsRecent = false
+  /// When it was last changed, in seconds since 2001: with nothing typed, the newest is listed first.
+  var modified: Double = 0
+  /// Its place among the folder's files by that date, the newest at 0: worked out once, as it is read.
+  var newest = 0
   /// The name as the match reads it: one code for each of its characters, lower case and without accents, with the top
   /// bit set where a word starts.
   var nameCodes: [UInt32]
@@ -37,10 +42,40 @@ nonisolated enum QuickOpenRow: Equatable, Sendable {
   }
 }
 
+/// Where Quick Open reads for a document: the folder read whole (the window's open folder when the document is in it,
+/// else the document's own folder), the document's folder read first in it so that the cap never leaves it out, and
+/// the folders just above the document's whose own files are listed too. The files are shown under `root` (the open
+/// folder, or the document's), or under the top folder above it that has files of its own listed.
+nonisolated struct QuickOpenScope: Sendable, Equatable {
+  var walked: URL
+  var first: URL?
+  var above: [URL]
+  var root: URL
+  /// What a reading of it is known by: the list of another scope is never shown.
+  var key: String { ([walked, first].compactMap { $0?.path } + above.map(\.path)).joined(separator: "\n") }
+
+  /// A folder of its own, read whole.
+  init(folder: URL) {
+    walked = folder
+    first = nil
+    above = []
+    root = folder
+  }
+
+  init(walked: URL, first: URL?, above: [URL], root: URL) {
+    self.walked = walked
+    self.first = first
+    self.above = above
+    self.root = root
+  }
+}
+
 /// What was read for a document: the recent files that are still there, and the files in its folder.
 nonisolated struct QuickOpenReading: Sendable {
-  /// The folder the files are in; nil for an untitled text, which has none.
+  /// The folder the files are shown under; nil for an untitled text, which has none.
   var folder: String?
+  /// The scope it was read for (QuickOpenScope.key); nil for an untitled text.
+  var scope: String?
   /// The folder's name, as the list's second group is named by it.
   var folderName: String
   /// In alphabetical order.
@@ -68,6 +103,39 @@ nonisolated enum QuickOpenFiles {
   static let wordStart: UInt32 = 0x8000_0000
   /// How long a reading waits before it starts, for the tests to make a disk slow. 0 in the app.
   nonisolated(unsafe) static var readDelay: TimeInterval = 0
+  /// How many folders above the document's have their own files listed, when the window has no open folder around it.
+  static let foldersAbove = 2
+
+  // MARK: where to read
+
+  /// Where Quick Open reads for the document at `document` in a window whose open folder is `openFolder`: the open
+  /// folder when the document is in it, or else the document's folder and the files of up to `foldersAbove` folders
+  /// above it. Never the home folder or a folder above it, a disk's top folder, or the temporary folder: those are
+  /// read only when the document is in them itself, as before. Nil for an untitled text.
+  static func scope(document: String?, openFolder: URL?, home: String = NSHomeDirectory(), temporary: String = NSTemporaryDirectory()) -> QuickOpenScope? {
+    guard let document else { return nil }
+    let folder = URL(fileURLWithPath: document).deletingLastPathComponent().standardizedFileURL
+    let limits = [home, temporary].map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+    func tooWide(_ path: String) -> Bool {
+      if path == "/" { return true }
+      // a disk's top folder
+      let parts = (path as NSString).pathComponents
+      if parts.count <= 3, parts.count >= 2, parts[1] == "Volumes" { return true }
+      return limits.contains { $0 == path || $0.hasPrefix(path.hasSuffix("/") ? path : path + "/") }
+    }
+    if let open = openFolder?.standardizedFileURL, folder.path == open.path || folder.path.hasPrefix(open.path + "/"), !tooWide(open.path) {
+      return QuickOpenScope(walked: open, first: folder.path == open.path ? nil : folder, above: [], root: open)
+    }
+    var above: [URL] = []
+    var at = folder
+    while above.count < foldersAbove {
+      let up = at.deletingLastPathComponent().standardizedFileURL
+      guard up.path != at.path, !tooWide(up.path) else { break }
+      above.append(up)
+      at = up
+    }
+    return QuickOpenScope(walked: folder, first: nil, above: above, root: folder)
+  }
 
   static func isWordStart(_ code: UInt32) -> Bool { code & wordStart != 0 }
 
@@ -77,21 +145,47 @@ nonisolated enum QuickOpenFiles {
   /// order: at most `cap` of them, from at most `maxDepth` folders deep. Reads the disk, so it is called off the main
   /// thread.
   static func read(folder: URL?, recent: [RecentFile], cap: Int = QuickOpenFiles.cap, maxDepth: Int = QuickOpenFiles.maxDepth) -> QuickOpenReading {
+    read(scope: folder.map(QuickOpenScope.init(folder:)), recent: recent, cap: cap, maxDepth: maxDepth)
+  }
+
+  /// The same for a document's scope: its folder first, then the rest of the folder read whole, then the files of the
+  /// folders above. A file is listed once, however it was met.
+  static func read(scope: QuickOpenScope?, recent: [RecentFile], cap: Int = QuickOpenFiles.cap, maxDepth: Int = QuickOpenFiles.maxDepth) -> QuickOpenReading {
     if readDelay > 0 { Thread.sleep(forTimeInterval: readDelay) }
     var folding = QuickOpenFolding()
-    let root = folder?.standardizedFileURL.path
+    // the files of the folders above, read first: they are few, and the files are shown under the top folder that has
+    // any, or under the folder read whole when none has
+    var aboveFiles: [URL] = []
+    var top = scope?.root
+    for folder in scope?.above ?? [] {
+      let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isRegularFileKey, .contentModificationDateKey], options: [.skipsHiddenFiles])) ?? []
+      let files = entries.filter { entry in
+        extensions.contains(entry.pathExtension.lowercased()) && (try? entry.resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
+      }
+      if !files.isEmpty { top = folder }
+      aboveFiles += files
+    }
+    let root = top?.standardizedFileURL.path
     let folderName = root.map { name -> String in
       let last = (name as NSString).lastPathComponent
       return last.isEmpty || last == "/" ? (name as NSString).abbreviatingWithTildeInPath : last
     } ?? ""
     var files: [(key: String, file: QuickOpenFile)] = []
-    if let folder, let root {
-      walk(folder, maxDepth: maxDepth) { entry in
+    if let scope, let root {
+      var seen = Set<String>()
+      func add(_ entry: URL) -> Bool {
         if files.count == cap { return false }
         let path = entry.standardizedFileURL.path
-        files.append((String(path.dropFirst(root.count)), file(path: path, name: entry.lastPathComponent, root: root, folderName: folderName, recency: nil, folding: &folding)))
+        guard seen.insert(path).inserted else { return true }
+        var found = file(path: path, name: entry.lastPathComponent, root: root, folderName: folderName, recency: nil, folding: &folding)
+        found.modified = (try? entry.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0
+        files.append((path.hasPrefix(root) ? String(path.dropFirst(root.count)) : path, found))
         return true
       }
+      // the document's own folder first, so that the cap never leaves it out; then the rest of the folder read whole
+      if let first = scope.first { walk(first, maxDepth: maxDepth, keys: [.contentModificationDateKey], visit: add) }
+      walk(scope.walked, maxDepth: maxDepth, skipping: scope.first, keys: [.contentModificationDateKey], visit: add)
+      for entry in aboveFiles where !add(entry) { break }
     }
     files.sort { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
     var recents: [QuickOpenFile] = []
@@ -99,8 +193,11 @@ nonisolated enum QuickOpenFiles {
       recents.append(file(path: URL(fileURLWithPath: entry.path).standardizedFileURL.path, name: entry.name, root: root, folderName: folderName, recency: recents.count, folding: &folding))
     }
     let recentPaths = Set(recents.map(\.path))
+    // each file's place by its date, the newest first; alphabetical between two of the same date
+    let byDate = files.indices.sorted { files[$0].file.modified > files[$1].file.modified || (files[$0].file.modified == files[$1].file.modified && $0 < $1) }
+    for (place, index) in byDate.enumerated() { files[index].file.newest = place }
     return QuickOpenReading(
-      folder: root, folderName: folderName,
+      folder: root, scope: scope?.key, folderName: folderName,
       files: files.enumerated().map { var file = $0.element.file; file.order = $0.offset; file.listedAsRecent = recentPaths.contains(file.path); return file },
       recents: recents.map { var file = $0; file.order = file.recency ?? 0; return file })
   }
@@ -109,9 +206,11 @@ nonisolated enum QuickOpenFiles {
   /// until `visit` says to stop. Dot files and dot folders (.git, .obsidian), the app's picture folders and folders that
   /// are only links to one (which may lead round in a circle) are not looked into: Quick Open and the search in the
   /// folder (FolderSearch.swift) read a folder alike. Reads the disk, so it is called off the main thread.
-  static func walk(_ folder: URL, maxDepth: Int = .max, visit: (URL) -> Bool) {
+  /// `skipping`: a folder under it not looked into (read already). `keys`: what else to fetch with each entry.
+  static func walk(_ folder: URL, maxDepth: Int = .max, skipping: URL? = nil, keys extra: [URLResourceKey] = [], visit: (URL) -> Bool) {
     let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey]
-    guard let entries = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys), options: [.skipsPackageDescendants]) else { return }
+    let skipped = skipping.map { $0.resolvingSymlinksInPath().standardizedFileURL.path }
+    guard let entries = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: Array(keys) + extra, options: [.skipsPackageDescendants]) else { return }
     for case let entry as URL in entries {
       let name = entry.lastPathComponent
       if name.hasPrefix(".") {
@@ -122,6 +221,7 @@ nonisolated enum QuickOpenFiles {
       let values = try? entry.resourceValues(forKeys: keys)
       if values?.isDirectory ?? false {
         if values?.isSymbolicLink ?? false || name.lowercased().hasSuffix(".assets") || entries.level > maxDepth { entries.skipDescendants() }
+        else if let skipped, entry.resolvingSymlinksInPath().standardizedFileURL.path == skipped { entries.skipDescendants() }
         continue
       }
       guard extensions.contains(entry.pathExtension.lowercased()) else { continue }
@@ -161,7 +261,8 @@ nonisolated enum QuickOpenFiles {
   }
 
   /// The list for `query`: the recent files that match, the best first, under "Recent", then the folder's files that
-  /// match and are not recent ones, under "In <folder>". Among equal matches a more recent file comes first.
+  /// match and are not recent ones, under "In <folder>". Among equal matches a more recent file comes first. With
+  /// nothing typed, the folder's files are listed the newest first.
   static func rows(for query: String, of reading: QuickOpenReading) -> [QuickOpenRow] {
     let pattern = Self.pattern(query)
     let scratch = Scratch()
@@ -173,7 +274,8 @@ nonisolated enum QuickOpenFiles {
     // a file of the folder that is a recent file is listed once, under Recent
     for file in reading.files where !file.listedAsRecent {
       guard let found = match(pattern, file, scratch: scratch) else { continue }
-      near.append((found.score, file.order, .file(file, marked: found.marked)))
+      // with nothing typed, the newest first
+      near.append((found.score, pattern.isEmpty ? file.newest : file.order, .file(file, marked: found.marked)))
     }
     // the places alone are put in order, not the rows with their files
     func sorted(_ found: [(score: Int, order: Int, row: QuickOpenRow)]) -> [QuickOpenRow] {

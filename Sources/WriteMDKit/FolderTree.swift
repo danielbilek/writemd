@@ -170,6 +170,41 @@ final class FolderTree {
     if let root { load(root) }
   }
 
+  /// The same folder `other` shows, as far as it has read it, with the same folders open, at once and without reading
+  /// the disk: for a new window or tab on the same folder, whose tree is then whole on its first layout. The rows come
+  /// in one insertion; a reading asked for before is dropped.
+  func copy(of other: FolderTree) {
+    guard let source = other.root else { return }
+    epoch += 1
+    var change = Change()
+    change.removed = IndexSet(rows.indices)
+    forget(root)
+    let made = FolderNode(root: source.path)
+    copyChildren(of: source, into: made)
+    root = made
+    rows = []
+    flatten(made, into: &rows)
+    change.inserted = IndexSet(rows.indices)
+    onChange?(change)
+  }
+
+  private func copyChildren(of source: FolderNode, into node: FolderNode) {
+    if let children = source.children {
+      node.children = children.map { child in
+        let copied = FolderNode(entry: child.entry, parent: node)
+        copied.expanded = child.expanded
+        if child.isFolder { copyChildren(of: child, into: copied) }
+        return copied
+      }
+      opened[node.realPath] = node
+    }
+    if let more = source.moreRow {
+      let copied = FolderNode(more: 0, parent: node)
+      copied.name = more.name
+      node.moreRow = copied
+    }
+  }
+
   /// The folder as it is on disk now: read again, and each folder under it that was opened too. For when the view is
   /// shown again after a while on a disk FSEvents does not report, such as a network volume.
   func refreshAll() {
