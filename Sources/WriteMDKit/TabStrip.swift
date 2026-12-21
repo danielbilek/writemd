@@ -186,7 +186,9 @@ final class TabStripView: NSView {
   private func fadeCloseFurther() {
     closeTimer = nil
     guard let fade = closeFade else { return }
-    let alpha = min(1, fade.alpha + (1.0 / 60) / Self.closeFade)
+    // a frame's worth of the fade, as a CGFloat for the alpha it is added to
+    let step: CGFloat = 1 / CGFloat(60 * Self.closeFade)
+    let alpha = min(CGFloat(1), fade.alpha + step)
     closeFade = (fade.index, alpha)
     row.needsDisplay = true
     if alpha < 1 { scheduleCloseFrame() }
@@ -555,10 +557,13 @@ final class TabRowView: NSView {
   /// a round background comes behind it.
   func pointerMoved() {
     guard let strip else { return }
-    let index = pointer.flatMap { index(at: $0) }
-    strip.hoveredIndex = index
+    // not called `index`: inside the closure that would hide index(at:)
+    let hovered: Int? = pointer.flatMap { index(at: $0) }
+    strip.hoveredIndex = hovered
     var on = false
-    if let index, let pointer { on = onClose(index, at: pointer) }
+    if let hovered = hovered, let point = pointer {
+      on = onClose(hovered, at: point)
+    }
     if on != onTheClose {
       onTheClose = on
       needsDisplay = true
