@@ -243,20 +243,144 @@ import Testing
     #expect(Mermaid.look(for: dark).contains("\"theme\":\"dark\""))
     #expect(Mermaid.look(for: light).contains("\"theme\":\"default\""))
     let onLight = try #require(await drawn(light)), onDark = try #require(await drawn(dark))
-    // the corner is the code box's colour of each look
-    #expect(Self.luminance(Self.corner(of: onLight)) > 0.8)
-    #expect(Self.luminance(Self.corner(of: onDark)) < 0.3)
+    // the nodes are light in the light look and dark in the dark one: the average of what is drawn
+    let lightInk = Self.averageInk(of: onLight), darkInk = Self.averageInk(of: onDark)
+    #expect(lightInk > 0.6, "\(lightInk)")
+    #expect(darkInk < 0.4, "\(darkInk)")
     noWindowOnScreen()
   }
 
-  static func corner(of image: NSImage) -> NSColor {
-    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 20, pixelsHigh: 20, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+  /// The average lightness of the pixels a picture covers, the clear ones left out.
+  static func averageInk(of image: NSImage) -> CGFloat {
+    let side = 64
+    let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
                                isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
-    image.draw(in: NSRect(x: 0, y: 0, width: 20, height: 20), from: NSRect(x: 0, y: 0, width: 4, height: 4), operation: .copy, fraction: 1)
+    image.draw(in: NSRect(x: 0, y: 0, width: side, height: side))
     NSGraphicsContext.restoreGraphicsState()
-    return rep.colorAt(x: 10, y: 10) ?? .clear
+    var total: CGFloat = 0, count: CGFloat = 0
+    for x in 0..<side { for y in 0..<side {
+      guard let color = rep.colorAt(x: x, y: y), color.alphaComponent > 0.9 else { continue }
+      total += luminance(color); count += 1
+    } }
+    return count > 0 ? total / count : 0
+  }
+
+  // MARK: on the page
+
+  /// What the preview draws, as pixels, with the places of its text: the text view's own background is not drawn, so
+  /// whatever is not clear was drawn by the page (a box, a frame, letters).
+  struct Drawn {
+    let rep: NSBitmapImageRep
+    let scale: CGFloat
+    let view: NSTextView
+    /// The view's rectangle of the characters in `range`.
+    func rect(of range: NSRange) -> NSRect {
+      let manager = view.layoutManager!, container = view.textContainer!
+      let glyphs = manager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+      return manager.boundingRect(forGlyphRange: glyphs, in: container).offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y)
+    }
+    func alpha(x: CGFloat, y: CGFloat) -> CGFloat {
+      rep.colorAt(x: Int((x * scale).rounded()), y: Int((y * scale).rounded()))?.alphaComponent ?? 0
+    }
+  }
+
+  func draw(_ preview: PreviewView) -> Drawn {
+    let view = preview.textView
+    preview.layoutSubtreeIfNeeded()
+    view.layoutManager!.ensureLayout(for: view.textContainer!)
+    let used = view.layoutManager!.usedRect(for: view.textContainer!)
+    view.setFrameSize(NSSize(width: max(view.frame.width, 900), height: used.maxY + 2 * view.textContainerOrigin.y + 40))
+    view.layoutManager!.ensureLayout(for: view.textContainer!)
+    let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: rep)
+    return Drawn(rep: rep, scale: CGFloat(rep.pixelsWide) / view.bounds.width, view: view)
+  }
+
+  func preview(_ markdown: String, _ palette: Palette, diagrams: Int) async -> PreviewView {
+    let preview = PreviewView(frame: NSRect(x: 0, y: 0, width: 900, height: 900))
+    preview.show(markdown, palette: palette)
+    _ = await window.wait(20) { !preview.rendered.string.isEmpty && Self.diagrams(in: preview.rendered).count == diagrams }
+    await window.settle(0.3)
+    return preview
+  }
+
+  /// The drawn box around the code block whose text starts with `words`: its height, and the room under its last line.
+  func box(around words: String, in drawn: Drawn) -> (height: CGFloat, below: CGFloat)? {
+    let text = drawn.view.string as NSString
+    let place = text.range(of: words)
+    guard place.location != NSNotFound else { return nil }
+    let line = text.lineRange(for: place)
+    let letters = drawn.rect(of: NSRange(location: line.location, length: max(1, line.length - 1)))
+    // a column inside the box, left of the letters
+    let x = letters.minX - 8, middle = letters.midY
+    // the box's colour is see-through in some looks: anything drawn there is the box
+    guard drawn.alpha(x: x, y: middle) > 0.05 else { return nil }
+    var top = middle, bottom = middle
+    while top > 0, drawn.alpha(x: x, y: top - 1) > 0.05 { top -= 1 }
+    while bottom < drawn.view.bounds.height - 1, drawn.alpha(x: x, y: bottom + 1) > 0.05 { bottom += 1 }
+    return (bottom - top, bottom - letters.maxY)
+  }
+
+  /// A diagram is drawn straight on the page: no box, frame or colour around it, in the middle of the column, in both
+  /// looks. Only one Mermaid cannot read keeps the code's box.
+  @Test func aDiagramIsDrawnOnThePageWithNoFrame() async throws {
+    for palette in [Palette(theme: .light, resolvedTheme: .light), Palette(theme: .dark, resolvedTheme: .dark)] {
+      let shown = await preview(Self.document(Self.flowchart), palette, diagrams: 1)
+      let page = shown.rendered
+      var place = NSNotFound
+      page.enumerateAttribute(.previewPicture, in: NSRange(location: 0, length: page.length)) { value, range, _ in if value != nil { place = range.location } }
+      try #require(place != NSNotFound)
+      #expect(page.attribute(.previewCodeBlock, at: place, effectiveRange: nil) == nil, "the diagram is in a code box")
+      let drawn = draw(shown)
+      let rect = drawn.rect(of: NSRange(location: place, length: 1))
+      // its corners and the middle of each edge are clear: no frame, no background
+      let inset: CGFloat = 1.5
+      for (x, y) in [(rect.minX + inset, rect.minY + inset), (rect.maxX - inset, rect.minY + inset), (rect.minX + inset, rect.maxY - inset),
+                     (rect.maxX - inset, rect.maxY - inset), (rect.minX + inset, rect.midY), (rect.maxX - inset, rect.midY),
+                     (rect.midX, rect.minY + inset), (rect.midX, rect.maxY - inset)] {
+        #expect(drawn.alpha(x: x, y: y) < 0.1, "drawn at \(x), \(y) of \(rect) in the \(palette.darkBackground ? "dark" : "light") look")
+      }
+      // and around it, the room a paragraph has: nothing drawn just outside it either
+      #expect(drawn.alpha(x: rect.minX - 6, y: rect.midY) < 0.1)
+      // in the middle of the column
+      let column = shown.textView.textContainer!.size.width, left = rect.minX - shown.textView.textContainerOrigin.x
+      #expect(abs(left - (column - rect.width) / 2) <= 2, "left \(left) in a column of \(column), \(rect.width) wide")
+    }
+    noWindowOnScreen()
+  }
+
+  /// A code block after a diagram has the box it has with no diagram before it: as tall, with its room under the last
+  /// line, at the end of the text and before more text, in both looks, and after the diagram is drawn again.
+  @Test func aCodeBlockAfterADiagramKeepsItsWholeBox() async throws {
+    let bash = "```bash\nbrew install my-software\n```\n"
+    for palette in [Palette(theme: .light, resolvedTheme: .light), Palette(theme: .dark, resolvedTheme: .dark)] {
+      let look = palette.darkBackground ? "dark" : "light"
+      let plain = try #require(box(around: "brew", in: draw(await preview("Intro.\n\n" + bash + "\nAfter.\n", palette, diagrams: 0))))
+      #expect(plain.below >= 12, "\(look): \(plain.below) pt under the last line with text after it")
+      for (name, markdown) in [("at the end", "```mermaid\n\(Self.flowchart)\n```\n\n" + bash),
+                               ("before more text", "```mermaid\n\(Self.flowchart)\n```\n\n" + bash + "\nAfter.\n"),
+                               ("with no diagram, at the end", "Intro.\n\n" + bash)] {
+        let diagrams = markdown.contains("mermaid") ? 1 : 0
+        let shown = await preview(markdown, palette, diagrams: diagrams)
+        let made = try #require(box(around: "brew", in: draw(shown)), "\(look), \(name): no box")
+        #expect(abs(made.height - plain.height) <= 1, "\(look), \(name): the box is \(made.height) pt tall, \(plain.height) without a diagram")
+        #expect(abs(made.below - plain.below) <= 1, "\(look), \(name): \(made.below) pt under the last line, \(plain.below) without a diagram")
+      }
+    }
+    // after the diagram is drawn again
+    openInSplitView("```mermaid\n\(Self.flowchart)\n```\n\n" + bash)
+    #expect(await window.wait(20) { shown.count == 1 })
+    let before = try #require(box(around: "brew", in: draw(controller.preview)))
+    let first = shown.first
+    let place = (controller.textView.string as NSString).range(of: "[Ship it]").location + 8
+    controller.textView.insertText(" now", replacementRange: NSRange(location: place, length: 0))
+    #expect(await window.wait(20) { shown.first != nil && shown.first !== first })
+    await window.settle(0.3)
+    let after = try #require(box(around: "brew", in: draw(controller.preview)))
+    #expect(abs(after.height - before.height) <= 1 && abs(after.below - before.below) <= 1, "\(before) before the redraw, \(after) after")
+    noWindowOnScreen()
   }
 
   static func luminance(_ color: NSColor) -> CGFloat {
@@ -285,6 +409,9 @@ import Testing
     let ids = html.matches(of: /\sid="([^"]+)"/).map { String($0.1) }
     #expect(Set(ids).count == ids.count, "ids written twice: \(Dictionary(grouping: ids, by: { $0 }).filter { $0.value.count > 1 }.keys.sorted())")
     #expect(html.contains("id=\"mermaid-1\"") && html.contains("id=\"mermaid-3\""))
+    // drawn on the page: no frame, colour or padding around the figure
+    let rule = try #require(html.firstMatch(of: /figure\.mermaid \{([^}]*)\}/).map { String($0.1) })
+    #expect(!rule.contains("border") && !rule.contains("background") && rule.contains("padding: 0"), "\(rule)")
     noWindowOnScreen()
   }
 
@@ -301,6 +428,17 @@ import Testing
     // the diagram's words, drawn as text in the page, not its code
     #expect(text.contains("Start here"), "\(text)")
     #expect(!text.contains("flowchart LR"))
+    // on paper, as in the preview, the diagram has no frame; a picture keeps its own
+    var made: PrintView?
+    controller.makePrintView { made = $0 }
+    #expect(await window.wait(20) { made != nil })
+    let storage = try #require(made?.textStorage)
+    var cells: [PrintPictureCell] = []
+    storage.enumerateAttribute(.attachment, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
+      if let cell = (value as? NSTextAttachment)?.attachmentCell as? PrintPictureCell { cells.append(cell) }
+    }
+    #expect(cells.count == 1)
+    #expect(cells.allSatisfy { !$0.framed })
     noWindowOnScreen()
   }
 

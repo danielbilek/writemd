@@ -229,8 +229,7 @@ nonisolated struct HTMLLook {
       ("hr", "hr", "border: 0; border-top: 1px solid \(Self.css(palette.borderStrong)); margin: 1.8em 0;"),
       ("img", "img", "max-width: 100%; height: auto; border: 1px solid \(lines); border-radius: 10px; vertical-align: middle;"),
       ("img.block", "img.block", "display: block; margin: 0.3em 0;"),
-      ("figure.mermaid", "figure.mermaid", "margin: 0.8em 0; padding: 16px 19px; background: \(Self.css(palette.bgElevated)); border: 1px solid \(lines); "
-        + "border-radius: 10px; overflow-x: auto; text-align: center;"),
+      ("figure.mermaid", "figure.mermaid", "margin: 0.8em 0; padding: 0; overflow-x: auto; text-align: center;"),
       ("toc ul", "nav.toc ul", "list-style: none; margin: 0; padding-left: 1.2em;"),
       ("toc ul.top", "nav.toc > ul", "padding-left: 0; margin: 0.6em 0;"),
       ("section.footnotes", "section.footnotes", "margin-top: 1.8em;"),

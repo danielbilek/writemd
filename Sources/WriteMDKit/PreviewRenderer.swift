@@ -23,6 +23,8 @@ extension NSAttributedString.Key {
   nonisolated static let previewMath = NSAttributedString.Key("WriteMDPreviewMath")
   /// A formula KaTeX could not make, shown as written.
   nonisolated static let previewMathError = NSAttributedString.Key("WriteMDPreviewMathError")
+  /// A diagram's picture (Mermaid.swift): drawn on the page as it is, with no frame.
+  nonisolated static let previewDiagram = NSAttributedString.Key("WriteMDPreviewDiagram")
 }
 
 /// One box, shared by every character in it.
@@ -316,8 +318,11 @@ nonisolated struct PreviewRenderer {
     if extras.askedForEmoji { EmojiTable.shared.keep() }
     // the preview's pass with math is over: KaTeX keeps what it and the pass before asked for
     if frozen == nil, extras.mathCount > 0, !extras.findingMath { MathTeX.shared.passEnded() }
-    // the last block's own space below it, which nothing follows to hold
-    if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+    // the last block's own space below it, which nothing follows to hold; but a box's room below its last line is the
+    // box's, kept by that line's end, without which the box ends right under the letters
+    if out.length > 0, out.string.hasSuffix("\n"), out.attribute(.previewCodeBlock, at: out.length - 1, effectiveRange: nil) == nil {
+      out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1))
+    }
     return out
   }
 
@@ -504,6 +509,7 @@ nonisolated struct PreviewRenderer {
           style.paragraphSpacingBefore = spaceBefore
           style.firstLineHeadIndent = x; style.headIndent = x
           style.maximumLineHeight = 0
+          style.alignment = .center
           finish(style, baseline: baseline)
           out.addAttribute(.baselineOffset, value: 0, range: NSRange(location: 0, length: 1))
           return out
@@ -640,10 +646,11 @@ nonisolated struct PreviewRenderer {
     if Thread.isMainThread {
       let border = palette.border, zoom = palette.zoom
       nonisolated(unsafe) let made = attachment
-      MainActor.assumeIsolated { made.attachmentCell = PreviewImageCell(image: image, border: border, zoom: zoom) }
+      MainActor.assumeIsolated { made.attachmentCell = PreviewImageCell(image: image, border: border, zoom: zoom, framed: false) }
     }
     let out = NSMutableAttributedString(attachment: attachment)
     out.addAttribute(.previewPicture, value: image, range: NSRange(location: 0, length: out.length))
+    out.addAttribute(.previewDiagram, value: true, range: NSRange(location: 0, length: out.length))
     out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
     return out
   }
@@ -1007,11 +1014,14 @@ final class PreviewImageCell: NSTextAttachmentCell {
   let zoom: CGFloat
   /// The column's width, set by the view before it lays the text out.
   nonisolated(unsafe) static var maxWidth: CGFloat = 720
+  /// Rounded and bordered, as a picture is; a diagram is drawn as it is.
+  let framed: Bool
 
-  init(image: NSImage, border: NSColor, zoom: CGFloat = 1) {
+  init(image: NSImage, border: NSColor, zoom: CGFloat = 1, framed: Bool = true) {
     picture = image
     self.border = border
     self.zoom = zoom
+    self.framed = framed
     super.init()
   }
   required init(coder: NSCoder) { fatalError() }
@@ -1024,6 +1034,10 @@ final class PreviewImageCell: NSTextAttachmentCell {
   }
 
   override nonisolated func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+    guard framed else {
+      picture.draw(in: cellFrame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      return
+    }
     let path = NSBezierPath(roundedRect: cellFrame.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
     NSGraphicsContext.saveGraphicsState()
     path.addClip()

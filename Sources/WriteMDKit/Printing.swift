@@ -62,10 +62,14 @@ final class PrintPictureCell: NSTextAttachmentCell {
   let border: NSColor
   let limits: Limits
 
-  init(picture: NSImage, border: NSColor, limits: Limits) {
+  /// Rounded and bordered, as a picture is; a diagram is printed as it is.
+  let framed: Bool
+
+  init(picture: NSImage, border: NSColor, limits: Limits, framed: Bool = true) {
     self.picture = picture
     self.border = border
     self.limits = limits
+    self.framed = framed
     super.init()
   }
   required init(coder: NSCoder) { fatalError() }
@@ -79,6 +83,10 @@ final class PrintPictureCell: NSTextAttachmentCell {
   }
 
   override nonisolated func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+    guard framed else {
+      picture.draw(in: cellFrame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      return
+    }
     let path = NSBezierPath(roundedRect: cellFrame.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
     NSGraphicsContext.saveGraphicsState()
     path.addClip()
@@ -135,7 +143,8 @@ nonisolated final class PrintLayout: @unchecked Sendable {
     text.enumerateAttribute(.previewPicture, in: NSRange(location: 0, length: text.length)) { value, range, _ in
       guard let picture = value as? NSImage else { return }
       let paper = NSTextAttachment()
-      paper.attachmentCell = PrintPictureCell(picture: picture, border: border, limits: limits)
+      let diagram = text.attribute(.previewDiagram, at: range.location, effectiveRange: nil) != nil
+      paper.attachmentCell = PrintPictureCell(picture: picture, border: border, limits: limits, framed: !diagram)
       text.addAttribute(.attachment, value: paper, range: range)
     }
   }
