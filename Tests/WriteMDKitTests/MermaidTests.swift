@@ -513,6 +513,110 @@ import Testing
     noWindowOnScreen()
   }
 
+  // MARK: with math
+
+  /// Math (KaTeX) and diagrams (Mermaid) in one document: each is drawn in the preview, Export as HTML, Export as PDF
+  /// and a rich copy from the preview, and neither takes the other's place. A dollar in a diagram's label is the
+  /// diagram's text, not a formula.
+  @Test func aFormulaAndADiagramInOneDocumentAreBothDrawn() async throws {
+    let diagram = """
+      flowchart LR
+        A[Price $5] --> B[Area is pi r squared]
+      """
+    let text = """
+      # Circles
+
+      The area is $\\pi r^2$ for a circle.
+
+      ```mermaid
+      \(diagram)
+      ```
+
+      $$
+      \\int_0^1 x^2\\,dx = \\frac{1}{3}
+      $$
+
+      The end.
+
+      """
+    openInSplitView(text, name: "circles.md")
+    func formulas(in page: NSAttributedString) -> Int {
+      var count = 0
+      page.enumerateAttribute(.previewMath, in: NSRange(location: 0, length: page.length)) { value, _, _ in
+        if value is MathDrawn { count += 1 }
+      }
+      return count
+    }
+    func diagrams(in page: NSAttributedString) -> Int {
+      var count = 0
+      page.enumerateAttribute(.previewDiagram, in: NSRange(location: 0, length: page.length)) { value, _, _ in
+        if value != nil { count += 1 }
+      }
+      return count
+    }
+    #expect(await window.wait(30) { formulas(in: controller.preview.rendered) == 2 && diagrams(in: controller.preview.rendered) == 1 },
+            "the preview shows \(formulas(in: controller.preview.rendered)) formulas and \(diagrams(in: controller.preview.rendered)) diagrams")
+    let page = controller.preview.rendered.string
+    for written in ["\\pi", "\\int", "flowchart LR", "Price $5"] { #expect(!page.contains(written), "\(written) is shown as text") }
+    #expect(page.contains("The area is") && page.contains("The end."))
+    // the diagram's own picture, in the light look, beside the formulas' pictures
+    var diagramPicture: NSImage?
+    controller.preview.rendered.enumerateAttribute(.previewDiagram, in: NSRange(location: 0, length: controller.preview.rendered.length)) { value, range, _ in
+      if value != nil { diagramPicture = controller.preview.rendered.attribute(.previewPicture, at: range.location, effectiveRange: nil) as? NSImage }
+    }
+    let ink = Self.averageInk(of: try #require(diagramPicture))
+    if controller.palette.resolvedTheme == .dark { #expect(ink < 0.4, "\(ink)") } else { #expect(ink > 0.6, "\(ink)") }
+
+    // Export as HTML: KaTeX's formulas with their style, the diagram as inline SVG, no script
+    let url = window.folder.appendingPathComponent("circles.html")
+    controller.html.chooseLocation = { _, _ in url }
+    var exported: Bool?
+    controller.exportAsHTML { exported = $0 }
+    #expect(await window.wait(30) { exported != nil })
+    #expect(exported == true)
+    let html = try String(contentsOf: url, encoding: .utf8)
+    #expect(html.contains("class=\"katex\"") && html.contains("class=\"katex-display\""))
+    #expect(html.contains("@font-face"))
+    #expect(html.components(separatedBy: "<figure class=\"mermaid\"").count - 1 == 1)
+    #expect(html.contains("Price $5"), "the diagram's label lost its dollar")
+    #expect(!html.lowercased().contains("<script"))
+    // the TeX is only in MathML's annotation for screen readers, not written as text
+    #expect(!html.contains("flowchart LR") && !html.contains("$\\pi"))
+
+    // Export as PDF: the formulas' letters and the diagram's words are in the page
+    let pdfURL = window.folder.appendingPathComponent("circles.pdf")
+    controller.printing.chooseLocation = { _, _ in pdfURL }
+    controller.printing.run = PrintTests.runWithoutPanels
+    var printed: Bool?
+    controller.exportAsPDF(printInfo: PrintTests.paper()) { printed = $0 }
+    #expect(await window.wait(30) { printed != nil })
+    #expect(printed == true)
+    let pdf = try #require(PDFDocument(url: pdfURL))
+    let words = (0..<pdf.pageCount).compactMap { pdf.page(at: $0)?.string }.joined(separator: "\n")
+    #expect(words.contains("π"), "no formula in the PDF: \(words)")
+    #expect(words.contains("Price $5"), "no diagram in the PDF: \(words)")
+    #expect(!words.contains("\\pi") && !words.contains("flowchart LR"))
+
+    // a rich copy from the preview: two formulas and the diagram, each a picture
+    let board = NSPasteboard(name: NSPasteboard.Name("writemd-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    controller.html.pasteboard = { board }
+    controller.window.makeFirstResponder(controller.preview.textView)
+    #expect(controller.copiesFromPreview)
+    var copied: Bool?
+    controller.copyAsRichText { copied = $0 }
+    #expect(await window.wait(30) { copied != nil })
+    #expect(copied == true)
+    let rich = try NSAttributedString(data: try #require(board.data(forType: .rtfd)), options: [:], documentAttributes: nil)
+    var pictures = 0
+    rich.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rich.length)) { value, _, _ in
+      if let data = (value as? NSTextAttachment)?.fileWrapper?.regularFileContents, NSImage(data: data) != nil { pictures += 1 }
+    }
+    #expect(pictures == 3, "\(pictures) pictures in the rich copy, not 2 formulas and 1 diagram")
+    #expect(!rich.string.contains("\\pi") && !rich.string.contains("flowchart LR"))
+    noWindowOnScreen()
+  }
+
   // MARK: the app's files
 
   @Test func mermaidIsInTheAppsResourcesAndTheBuild() throws {
