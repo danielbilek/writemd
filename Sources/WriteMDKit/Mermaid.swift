@@ -54,21 +54,52 @@ nonisolated enum Mermaid {
     return language.trimmingCharacters(in: .whitespaces).lowercased() == "mermaid"
   }
 
-  /// Mermaid's look for a palette: its dark or its default theme by the background, with the text's colour, the accent
-  /// and the profile's letters where Mermaid takes them. The diagram is drawn on nothing, straight on the page; the
-  /// page's colour is given as Mermaid's background, which it puts behind the words on lines.
+  /// Mermaid's look for a palette: its dark or its default theme by the background, with the profile's colours and
+  /// letters where Mermaid takes them. The diagram is drawn on nothing, straight on the page. Its shapes are filled
+  /// with the page's colour mixed with a little of the accent (groups, notes and the labels on lines with less), their
+  /// borders are the accent, and the words on them are the text's colour, made darker or lighter where they would not
+  /// stand out from the fill. Mermaid's own lavender and its colour for each group or person are not used.
   static func look(for palette: Palette) -> String {
     let theme = palette.theme
     func hex(_ color: NSColor) -> String { HTMLLook.css(color.withAlphaComponent(1)) }
+    func rgb(_ color: NSColor) -> RGB {
+      let c = color.usingColorSpace(.sRGB) ?? color
+      return RGB(Int((c.redComponent * 255).rounded()), Int((c.greenComponent * 255).rounded()), Int((c.blueComponent * 255).rounded()))
+    }
+    let dark = palette.darkBackground
+    let page = palette.seenBackground, accent = rgb(palette.accent), text = rgb(palette.text)
+    let fill = page.mixed(with: accent, dark ? 0.2 : 0.12)
+    let soft = page.mixed(with: accent, dark ? 0.1 : 0.06)
+    func words(on surface: RGB) -> String { text.readable(on: surface, dark: dark, minimum: 4.5).hex }
     let variables: [String: Any] = [
-      "darkMode": palette.darkBackground,
-      "background": hex(palette.bg),
+      "darkMode": dark,
+      "background": page.hex,
       "fontFamily": HTMLLook.fontFamily(theme.fontFamily),
       "fontSize": "\(Int(theme.fontSize.rounded()))px",
-      "textColor": hex(palette.text),
-      "primaryTextColor": hex(palette.text),
+      "textColor": words(on: page),
       "lineColor": hex(palette.textSecondary),
-      "primaryBorderColor": hex(palette.accent),
+      // the shapes
+      "primaryColor": fill.hex,
+      "mainBkg": fill.hex,
+      "actorBkg": fill.hex,
+      "primaryBorderColor": accent.hex,
+      "nodeBorder": accent.hex,
+      "actorBorder": accent.hex,
+      "primaryTextColor": words(on: fill),
+      "nodeTextColor": words(on: fill),
+      "actorTextColor": words(on: fill),
+      // groups, notes and the labels on lines
+      "clusterBkg": soft.hex,
+      "clusterBorder": accent.hex,
+      "titleColor": words(on: soft),
+      "noteBkgColor": soft.hex,
+      "noteBorderColor": accent.hex,
+      "noteTextColor": words(on: soft),
+      "edgeLabelBackground": soft.hex,
+      "flowchartEdgeLabelColor": words(on: soft),
+      // one look for every group and person, not a colour of Mermaid's for each
+      "borderColorArray": [String](),
+      "bkgColorArray": [String](),
     ]
     let settings: [String: Any] = [
       "theme": palette.darkBackground ? "dark" : "default",
