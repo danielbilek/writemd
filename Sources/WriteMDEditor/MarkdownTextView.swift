@@ -1523,7 +1523,8 @@ open class MarkdownTextView: VimTextView {
     let style = inCodeBlock ? style.union(.monospace) : style
     let level = style.headingLevel
     let scale = Self.headingScale(level)
-    let monospace = style.contains(.monospace)
+    // a formula is set in the code's font, without inline code's box
+    let monospace = style.contains(.monospace) || style.contains(.math)
     let weight: EditorTheme.Weight = style.contains(.strong) || level == 1 ? .bold : level > 1 ? .semibold : .regular
     let font = theme.font(size: theme.fontSize * scale * (monospace ? 0.9 : 1), weight: weight,
                           italic: style.contains(.emphasis), monospace: monospace)
@@ -1557,7 +1558,7 @@ open class MarkdownTextView: VimTextView {
     ]
     if style.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
     if style.contains(.highlight) { attributes[.writeMDHighlight] = true }
-    if monospace { attributes[inCodeBlock ? .writeMDCodeBlock : .writeMDCode] = true }
+    if style.contains(.monospace) || inCodeBlock { attributes[inCodeBlock ? .writeMDCodeBlock : .writeMDCode] = true }
     if monospace || style.contains(.url) { attributes[.writeMDNoSpelling] = true }
     return attributes
   }

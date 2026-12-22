@@ -32,6 +32,9 @@ nonisolated public struct MarkdownStyle: OptionSet, Sendable, Hashable {
   public static let highlight = MarkdownStyle(rawValue: 1 << 13)
   /// The lines of the front matter at a text's top, its `---` lines included: muted, as code is set.
   public static let frontMatter = MarkdownStyle(rawValue: 1 << 14)
+  /// A formula, `$x$` or `$$ … $$`, its dollars included: set in the code's font, never checked for spelling, and
+  /// nothing in it is a heading, a list or emphasis. Where the preview draws one (MathFinder).
+  public static let math = MarkdownStyle(rawValue: 1 << 15)
 
   static func heading(_ level: Int) -> MarkdownStyle {
     switch level {
@@ -91,6 +94,8 @@ nonisolated public struct MarkdownLine: Equatable, Sendable {
   public var setextLevel = 0
   /// The line starts a list item: the text before it is not the same paragraph.
   public var startsItem = false
+  /// The formulas this line has a part of, whole, dollars and all, in their order.
+  public var math: [NSRange] = []
   var quoteDepth = 0
   /// What the scan knew after this line: where the scan can go on from, and what tells that the lines after a change
   /// are again the ones they were.
@@ -141,6 +146,7 @@ nonisolated public enum MarkdownHighlighter {
         lines[index].contentStart += delta
         lines[index].contentEnd += delta
         for mark in lines[index].marks.indices { lines[index].marks[mark].location += delta }
+        for formula in lines[index].math.indices { lines[index].math[formula].location += delta }
       }
     }
     return start..<moved
@@ -157,7 +163,8 @@ nonisolated public enum MarkdownHighlighter {
     // back to after the blank line before it: a `===` under a paragraph changes the paragraph's lines above it, and a
     // line looks at the line under it for a table
     var blank = low - 1
-    while blank >= 0, old[blank].kind != .blank { blank -= 1 }
+    // a blank line that ends a formula's reach too: not a list's bare mark, which a `$$` block goes over
+    while blank >= 0, old[blank].kind != .blank || !endsMath(text, old[blank]) { blank -= 1 }
     // a text whose first line is a `---` with nothing yet to close it: a closing line typed further down makes the
     // lines from the top front matter. (A change inside the front matter goes back to the top by itself: none of its
     // lines is blank.)
@@ -191,8 +198,26 @@ nonisolated public enum MarkdownHighlighter {
     let length = text.length
     var state = initial
     var location = start
+    /* Math. A formula does not go past a blank line, so the lines from one blank line to the next are read together:
+       where they start, and what came before them, as MathFinder is to know it. They are read for formulas only when
+       the scan comes to a line with a dollar; a text without one costs a search for a dollar and nothing more. */
+    var math: MathRun?
+    var runStart = start, runAfterBlank = before == nil || before?.kind == .blank, runAfterList = initial.inList
+    /// The first dollar at or after where the scan is, when there is one before `searchedTo`: a search goes a piece of
+    /// the text ahead at a time, so that a key typed costs no search to the text's end.
+    var dollarAt: Int?, searchedTo = start
+    /// A piece of the text, read for dollars and blank lines: one for the whole scan.
+    var scratch: [unichar] = []
+    /// Up to where the scan may not stop: lines with a dollar, which a change above them can make math or not.
+    var noStopBefore = 0
     while location < length {
-      if let stop, stop(location, state, lines.last ?? before) { return true }
+      if let stop, location >= noStopBefore, stop(location, state, lines.last ?? before) {
+        // after a blank line, the lines are read on their own, as they were
+        guard runStart < location else { return true }
+        let reach = MathRun.reach(text, from: runStart, scratch: &scratch)
+        guard reach.dollar, reach.end > location else { return true }
+        noStopBefore = reach.end
+      }
       let whole = text.lineRange(for: NSRange(location: location, length: 0))
       var end = NSMaxRange(whole)
       while end > whole.location, isLineBreak(text.character(at: end - 1)) { end -= 1 }
@@ -226,6 +251,8 @@ nonisolated public enum MarkdownHighlighter {
         var rest = q + run
         while char(rest) == 0x20 || char(rest) == 0x09 { rest += 1 }
         line.contentStart = p
+        // a formula is looked for again only after the block, as a part of the text on its own
+        runStart = NSMaxRange(whole); runAfterBlank = false; runAfterList = state.inList
         if run >= open.count, rest >= end, q - p <= 3 {
           line.kind = .fenceClose
           line.marks.append(NSRange(location: q, length: run))
@@ -240,6 +267,8 @@ nonisolated public enum MarkdownHighlighter {
       if state.inFrontMatter || (whole.location == 0 && frontMatterEnd(text) != nil) {
         line.kind = .frontMatter
         line.contentStart = whole.location
+        // which the preview reads as blank lines
+        runStart = NSMaxRange(whole); runAfterBlank = true; runAfterList = false
         if whole.location == 0 {
           state.inFrontMatter = true
           line.marks.append(NSRange(location: whole.location, length: end - whole.location))
@@ -248,6 +277,41 @@ nonisolated public enum MarkdownHighlighter {
           line.marks.append(NSRange(location: whole.location, length: end - whole.location))
         }
         continue
+      }
+
+      // math: the formulas of the lines from the last blank one to the next, found as the preview finds them
+      if endsMath(text, from: whole.location, to: end) {
+        runStart = NSMaxRange(whole); runAfterBlank = true; runAfterList = state.inList
+      } else if math == nil || location >= math!.end {
+        if NSMaxRange(whole) > searchedTo || (dollarAt.map { $0 < location } ?? false) {
+          let to = min(length, max(NSMaxRange(whole), location + 8192))
+          dollarAt = MathRun.dollar(text, from: location, to: to, scratch: &scratch)
+          searchedTo = dollarAt.map { $0 + 1 } ?? to
+        }
+        if let dollar = dollarAt, dollar < NSMaxRange(whole) {
+          math = MathRun(text, from: runStart, afterBlank: runAfterBlank, afterList: runAfterList, scratch: &scratch)
+        }
+      }
+      if var run = math, location < run.end {
+        line.math = run.formulas(on: whole)
+        math = run
+        // a line of a formula that started above: its text, after the quote marks the formula's first line had
+        if let first = line.math.first, first.location < whole.location {
+          let depth = previous?.quoteDepth ?? 0
+          while line.quoteDepth < depth {
+            var q = p
+            while char(q) == 0x20 || char(q) == 0x09 { q += 1 }
+            guard char(q) == 0x3E else { break }
+            line.marks.append(NSRange(location: q, length: 1))
+            p = q + 1
+            if char(p) == 0x20 { p += 1 }
+            line.quoteDepth += 1
+          }
+          line.quoteDepth = depth
+          line.contentStart = p
+          line.kind = .paragraph
+          continue
+        }
       }
 
       // what the line is in: quotes and list items, in any nesting
@@ -320,7 +384,7 @@ nonisolated public enum MarkdownHighlighter {
         }
         if startsBlock(text, at: p, end: end) { state.inTable = false } else {
           line.kind = .tableRow
-          line.marks.append(contentsOf: pipes(text, from: p, to: end))
+          line.marks.append(contentsOf: pipes(text, from: p, to: end, math: line.math))
           state.tableLines += 1
           continue
         }
@@ -379,7 +443,7 @@ nonisolated public enum MarkdownHighlighter {
       if contains(text, 0x7C, from: p, to: end), previous?.kind != .paragraph || line.startsItem,
          isTableDelimiter(text, lineAfter: whole) {
         line.kind = .tableRow
-        line.marks.append(contentsOf: pipes(text, from: p, to: end))
+        line.marks.append(contentsOf: pipes(text, from: p, to: end, math: line.math))
         state.inTable = true
         state.tableLines = 1
         continue
@@ -409,6 +473,104 @@ nonisolated public enum MarkdownHighlighter {
       line.kind = .paragraph
     }
     return false
+  }
+
+  /// Whether a line ends a formula's reach, as a blank line does for the preview: nothing on it but spaces, tabs and
+  /// quote marks.
+  private static func endsMath(_ text: NSString, _ line: MarkdownLine) -> Bool {
+    endsMath(text, from: line.range.location, to: line.contentEnd)
+  }
+  private static func endsMath(_ text: NSString, from: Int, to: Int) -> Bool {
+    var i = from
+    while i < to {
+      let c = text.character(at: i)
+      if c != 0x20, c != 0x09, c != 0x3E { return false }
+      i += 1
+    }
+    return true
+  }
+
+  /// The formulas of the lines from one that has text to the next blank one: MathFinder over them, as the preview
+  /// reads them. Lines with no dollar cost one look at their characters.
+  struct MathRun {
+    /// Where the blank line after them starts, or the text's end.
+    let end: Int
+    private var formulas: [NSRange] = []
+    /// The first formula that may reach a line not yet asked about.
+    private var next = 0
+
+    init(_ text: NSString, from: Int, afterBlank: Bool, afterList: Bool, scratch: inout [unichar]) {
+      let (end, _, possible) = Self.reach(text, from: from, scratch: &scratch)
+      self.end = end
+      guard possible else { return }
+      var units = [unichar](repeating: 0, count: end - from)
+      text.getCharacters(&units, range: NSRange(location: from, length: end - from))
+      formulas = MathFinder.find(units, MathFinder.Lines(units), afterBlank: afterBlank, afterList: afterList)
+        .map { NSRange(location: from + $0.range.location, length: $0.range.length) }
+    }
+
+    /// Where the lines from `from` end, at the next blank line or the text's end; whether they have a dollar; and
+    /// whether one of their dollars can be a formula's: `$$`, or a `$` with no space before it and no digit after it,
+    /// which a formula's closing one is. Prices, "$5 and $10", have none, and are not read for formulas.
+    static func reach(_ text: NSString, from: Int, scratch buffer: inout [unichar]) -> (end: Int, dollar: Bool, possible: Bool) {
+      let length = text.length
+      var at = from, end = length, dollar = false, possible = false
+      var previous: unichar = 0x20, closing = false
+      var lineStart = from, blank = true, afterReturn = false
+      if buffer.isEmpty { buffer = [unichar](repeating: 0, count: 2048) }
+      // a paragraph is mostly shorter than a piece: read a short one first
+      var size = 256
+      scan: while at < length {
+        let piece = min(size, buffer.count, length - at)
+        size = buffer.count
+        text.getCharacters(&buffer, range: NSRange(location: at, length: piece))
+        for k in 0..<piece {
+          let c = buffer[k], i = at + k
+          if closing { closing = false; if c < 0x30 || c > 0x39 { possible = true } }
+          if c == 0x24 {
+            if previous == 0x24 { possible = true }
+            if previous != 0x20, previous != 0x09, previous != 0x0A, previous != 0x0D { closing = true }
+          }
+          previous = c
+          if c == 0x0A || c == 0x0D {
+            if c == 0x0A, afterReturn { afterReturn = false; lineStart = i + 1; continue }
+            if blank, lineStart > from { end = lineStart; break scan }
+            afterReturn = c == 0x0D
+            lineStart = i + 1
+            blank = true
+            continue
+          }
+          afterReturn = false
+          if c == 0x24 { dollar = true }
+          if c != 0x20, c != 0x09, c != 0x3E { blank = false }
+        }
+        at += piece
+      }
+      if at >= length, blank, lineStart > from, lineStart < length { end = lineStart }
+      return (end, dollar, possible || closing)
+    }
+
+    /// The first dollar from `from` to `to`, or nil.
+    static func dollar(_ text: NSString, from: Int, to: Int, scratch buffer: inout [unichar]) -> Int? {
+      if buffer.isEmpty { buffer = [unichar](repeating: 0, count: 2048) }
+      var at = from
+      while at < to {
+        let piece = min(buffer.count, to - at)
+        text.getCharacters(&buffer, range: NSRange(location: at, length: piece))
+        for k in 0..<piece where buffer[k] == 0x24 { return at + k }
+        at += piece
+      }
+      return nil
+    }
+
+    /// The formulas that have a part on `line`; the lines are asked about in their order.
+    mutating func formulas(on line: NSRange) -> [NSRange] {
+      while next < formulas.count, NSMaxRange(formulas[next]) <= line.location { next += 1 }
+      var out: [NSRange] = []
+      var k = next
+      while k < formulas.count, formulas[k].location < NSMaxRange(line) { out.append(formulas[k]); k += 1 }
+      return out
+    }
   }
 
   private static func endsWithLineBreak(_ text: NSString) -> Bool {
@@ -504,13 +666,13 @@ nonisolated public enum MarkdownHighlighter {
     return isDelimiterRow(text, from: from, to: to)
   }
 
-  /// A table's pipes: not the ones escaped with a backslash.
-  private static func pipes(_ text: NSString, from: Int, to: Int) -> [NSRange] {
+  /// A table's pipes: not the ones escaped with a backslash, nor those in a formula.
+  private static func pipes(_ text: NSString, from: Int, to: Int, math: [NSRange]) -> [NSRange] {
     var out: [NSRange] = [], i = from
     while i < to {
       let c = text.character(at: i)
       if c == 0x5C { i += 2; continue }
-      if c == 0x7C { out.append(NSRange(location: i, length: 1)) }
+      if c == 0x7C, !math.contains(where: { NSLocationInRange(i, $0) }) { out.append(NSRange(location: i, length: 1)) }
       i += 1
     }
     return out
@@ -753,16 +915,16 @@ nonisolated public enum MarkdownHighlighter {
         var from = line.contentStart, to = line.contentEnd
         if let first = line.marks.last(where: { $0.location == line.contentStart }) { from = NSMaxRange(first) }
         if let closing = line.marks.last, closing.location > from { to = closing.location }
-        inline(text, segments: [NSRange(location: from, length: max(0, to - from))], add: add, span: span)
+        inline(text, segments: [NSRange(location: from, length: max(0, to - from))], math: line.math, add: add, span: span)
       case .setextUnderline(let level):
         add(.heading(level), NSRange(location: line.contentStart, length: line.contentEnd - line.contentStart))
       case .tableRow:
         var from = line.contentStart
         for pipe in line.marks where pipe.location >= line.contentStart && pipe.length == 1 && text.character(at: pipe.location) == 0x7C {
-          if pipe.location > from { inline(text, segments: [NSRange(location: from, length: pipe.location - from)], add: add, span: span) }
+          if pipe.location > from { inline(text, segments: [NSRange(location: from, length: pipe.location - from)], math: line.math, add: add, span: span) }
           from = NSMaxRange(pipe)
         }
-        if line.contentEnd > from { inline(text, segments: [NSRange(location: from, length: line.contentEnd - from)], add: add, span: span) }
+        if line.contentEnd > from { inline(text, segments: [NSRange(location: from, length: line.contentEnd - from)], math: line.math, add: add, span: span) }
       case .linkReference:
         if let url = line.marks.last { add(.url, url) }
       case .frontMatter:
@@ -774,15 +936,17 @@ nonisolated public enum MarkdownHighlighter {
       case .paragraph:
         // the lines of one paragraph are read together: emphasis and links run over its line breaks
         var segments: [NSRange] = []
+        var math: [NSRange] = []
         var j = i
         while j < lines.count, lines[j].kind == .paragraph, j == i || (!lines[j].startsItem && lines[j].quoteDepth == line.quoteDepth) {
           segments.append(NSRange(location: lines[j].contentStart, length: lines[j].contentEnd - lines[j].contentStart))
+          for formula in lines[j].math where math.last.map({ $0.location < formula.location }) ?? true { math.append(formula) }
           if lines[j].setextLevel > 0 {
             add(.heading(lines[j].setextLevel), NSRange(location: lines[j].contentStart, length: lines[j].contentEnd - lines[j].contentStart))
           }
           j += 1
         }
-        inline(text, segments: segments, add: add, span: span)
+        inline(text, segments: segments, math: math, add: add, span: span)
         for k in i..<min(j, lineRange.upperBound) { marks(of: lines[k], add: add) }
         i = j
         continue
@@ -828,7 +992,8 @@ nonisolated public enum MarkdownHighlighter {
 
   /// `segments` are the pieces of one paragraph in the text, read as if joined by line breaks.
   /// `span`, when given, hears of each span with its two marks, as places in the text.
-  private static func inline(_ text: NSString, segments: [NSRange], add: (MarkdownStyle, NSRange) -> Void,
+  /// `math` are the formulas in them, whole: nothing in one is read as Markdown.
+  private static func inline(_ text: NSString, segments: [NSRange], math: [NSRange] = [], add: (MarkdownStyle, NSRange) -> Void,
                              span: ((MarkdownStyle, NSRange, NSRange) -> Void)? = nil) {
     var chars: [unichar] = [], map: [Int] = []
     for (index, segment) in segments.enumerated() where segment.length > 0 || segments.count > 1 {
@@ -855,6 +1020,18 @@ nonisolated public enum MarkdownHighlighter {
 
     var delimiters: [Delimiter] = []
     var brackets: [Bracket] = []
+
+    // each formula's place in the buffer: where it starts, to where it ends
+    var formulaEnd: [Int: (end: Int, formula: NSRange)] = [:]
+    func firstIndex(atOrAfter place: Int) -> Int {
+      var low = 0, high = n
+      while low < high { let mid = (low + high) / 2; if map[mid] < place { low = mid + 1 } else { high = mid } }
+      return low
+    }
+    for formula in math {
+      let from = firstIndex(atOrAfter: formula.location), to = firstIndex(atOrAfter: NSMaxRange(formula))
+      if from < to { formulaEnd[from] = (to, formula) }
+    }
 
     func resolve(above bottom: Int) {
       var ci = bottom
@@ -890,6 +1067,16 @@ nonisolated public enum MarkdownHighlighter {
 
     var i = 0
     while i < n {
+      if !formulaEnd.isEmpty, let (end, formula) = formulaEnd[i] {
+        // a formula: its dollars are marks, and nothing in it is Markdown
+        emit(.math, i, end)
+        let place = map[i]
+        let dollars = formula.length >= 4 && text.character(at: formula.location + 1) == 0x24 ? 2 : 1
+        if place == formula.location { emit(.mark, i, i + dollars) }
+        if map[end - 1] == NSMaxRange(formula) - 1 { emit(.mark, end - dollars, end) }
+        i = end
+        continue
+      }
       let c = chars[i]
       switch c {
       case 0x5C:   // a backslash takes the meaning off what follows
