@@ -699,6 +699,8 @@ nonisolated struct PreviewRenderer {
         appendMath(math, to: out, size: size, color: color, link: piece.link)
         continue
       }
+      // a display formula stands on a line of its own: the line's end beside it is no space at either end of a line
+      if Self.breakBesideDisplayMath(pieces, index) { continue }
       var text = piece.text
       if piece.inline.contains(.softBreak) { text = " " }
       if piece.inline.contains(.lineBreak) { text = "\u{2028}" }
@@ -731,6 +733,14 @@ nonisolated struct PreviewRenderer {
       }
       out.append(NSAttributedString(string: text, attributes: attributes))
     }
+  }
+
+  /// Whether the piece at `index` is the end of a written line right before or after a display formula, which is set
+  /// on a line of its own and needs no space beside it.
+  nonisolated static func breakBesideDisplayMath(_ pieces: [Piece], _ index: Int) -> Bool {
+    guard pieces[index].inline.contains(.softBreak) else { return false }
+    let before = index > 0 ? pieces[index - 1].math : nil, after = index + 1 < pieces.count ? pieces[index + 1].math : nil
+    return before?.display == true || after?.display == true
   }
 
   /// A formula: its picture, set on the line the letters stand on, scaled to them; or, when KaTeX cannot make it, the
