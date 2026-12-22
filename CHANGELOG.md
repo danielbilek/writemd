@@ -3,6 +3,20 @@
 What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
 release page, and refuses to build a version that has no section here.
 
+## 2.4.1
+
+### Better
+
+- Diagrams are filled in your profile's colours, light or dark, with words that stay readable on them. Before, every box had Mermaid's own lavender fill.
+
+### Fixed
+
+- In the preview and in exports, the line after a `$$` formula no longer starts with an extra space.
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
 ## 2.4.0
 
 ### New
