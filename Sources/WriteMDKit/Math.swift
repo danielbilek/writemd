@@ -443,8 +443,10 @@ nonisolated final class MathTeX: @unchecked Sendable {
   }
   /// True while KaTeX is in memory. For tests.
   var isLoaded: Bool { lock.withLock { loaded != nil } }
-  /// How many times KaTeX was read. For tests.
+  /// How many times KaTeX was read, and how many formulas it made (not found already made). For tests.
   private(set) var loads = 0
+  var made: Int { lock.withLock { madeCount } }
+  private var madeCount = 0
 
   private var context: JSContext? {
     if let loaded { return loaded }
@@ -474,6 +476,7 @@ nonisolated final class MathTeX: @unchecked Sendable {
     let key = output.rawValue + (display ? "D" : "I") + tex
     if let known = cache[key] { return known }
     let result: Result
+    madeCount += 1
     if let value = context?.objectForKeyedSubscript("__writemdMath")?.call(withArguments: [tex, display, output.rawValue]),
        value.isString, let text = value.toString() {
       result = text.hasPrefix("ok:") ? .html(String(text.dropFirst(3))) : .error(String(text.dropFirst(6)))
