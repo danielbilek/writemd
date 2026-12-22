@@ -55,13 +55,14 @@ nonisolated enum Mermaid {
   }
 
   /// Mermaid's look for a palette: its dark or its default theme by the background, with the text's colour, the accent
-  /// and the profile's letters where Mermaid takes them. The background is the code box's, which the picture is drawn on.
+  /// and the profile's letters where Mermaid takes them. The diagram is drawn on nothing, straight on the page; the
+  /// page's colour is given as Mermaid's background, which it puts behind the words on lines.
   static func look(for palette: Palette) -> String {
     let theme = palette.theme
     func hex(_ color: NSColor) -> String { HTMLLook.css(color.withAlphaComponent(1)) }
     let variables: [String: Any] = [
       "darkMode": palette.darkBackground,
-      "background": hex(palette.bgElevated),
+      "background": hex(palette.bg),
       "fontFamily": HTMLLook.fontFamily(theme.fontFamily),
       "fontSize": "\(Int(theme.fontSize.rounded()))px",
       "textColor": hex(palette.text),
@@ -298,6 +299,8 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
     guard drawing == nil, queue.isEmpty else { return }
     web?.navigationDelegate = nil
     web = nil
+    // what was freed with it is handed back to the system, not kept by the allocator for later
+    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { malloc_zone_pressure_relief(nil, 0) }
     ready = false
     whenReady = []
   }
@@ -305,21 +308,26 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
   // MARK: the web view
 
   /// The page Mermaid runs in: nothing may be loaded into it from anywhere, and no script but Mermaid's and the app's.
+  /// Mermaid is read by WebKit from the app's own file, never by the app: the 2.6 MB of its script would otherwise be
+  /// held, and copied, in the app's memory as well as in the web process.
   static let page = """
     <!DOCTYPE html><html><head><meta charset="utf-8">\
-    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:">\
-    <style>html, body { margin: 0; padding: 0; }</style></head><body></body></html>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src writemd-mermaid:; style-src 'unsafe-inline'; img-src data:; font-src data:">\
+    <style>html, body { margin: 0; padding: 0; background: transparent; }</style>\
+    <script src="mermaid.min.js"></script></head><body></body></html>
     """
+  /// The page's address. Nothing else may be loaded as a page.
+  static let pageBase = URL(string: "writemd-mermaid://app/")!
 
   /// The app's part, run after Mermaid: draws one diagram and measures it.
   private static let script = """
-    window.__writemdDraw = async function (id, code, look, background) {
+    window.__writemdDraw = async function (id, code, look) {
       const settings = JSON.parse(look);
       settings.startOnLoad = false;
       settings.securityLevel = 'strict';
       settings.suppressErrorRendering = true;
       mermaid.initialize(settings);
-      document.body.style.background = background;
+      document.body.style.background = 'transparent';
       document.body.innerHTML = '';
       try {
         await mermaid.parse(code);
@@ -347,22 +355,25 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
     if web != nil, ready { then(); return }
     whenReady.append(then)
     guard web == nil else { return }
-    guard let source = AppResources.text("mermaid.min.js") else {
+    guard let file = AppResources.url("mermaid.min.js") else {
       whenReady = []
       if let key = drawing { finished(key, .failed("Mermaid is missing from the app.")) }
       return
     }
     let configuration = WKWebViewConfiguration()
+    configuration.setURLSchemeHandler(MermaidScript(file: file), forURLScheme: "writemd-mermaid")
     // nothing kept on the disk, and nothing from the web
     configuration.websiteDataStore = .nonPersistent()
     let content = WKUserContentController()
-    content.addUserScript(WKUserScript(source: source + "\n" + Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+    content.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
     configuration.userContentController = content
     let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 1600, height: 1200), configuration: configuration)
     view.navigationDelegate = self
     web = view
     ready = false
-    view.loadHTMLString(Self.page, baseURL: nil)
+    // drawn on nothing: the page's own background is let through, so the diagram stands on the preview's
+    view.setValue(false, forKey: "drawsBackground")
+    view.loadHTMLString(Self.page, baseURL: Self.pageBase)
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
@@ -376,8 +387,9 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
   /// Only the page itself is let in: a link in a diagram goes nowhere.
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
-    let url = action.request.url?.absoluteString ?? ""
-    decisionHandler(url == "about:blank" || url.isEmpty ? .allow : .cancel)
+    let url = action.request.url
+    let page = url == nil || url?.absoluteString == "about:blank" || url == Self.pageBase
+    decisionHandler(page ? .allow : .cancel)
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
@@ -403,8 +415,6 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
     renders += 1
     serial += 1
     let id = "writemd-mermaid-\(serial)"
-    let background = (try? JSONSerialization.jsonObject(with: Data(key.look.utf8)) as? [String: Any])
-      .flatMap { ($0["themeVariables"] as? [String: Any])?["background"] as? String } ?? "white"
     // a diagram that never comes back is given up, and the web view with it
     var over = false
     let guardTime = DispatchWorkItem { [weak self] in
@@ -415,8 +425,8 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
       self.finished(key, .failed("Mermaid took too long to draw the diagram."))
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + 15, execute: guardTime)
-    web.callAsyncJavaScript("return await window.__writemdDraw(id, code, look, background);",
-                            arguments: ["id": id, "code": key.code, "look": key.look, "background": background],
+    web.callAsyncJavaScript("return await window.__writemdDraw(id, code, look);",
+                            arguments: ["id": id, "code": key.code, "look": key.look],
                             in: nil, in: .page) { [weak self] outcome in
       guard let self, !over, self.drawing == key else { return }
       let value = (try? outcome.get()) as? [String: Any]
@@ -449,6 +459,26 @@ final class MermaidEngine: NSObject, WKNavigationDelegate {
       }
     }
   }
+}
+
+/// Hands Mermaid's script to the page, from the app's file mapped into memory, not read into it: the page asks for
+/// it by an address only this web view knows, and nothing else is answered.
+final class MermaidScript: NSObject, WKURLSchemeHandler {
+  let file: URL
+  init(file: URL) { self.file = file }
+
+  func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+    guard let url = task.request.url, url.lastPathComponent == "mermaid.min.js",
+          let data = try? Data(contentsOf: file, options: .alwaysMapped) else {
+      task.didFailWithError(URLError(.fileDoesNotExist))
+      return
+    }
+    task.didReceive(URLResponse(url: url, mimeType: "text/javascript", expectedContentLength: data.count, textEncodingName: "utf-8"))
+    task.didReceive(data)
+    task.didFinish()
+  }
+
+  func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
 }
 
 /// The diagrams of one preview: what its last rendering showed, which a rendering shows while a changed diagram is
