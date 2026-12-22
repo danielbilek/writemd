@@ -628,6 +628,8 @@ nonisolated final class HTMLWriter {
       }
       // a callout's symbol: its title says what it is
       if piece.symbol != nil { continue }
+      // a display formula stands on a line of its own, with no space beside it
+      if PreviewRenderer.breakBesideDisplayMath(pieces, index) { continue }
       var text = piece.text
       if piece.inline.contains(.softBreak) { text = "\n" }
       if piece.inline.contains(.lineBreak) { text = "\u{2028}" }
