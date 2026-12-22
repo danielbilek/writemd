@@ -62,10 +62,14 @@ final class PrintPictureCell: NSTextAttachmentCell {
   let border: NSColor
   let limits: Limits
 
-  init(picture: NSImage, border: NSColor, limits: Limits) {
+  /// Rounded and bordered, as a picture is; a diagram is printed as it is.
+  let framed: Bool
+
+  init(picture: NSImage, border: NSColor, limits: Limits, framed: Bool = true) {
     self.picture = picture
     self.border = border
     self.limits = limits
+    self.framed = framed
     super.init()
   }
   required init(coder: NSCoder) { fatalError() }
@@ -79,6 +83,10 @@ final class PrintPictureCell: NSTextAttachmentCell {
   }
 
   override nonisolated func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+    guard framed else {
+      picture.draw(in: cellFrame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      return
+    }
     let path = NSBezierPath(roundedRect: cellFrame.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
     NSGraphicsContext.saveGraphicsState()
     path.addClip()
@@ -135,7 +143,8 @@ nonisolated final class PrintLayout: @unchecked Sendable {
     text.enumerateAttribute(.previewPicture, in: NSRange(location: 0, length: text.length)) { value, range, _ in
       guard let picture = value as? NSImage else { return }
       let paper = NSTextAttachment()
-      paper.attachmentCell = PrintPictureCell(picture: picture, border: border, limits: limits)
+      let diagram = text.attribute(.previewDiagram, at: range.location, effectiveRange: nil) != nil
+      paper.attachmentCell = PrintPictureCell(picture: picture, border: border, limits: limits, framed: !diagram)
       text.addAttribute(.attachment, value: paper, range: range)
     }
   }
@@ -491,24 +500,28 @@ extension DocumentWindowController {
       autoreleasepool { for url in made.1 { _ = images.state(of: url) } }
       images.whenRead(timeout: timeout) {
         images.onChange = {}
-        guard let self, job.isLive else { return }
-        var ready = renderer
-        ready.frozen = images.snapshot()
-        // what the reading of a long text leaves to be let go later is let go at once
-        self.away(job, (ready, made.0), { input in
-          Handed(autoreleasepool { PrintLayout.paperText(from: input.0.render(input.1)) })
-        }, then: { [weak self] paper in
-          let limits = PrintPictureCell.Limits()
-          PrintLayout.setPictures(in: paper.value, border: palette.border, limits: limits)
-          self?.away(job, paper, { paper -> PrintLayout in
-            let layout = PrintLayout(paper: paper.value, palette: palette, limits: limits)
-            if let size { autoreleasepool { _ = layout.paginate(for: size) } }
-            return layout
-          }, then: { [weak self] layout in
-            if given == nil { self?.finishJob(job) }
-            done(PrintView(layout: layout, palette: palette, title: title))
+        guard job.isLive else { return }
+        // the diagrams in the paper's look, waited for as the pictures are
+        MermaidEngine.shared.drawn(in: made.0, palette: palette, timeout: timeout) { [weak self] diagrams in
+          guard let self, job.isLive else { return }
+          var ready = renderer
+          ready.frozen = images.snapshot().with(diagrams)
+          // what the reading of a long text leaves to be let go later is let go at once
+          self.away(job, (ready, made.0), { input in
+            Handed(autoreleasepool { PrintLayout.paperText(from: input.0.render(input.1)) })
+          }, then: { [weak self] paper in
+            let limits = PrintPictureCell.Limits()
+            PrintLayout.setPictures(in: paper.value, border: palette.border, limits: limits)
+            self?.away(job, paper, { paper -> PrintLayout in
+              let layout = PrintLayout(paper: paper.value, palette: palette, limits: limits)
+              if let size { autoreleasepool { _ = layout.paginate(for: size) } }
+              return layout
+            }, then: { [weak self] layout in
+              if given == nil { self?.finishJob(job) }
+              done(PrintView(layout: layout, palette: palette, title: title))
+            })
           })
-        })
+        }
       }
     })
   }

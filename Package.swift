@@ -14,6 +14,7 @@ let package = Package(
         .copy("Resources/highlight.min.js"), .copy("Resources/highlight.js-LICENSE.txt"),
         .copy("Resources/emoji.txt"), .copy("Resources/gemoji-LICENSE.txt"),
         .copy("Resources/katex"), .copy("Resources/katex-LICENSE.txt"),
+        .copy("Resources/mermaid.min.js"), .copy("Resources/mermaid-LICENSE.txt"), .copy("Resources/mermaid-THIRD-PARTY-NOTICES.txt"),
       ],
       swiftSettings: [.defaultIsolation(MainActor.self)]),
     .executableTarget(name: "WriteMD", dependencies: ["WriteMDKit"], swiftSettings: [.defaultIsolation(MainActor.self)]),

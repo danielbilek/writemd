@@ -229,6 +229,7 @@ nonisolated struct HTMLLook {
       ("hr", "hr", "border: 0; border-top: 1px solid \(Self.css(palette.borderStrong)); margin: 1.8em 0;"),
       ("img", "img", "max-width: 100%; height: auto; border: 1px solid \(lines); border-radius: 10px; vertical-align: middle;"),
       ("img.block", "img.block", "display: block; margin: 0.3em 0;"),
+      ("figure.mermaid", "figure.mermaid", "margin: 0.8em 0; padding: 0; overflow-x: auto; text-align: center;"),
       ("toc ul", "nav.toc ul", "list-style: none; margin: 0; padding-left: 1.2em;"),
       ("toc ul.top", "nav.toc > ul", "padding-left: 0; margin: 0.6em 0;"),
       ("section.footnotes", "section.footnotes", "margin-top: 1.8em;"),
@@ -256,7 +257,7 @@ nonisolated struct HTMLLook {
   /// The style sheet of a file: the rules, and on paper the page's own margins with no column.
   var sheet: String {
     var out = rules.map { "\($0.selector) { \($0.css) }" }.joined(separator: "\n")
-    out += "\nh1, h2, h3, h4, h5, h6 { break-after: avoid; }\npre, blockquote, aside, tr, img { break-inside: avoid; }"
+    out += "\nh1, h2, h3, h4, h5, h6 { break-after: avoid; }\npre, blockquote, aside, tr, img, figure { break-inside: avoid; }"
     out += "\n@media print { article { max-width: none; padding: 0; } }"
     return out
   }
@@ -329,6 +330,8 @@ nonisolated final class HTMLWriter {
   /// KaTeX could not make was written as its TeX.
   private var mathHTML = ""
   private var mathErrors = false
+  /// How many diagrams have been written, which names each one.
+  private var diagrams = 0
 
   init(parsed: PreviewRenderer.Parsed, palette: Palette, styling: HTMLStyling, pictures: HTMLPictures, clip: HTMLClip? = nil) {
     self.parsed = parsed
@@ -468,7 +471,13 @@ nonisolated final class HTMLWriter {
     case .code(let language):
       var code = block.pieces.map(\.text).joined()
       if code.hasSuffix("\n") { code.removeLast() }
-      writeCode(code, language: language, block: number)
+      if Mermaid.isDiagram(language), case .drawn(let diagram)? = pictures.images?.diagrams.results[code] {
+        // the diagram as the SVG Mermaid drew, in the page: no script, and a name of its own for each one shown
+        diagrams += 1
+        out += "<figure class=\"mermaid\"\(style(["figure.mermaid"]))>\(diagram.svg(named: "mermaid-\(diagrams)"))</figure>\n"
+      } else {
+        writeCode(code, language: language, block: number)
+      }
     case .heading(let level):
       let heading = headingIDs[number].map { " id=\"\(Self.escape($0, quotes: true))\"" } ?? id
       out += "<h\(level)\(heading)\(style(["h\(level)"]))>"
@@ -1118,9 +1127,13 @@ extension DocumentWindowController {
       images.whenRead(timeout: timeout) {
         images.onChange = {}
         guard job.isLive else { return }
-        var ready = renderer
-        ready.frozen = images.snapshot()
-        done(ready, made.0)
+        // the diagrams are drawn in the same look, and waited for as the pictures are
+        MermaidEngine.shared.drawn(in: made.0, palette: renderer.palette, timeout: timeout) { diagrams in
+          guard job.isLive else { return }
+          var ready = renderer
+          ready.frozen = images.snapshot().with(diagrams)
+          done(ready, made.0)
+        }
       }
     })
   }
@@ -1204,23 +1217,33 @@ extension DocumentWindowController {
       // and the selection found in it; nothing of the preview is asked for, so it is not set again
       var renderer = PreviewRenderer(palette: palette, images: preview.readPictures, folder: documentFolder)
       renderer.origins = PreviewOrigins()
-      renderer.frozen = preview.readPictures.asDrawn()
+      let pictures = preview.readPictures.asDrawn(), shown = preview.drawnDiagrams
       let markdown = preview.renderedMarkdown
       let wanted = preview.textView.selectedRange()
-      away(job, renderer, { renderer -> CopyMade in
-        func made(_ parsed: PreviewRenderer.Parsed, _ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?) -> CopyMade {
-          CopyMade.make(kind, parsed, rendered, clip, pictures: renderer.frozen, palette: palette, title: title)
+      away(job, renderer, { renderer in renderer.parse(markdown) }, then: { [weak self] parsed in
+        // the diagrams in the copy's own look, as the words around them are: the preview's are in the window's look,
+        // light lines in a dark profile, which would all but vanish on white paper. Those drawn already are kept, so a
+        // second copy waits for nothing.
+        MermaidEngine.shared.drawn(in: parsed, palette: palette, timeout: Self.printPictureTimeout) { diagrams in
+          guard let self, job.isLive else { return }
+          var ready = renderer
+          ready.frozen = pictures.with(Self.inPreviewShape(diagrams, shown: shown))
+          self.away(job, (ready, parsed), { input -> CopyMade in
+            let renderer = input.0, parsed = input.1
+            func made(_ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?) -> CopyMade {
+              CopyMade.make(kind, parsed, rendered, clip, pictures: renderer.frozen, palette: palette, title: title)
+            }
+            if wanted.length == 0, kind == .html { return made(NSAttributedString(), nil) }
+            let marked = renderer.render(parsed)
+            let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
+            guard selected.length > 0 else { return made(marked, nil) }
+            // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
+            let clip = HTMLClip.of(selected, in: marked)
+              ?? HTMLClip(start: .init(block: Int.max, piece: 0, offset: 0), end: .init(block: -1, piece: 0, offset: 0))
+            return made(marked.attributedSubstring(from: selected), clip)
+          }, then: { done(HTMLCopy($0)) })
         }
-        let parsed = renderer.parse(markdown)
-        if wanted.length == 0, kind == .html { return made(parsed, NSAttributedString(), nil) }
-        let marked = renderer.render(parsed)
-        let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
-        guard selected.length > 0 else { return made(parsed, marked, nil) }
-        // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
-        let clip = HTMLClip.of(selected, in: marked)
-          ?? HTMLClip(start: .init(block: Int.max, piece: 0, offset: 0), end: .init(block: -1, piece: 0, offset: 0))
-        return made(parsed, marked.attributedSubstring(from: selected), clip)
-      }, then: { done(HTMLCopy($0)) })
+      })
       return
     }
     let range = textView.selectedRange()
@@ -1232,5 +1255,19 @@ extension DocumentWindowController {
         CopyMade.make(kind, input.1, { input.0.render(input.1) }, nil, pictures: input.0.frozen, palette: palette, title: title)
       }, then: { done(HTMLCopy($0)) })
     }
+  }
+
+  /// The diagrams drawn for a copy, in the shape the preview showed them: the selection is found in the page as the
+  /// preview drew it, so a diagram is a picture in the copy only where it was one there, and its code where its code
+  /// was. A picture the copy's look could not draw in time is the preview's own.
+  nonisolated static func inPreviewShape(_ drawn: MermaidDrawn, shown: MermaidDrawn) -> MermaidDrawn {
+    var shaped = MermaidDrawn()
+    for (code, was) in shown.results {
+      switch (was, drawn.results[code]) {
+      case (.drawn, .drawn?), (.failed, .failed?): shaped.results[code] = drawn.results[code]
+      default: shaped.results[code] = was
+      }
+    }
+    return shaped
   }
 }

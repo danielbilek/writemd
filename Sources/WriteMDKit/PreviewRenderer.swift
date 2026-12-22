@@ -23,6 +23,8 @@ extension NSAttributedString.Key {
   nonisolated static let previewMath = NSAttributedString.Key("WriteMDPreviewMath")
   /// A formula KaTeX could not make, shown as written.
   nonisolated static let previewMathError = NSAttributedString.Key("WriteMDPreviewMathError")
+  /// A diagram's picture (Mermaid.swift): drawn on the page as it is, with no frame.
+  nonisolated static let previewDiagram = NSAttributedString.Key("WriteMDPreviewDiagram")
 }
 
 /// One box, shared by every character in it.
@@ -48,6 +50,9 @@ nonisolated struct PreviewRenderer {
   /// For a rendering away from the main thread: the pictures as they were when the work was handed over, asked in
   /// place of `images`, which only the main thread may ask.
   var frozen: PictureStates? = nil
+  /// The preview's diagrams, asked on the main thread when nothing is `frozen` (Mermaid.swift). Without either, a
+  /// diagram's text is shown as code.
+  var diagrams: PreviewDiagrams? = nil
 
   private var theme: CustomTheme { palette.theme }
   private var size: CGFloat { theme.fontSize }
@@ -313,8 +318,11 @@ nonisolated struct PreviewRenderer {
     if extras.askedForEmoji { EmojiTable.shared.keep() }
     // the preview's pass with math is over: KaTeX keeps what it and the pass before asked for
     if frozen == nil, extras.mathCount > 0, !extras.findingMath { MathTeX.shared.passEnded() }
-    // the last block's own space below it, which nothing follows to hold
-    if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
+    // the last block's own space below it, which nothing follows to hold; but a box's room below its last line is the
+    // box's, kept by that line's end, without which the box ends right under the letters
+    if out.length > 0, out.string.hasSuffix("\n"), out.attribute(.previewCodeBlock, at: out.length - 1, effectiveRange: nil) == nil {
+      out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1))
+    }
     return out
   }
 
@@ -491,6 +499,24 @@ nonisolated struct PreviewRenderer {
     case .code(let language):
       var code = block.pieces.map(\.text).joined()
       if code.hasSuffix("\n") { code.removeLast() }
+      var failure: String?
+      if Mermaid.isDiagram(language) {
+        switch diagram(code) {
+        case .diagram(let drawn):
+          // a picture on a line of its own, standing on the line, as a picture in a paragraph does
+          out.append(diagramLine(drawn))
+          let (style, baseline) = paragraphStyle(fontSize: size, lineFactor: factor)
+          style.paragraphSpacingBefore = spaceBefore
+          style.firstLineHeadIndent = x; style.headIndent = x
+          style.maximumLineHeight = 0
+          style.alignment = .center
+          finish(style, baseline: baseline)
+          out.addAttribute(.baselineOffset, value: 0, range: NSRange(location: 0, length: 1))
+          return out
+        case .failed(let message): failure = message
+        case .code: break
+        }
+      }
       let fontSize = 0.85 * size
       let mono = font(fontSize, mono: true)
       let colored = NSMutableAttributedString()
@@ -504,6 +530,12 @@ nonisolated struct PreviewRenderer {
         colored.append(NSAttributedString(string: code, attributes: [.font: mono, .foregroundColor: textColor]))
       }
       colored.append(NSAttributedString(string: "\n", attributes: [.font: mono, .foregroundColor: textColor]))
+      if let failure {
+        // what Mermaid said was wrong, muted, under the code it was said of
+        colored.append(NSAttributedString(string: "Mermaid: \(failure)\n", attributes: [
+          .font: font(fontSize, italic: true), .foregroundColor: palette.textMuted,
+        ]))
+      }
       return boxed(colored, fontSize: fontSize, pad: 16, side: 1.2 * 16, spaceBefore: spaceBefore, x: x, bars: bars, colors: colors)
 
     case .heading(let level):
@@ -591,6 +623,36 @@ nonisolated struct PreviewRenderer {
       for picture in pictures { out.addAttribute(.baselineOffset, value: 0, range: picture) }
       return out
     }
+  }
+
+  /// What a diagram's block shows: as it was when the work was handed over, or as the preview has it now.
+  private func diagram(_ code: String) -> PreviewDiagrams.Shown {
+    if let frozen {
+      switch frozen.diagrams.results[code] {
+      case .drawn(let drawn)?: return .diagram(drawn)
+      case .failed(let message)?: return .failed(Mermaid.firstLine(of: message))
+      case nil: return .code
+      }
+    }
+    guard let diagrams, Thread.isMainThread else { return .code }
+    let look = Mermaid.look(for: palette)
+    return MainActor.assumeIsolated { diagrams.shown(code: code, look: look) }
+  }
+
+  /// A diagram, drawn: its picture, as wide as it was drawn and never wider than the column, and the line's end.
+  private func diagramLine(_ drawn: MermaidDiagram) -> NSMutableAttributedString {
+    let image = drawn.image
+    let attachment = NSTextAttachment()
+    if Thread.isMainThread {
+      let border = palette.border, zoom = palette.zoom
+      nonisolated(unsafe) let made = attachment
+      MainActor.assumeIsolated { made.attachmentCell = PreviewImageCell(image: image, border: border, zoom: zoom, framed: false) }
+    }
+    let out = NSMutableAttributedString(attachment: attachment)
+    out.addAttribute(.previewPicture, value: image, range: NSRange(location: 0, length: out.length))
+    out.addAttribute(.previewDiagram, value: true, range: NSRange(location: 0, length: out.length))
+    out.append(NSAttributedString(string: "\n", attributes: [.font: font(size)]))
+    return out
   }
 
   /// Lines in a box of their own, `pad` above and below them and `side` at either side: a code block, the front matter.
@@ -952,11 +1014,14 @@ final class PreviewImageCell: NSTextAttachmentCell {
   let zoom: CGFloat
   /// The column's width, set by the view before it lays the text out.
   nonisolated(unsafe) static var maxWidth: CGFloat = 720
+  /// Rounded and bordered, as a picture is; a diagram is drawn as it is.
+  let framed: Bool
 
-  init(image: NSImage, border: NSColor, zoom: CGFloat = 1) {
+  init(image: NSImage, border: NSColor, zoom: CGFloat = 1, framed: Bool = true) {
     picture = image
     self.border = border
     self.zoom = zoom
+    self.framed = framed
     super.init()
   }
   required init(coder: NSCoder) { fatalError() }
@@ -969,6 +1034,10 @@ final class PreviewImageCell: NSTextAttachmentCell {
   }
 
   override nonisolated func draw(withFrame cellFrame: NSRect, in controlView: NSView?) {
+    guard framed else {
+      picture.draw(in: cellFrame, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+      return
+    }
     let path = NSBezierPath(roundedRect: cellFrame.insetBy(dx: 0.5, dy: 0.5), xRadius: 10, yRadius: 10)
     NSGraphicsContext.saveGraphicsState()
     path.addClip()
@@ -984,11 +1053,18 @@ final class PreviewImageCell: NSTextAttachmentCell {
 nonisolated final class PictureStates: @unchecked Sendable {
   private let states: [URL: PreviewImages.State]
   private let unknown: @Sendable (URL) -> PreviewImages.State
+  /// The diagrams, by their text, as they were drawn then (Mermaid.swift).
+  let diagrams: MermaidDrawn
 
-  init(_ states: [URL: PreviewImages.State], unknown: @escaping @Sendable (URL) -> PreviewImages.State) {
+  init(_ states: [URL: PreviewImages.State], unknown: @escaping @Sendable (URL) -> PreviewImages.State,
+       diagrams: MermaidDrawn = MermaidDrawn()) {
     self.states = states
     self.unknown = unknown
+    self.diagrams = diagrams
   }
+
+  /// The same pictures, with these diagrams.
+  func with(_ diagrams: MermaidDrawn) -> PictureStates { PictureStates(states, unknown: unknown, diagrams: diagrams) }
 
   func state(of url: URL) -> PreviewImages.State { states[url] ?? unknown(url) }
 }
