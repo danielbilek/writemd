@@ -40,6 +40,19 @@ nonisolated final class MathSpan {
     self.tex = tex; self.display = display; self.original = original; self.line = line; self.column = column
     self.segments = segments
   }
+
+  /// Whether `new` looks like `old` changed by typing: what they share at their start and their end is at least half
+  /// of the shorter one. `x^2` and `x^3` are alike; `x` and `\sum_k k` are not.
+  static func alike(_ old: String, _ new: String) -> Bool {
+    let a = Array(old.unicodeScalars), b = Array(new.unicodeScalars)
+    let shorter = min(a.count, b.count)
+    guard shorter > 0 else { return false }
+    var start = 0
+    while start < shorter, a[start] == b[start] { start += 1 }
+    var end = 0
+    while end < shorter - start, a[a.count - 1 - end] == b[b.count - 1 - end] { end += 1 }
+    return 2 * (start + end) >= shorter
+  }
 }
 
 nonisolated enum MathScan {
@@ -434,7 +447,18 @@ nonisolated final class MathTeX: @unchecked Sendable {
   private var failed = false
   private var idle: TimeInterval = 300
   private var unload: DispatchWorkItem?
+  private var unloadPending = false
+  /// When a formula was last asked for, on the clock of `ProcessInfo.systemUptime`: KaTeX is let go `idle` seconds after
+  /// that, not after the last formula it had to make.
+  private var lastUse: TimeInterval = 0
+  /// What KaTeX made, in two generations: what the preview's pass now asks for, and what its last pass asked for. A
+  /// pass that asks for one of the last pass's moves it to this one; what no pass asked for since the last one is let
+  /// go when the pass ends (`passEnded`). So every formula of a long document is kept, however many it has, and a
+  /// formula deleted is let go two passes later.
   private var cache: [String: Result] = [:]
+  private var previous: [String: Result] = [:]
+  /// A limit for what is kept between two passes, for the exports and copies that ask with no preview pass.
+  static let keptBetweenPasses = 100_000
 
   /// How long KaTeX is kept with no formula to make. A setting for tests.
   var idleSeconds: TimeInterval {
@@ -474,7 +498,12 @@ nonisolated final class MathTeX: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     let key = output.rawValue + (display ? "D" : "I") + tex
+    lastUse = ProcessInfo.processInfo.systemUptime
     if let known = cache[key] { return known }
+    if let known = previous.removeValue(forKey: key) {
+      cache[key] = known
+      return known
+    }
     let result: Result
     madeCount += 1
     if let value = context?.objectForKeyedSubscript("__writemdMath")?.call(withArguments: [tex, display, output.rawValue]),
@@ -483,17 +512,45 @@ nonisolated final class MathTeX: @unchecked Sendable {
     } else {
       result = .error("Math cannot be shown: KaTeX is missing from the app.")
     }
-    if loaded != nil { scheduleUnload() }
-    if cache.count > 2000 { cache.removeAll() }
+    if loaded != nil, !unloadPending { scheduleUnload(after: idle) }
+    if cache.count >= Self.keptBetweenPasses { previous = cache; cache = [:] }
     cache[key] = result
     return result
   }
 
-  private func scheduleUnload() {
+  /// The end of one setting of the preview's page with math: what it did not ask for, and its last pass did not
+  /// either, is let go.
+  func passEnded() {
+    lock.withLock {
+      previous = cache
+      cache = [:]
+    }
+  }
+
+  private func scheduleUnload(after delay: TimeInterval) {
     unload?.cancel()
-    let work = DispatchWorkItem { [weak self] in self?.letGo() }
+    unloadPending = true
+    let work = DispatchWorkItem { [weak self] in self?.unloadIfIdle() }
     unload = work
-    DispatchQueue.main.asyncAfter(deadline: .now() + idle, execute: work)
+    DispatchQueue.main.asyncAfter(deadline: .now() + max(0.01, delay), execute: work)
+  }
+
+  /// When the timer fires: KaTeX let go if nothing asked for a formula for `idle` seconds, or the timer set again for
+  /// the time left. One timer at a time, whatever the number of formulas asked for.
+  private func unloadIfIdle() {
+    lock.withLock {
+      unloadPending = false
+      guard loaded != nil else { return }
+      let quiet = ProcessInfo.processInfo.systemUptime - lastUse
+      if quiet >= idle {
+        loaded = nil
+        cache.removeAll()
+        previous.removeAll()
+        unload = nil
+      } else {
+        scheduleUnload(after: idle - quiet)
+      }
+    }
   }
 
   /// KaTeX out of memory, and what it made with it. The next formula loads it again.
@@ -501,8 +558,10 @@ nonisolated final class MathTeX: @unchecked Sendable {
     lock.withLock {
       loaded = nil
       cache.removeAll()
+      previous.removeAll()
       unload?.cancel()
       unload = nil
+      unloadPending = false
     }
   }
 

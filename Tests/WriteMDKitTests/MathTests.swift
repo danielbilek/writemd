@@ -182,6 +182,52 @@ import Testing
     #expect(drawn.first?.math.image !== before, "the new formula was never drawn")
   }
 
+  @Test func aFormulaInsertedBeforeAnotherDoesNotShowTheOthersPictureWhileItIsDrawn() async throws {
+    await open("insert.md", "A $x$ here.", formulas: 1)
+    controller.textView.string = "A $\\sum_{k=1}^{n} k$ then $x$ here."
+    controller.preview.show(controller.textView.string, palette: controller.palette)
+    controller.preview.renderNow()
+    // the new formula's place shows its TeX, not the picture of x that stood at its number
+    #expect(shown.contains("$\\sum_{k=1}^{n} k$"), "the inserted formula shows another's picture: \(shown)")
+    _ = await window.wait(10) { drawn.count == 2 }
+    #expect(drawn.map(\.math.source) == ["$\\sum_{k=1}^{n} k$", "$x$"])
+  }
+
+  /// Each key sets the page again: a long document's formulas are made by KaTeX once, not again at every key.
+  @Test func aLongDocumentsFormulasAreNotMadeAgainEachTimeThePageIsSet() async throws {
+    let text = (0..<3000).map { "Formula \($0): $x_{\($0)} + y^{\($0)}$." }.joined(separator: "\n\n")
+    controller.open(path: window.file("long.md", text))
+    if controller.previewPane.isHidden { controller.toggleSplitView() }
+    _ = await window.wait(60) { controller.preview.renderedMarkdown == text }
+    defer { MathPictures.shared.letGo() }
+    let before = MathTeX.shared.made
+    controller.preview.renderNow()
+    #expect(MathTeX.shared.made - before == 0, "\(MathTeX.shared.made - before) formulas made again for one setting of the page")
+  }
+
+  /// KaTeX is let go five minutes after the last formula was asked for, not five minutes after the last new one: a
+  /// document being worked on keeps it.
+  @Test func KaTeXStaysLoadedWhileADocumentWithMathIsWorkedOn() async throws {
+    MathTeX.shared.letGo()
+    MathTeX.shared.idleSeconds = 0.6
+    defer { MathTeX.shared.idleSeconds = 300 }
+    await open("work.md", "Some $a^2$ and $b^2$.", formulas: 2)
+    let loads = MathTeX.shared.loads
+    let made = MathTeX.shared.made
+    // a key every tenth of a second for two seconds, outside the formulas
+    let end = Date(timeIntervalSinceNow: 2)
+    while Date() < end {
+      controller.preview.renderNow()
+      await window.settle(0.1)
+    }
+    #expect(MathTeX.shared.isLoaded, "KaTeX was let go while the document was worked on")
+    #expect(MathTeX.shared.loads == loads, "KaTeX was read again \(MathTeX.shared.loads - loads) times")
+    #expect(MathTeX.shared.made == made, "\(MathTeX.shared.made - made) formulas made again")
+    // and let go once the work stops
+    let letGo = await window.wait(5) { !MathTeX.shared.isLoaded }
+    #expect(letGo)
+  }
+
   // MARK: memory
 
   @Test func aDocumentWithoutMathLoadsNoKaTeXAndMathIsLetGoAfterwards() async throws {

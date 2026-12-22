@@ -311,6 +311,8 @@ nonisolated struct PreviewRenderer {
     }
     // the emoji table is let go a while after the last rendering that asked it for one
     if extras.askedForEmoji { EmojiTable.shared.keep() }
+    // the preview's pass with math is over: KaTeX keeps what it and the pass before asked for
+    if frozen == nil, extras.mathCount > 0, !extras.findingMath { MathTeX.shared.passEnded() }
     // the last block's own space below it, which nothing follows to hold
     if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
     return out
@@ -697,20 +699,23 @@ nonisolated struct PreviewRenderer {
       return
     }
     var image = extras.mathDrawn[key]
+    let tex = span.tex, display = span.display
     if image == nil {
       let images = self.images, url = key.url
       let state = frozen?.state(of: url) ?? MainActor.assumeIsolated { images.state(of: url) }
       switch state {
       case .loaded(let drawn):
         image = drawn
-        if frozen == nil { MainActor.assumeIsolated { images.mathShown[ordinal] = drawn } }
+        if frozen == nil { MainActor.assumeIsolated { images.mathShown[ordinal] = .init(image: drawn, tex: tex, display: display) } }
       case .loading:
         // the one before stays in its place until the new one is drawn, however many times the page is set meanwhile
         if frozen == nil {
+          // only for the same formula being changed: one inserted before it is another, and shows its TeX
           image = MainActor.assumeIsolated { () -> NSImage? in
-            let before = images.mathShownBefore[ordinal]
-            if let before { images.mathShown[ordinal] = before }
-            return before
+            guard let before = images.mathShownBefore[ordinal], before.display == display,
+                  MathSpan.alike(before.tex, tex) else { return nil }
+            images.mathShown[ordinal] = before
+            return before.image
           }
         }
       case .failed:
@@ -1063,8 +1068,9 @@ final class PreviewImages {
 
   /// The formulas the last rendering showed, by their number in the text: while a changed one is drawn again, the
   /// one before stands in its place, so the line does not jump between the picture and the TeX at each key.
-  var mathShown: [Int: NSImage] = [:]
-  private(set) var mathShownBefore: [Int: NSImage] = [:]
+  struct ShownMath { var image: NSImage; var tex: String; var display: Bool }
+  var mathShown: [Int: ShownMath] = [:]
+  private(set) var mathShownBefore: [Int: ShownMath] = [:]
 
   /// Before a rendering: what it asks for is what is kept after it.
   func beginRendering() {
