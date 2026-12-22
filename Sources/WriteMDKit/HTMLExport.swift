@@ -1217,23 +1217,33 @@ extension DocumentWindowController {
       // and the selection found in it; nothing of the preview is asked for, so it is not set again
       var renderer = PreviewRenderer(palette: palette, images: preview.readPictures, folder: documentFolder)
       renderer.origins = PreviewOrigins()
-      renderer.frozen = preview.readPictures.asDrawn().with(preview.drawnDiagrams)
+      let pictures = preview.readPictures.asDrawn(), shown = preview.drawnDiagrams
       let markdown = preview.renderedMarkdown
       let wanted = preview.textView.selectedRange()
-      away(job, renderer, { renderer -> CopyMade in
-        func made(_ parsed: PreviewRenderer.Parsed, _ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?) -> CopyMade {
-          CopyMade.make(kind, parsed, rendered, clip, pictures: renderer.frozen, palette: palette, title: title)
+      away(job, renderer, { renderer in renderer.parse(markdown) }, then: { [weak self] parsed in
+        // the diagrams in the copy's own look, as the words around them are: the preview's are in the window's look,
+        // light lines in a dark profile, which would all but vanish on white paper. Those drawn already are kept, so a
+        // second copy waits for nothing.
+        MermaidEngine.shared.drawn(in: parsed, palette: palette, timeout: Self.printPictureTimeout) { diagrams in
+          guard let self, job.isLive else { return }
+          var ready = renderer
+          ready.frozen = pictures.with(Self.inPreviewShape(diagrams, shown: shown))
+          self.away(job, (ready, parsed), { input -> CopyMade in
+            let renderer = input.0, parsed = input.1
+            func made(_ rendered: @autoclosure () -> NSAttributedString, _ clip: HTMLClip?) -> CopyMade {
+              CopyMade.make(kind, parsed, rendered, clip, pictures: renderer.frozen, palette: palette, title: title)
+            }
+            if wanted.length == 0, kind == .html { return made(NSAttributedString(), nil) }
+            let marked = renderer.render(parsed)
+            let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
+            guard selected.length > 0 else { return made(marked, nil) }
+            // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
+            let clip = HTMLClip.of(selected, in: marked)
+              ?? HTMLClip(start: .init(block: Int.max, piece: 0, offset: 0), end: .init(block: -1, piece: 0, offset: 0))
+            return made(marked.attributedSubstring(from: selected), clip)
+          }, then: { done(HTMLCopy($0)) })
         }
-        let parsed = renderer.parse(markdown)
-        if wanted.length == 0, kind == .html { return made(parsed, NSAttributedString(), nil) }
-        let marked = renderer.render(parsed)
-        let selected = NSIntersectionRange(wanted, NSRange(location: 0, length: marked.length))
-        guard selected.length > 0 else { return made(parsed, marked, nil) }
-        // a selection of no piece's letters, only a list's marks or the space between blocks, is none of the blocks
-        let clip = HTMLClip.of(selected, in: marked)
-          ?? HTMLClip(start: .init(block: Int.max, piece: 0, offset: 0), end: .init(block: -1, piece: 0, offset: 0))
-        return made(parsed, marked.attributedSubstring(from: selected), clip)
-      }, then: { done(HTMLCopy($0)) })
+      })
       return
     }
     let range = textView.selectedRange()
@@ -1245,5 +1255,19 @@ extension DocumentWindowController {
         CopyMade.make(kind, input.1, { input.0.render(input.1) }, nil, pictures: input.0.frozen, palette: palette, title: title)
       }, then: { done(HTMLCopy($0)) })
     }
+  }
+
+  /// The diagrams drawn for a copy, in the shape the preview showed them: the selection is found in the page as the
+  /// preview drew it, so a diagram is a picture in the copy only where it was one there, and its code where its code
+  /// was. A picture the copy's look could not draw in time is the preview's own.
+  nonisolated static func inPreviewShape(_ drawn: MermaidDrawn, shown: MermaidDrawn) -> MermaidDrawn {
+    var shaped = MermaidDrawn()
+    for (code, was) in shown.results {
+      switch (was, drawn.results[code]) {
+      case (.drawn, .drawn?), (.failed, .failed?): shaped.results[code] = drawn.results[code]
+      default: shaped.results[code] = was
+      }
+    }
+    return shaped
   }
 }

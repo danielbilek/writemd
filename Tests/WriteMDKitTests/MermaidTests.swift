@@ -465,6 +465,54 @@ import Testing
     noWindowOnScreen()
   }
 
+  /// A copy is set in the print look, dark words for white paper, whatever the window shows. A copy from the preview
+  /// of a dark profile gets its diagrams in that look too, not the light lines of the dark window, which would all but
+  /// vanish on white once the picture has no box of its own.
+  @Test func aCopyFromTheDarkPreviewHasTheDiagramInThePrintLook() async throws {
+    let board = NSPasteboard(name: NSPasteboard.Name("writemd-test-\(UUID().uuidString)"))
+    defer { board.releaseGlobally() }
+    controller.html.pasteboard = { board }
+    try window.store.mutate(.activeProfileTheme(.dark))
+    try window.store.mutate(.activeProfileCustomTheme(.dark))
+    controller.applyAppearance()
+    openInSplitView(Self.document(Self.flowchart))
+    #expect(controller.palette.resolvedTheme == .dark)
+    #expect(await window.wait(20) { shown.count == 1 }, "the preview shows \(shown.count) diagrams")
+    // the window's diagram is the dark one
+    let onScreen = try #require(shown.first)
+    #expect(Self.averageInk(of: onScreen) < 0.4, "\(Self.averageInk(of: onScreen))")
+    controller.window.makeFirstResponder(controller.preview.textView)
+    #expect(controller.copiesFromPreview)
+    var copied: Bool?
+    controller.copyAsRichText { copied = $0 }
+    #expect(await window.wait(30) { copied != nil })
+    #expect(copied == true)
+    let rich = try NSAttributedString(data: try #require(board.data(forType: .rtfd)), options: [:], documentAttributes: nil)
+    var pictures: [NSImage] = []
+    rich.enumerateAttribute(.attachment, in: NSRange(location: 0, length: rich.length)) { value, _, _ in
+      if let data = (value as? NSTextAttachment)?.fileWrapper?.regularFileContents, let image = NSImage(data: data) { pictures.append(image) }
+    }
+    let picture = try #require(pictures.first)
+    #expect(pictures.count == 1)
+    // drawn as on white paper: Mermaid's light theme, light boxes with dark words, as the print look's own drawing is
+    let ink = Self.averageInk(of: picture)
+    #expect(ink > 0.6, "the copied diagram is drawn in the dark look: \(ink)")
+    // the HTML beside it has the light theme's SVG too
+    let html = try #require(board.string(forType: .html))
+    let printSVG = try #require(drawnSVG(Self.flowchart, palette: controller.printLook))
+    let darkSVG = try #require(drawnSVG(Self.flowchart))
+    #expect(html.contains("<svg"))
+    // the colours only the print look's drawing has are in the HTML, and those only the dark one has are not
+    func colours(_ text: String) -> Set<String> {
+      Set(text.lowercased().matches(of: /#[0-9a-f]{6}\b/).map { String($0.output) })
+    }
+    let printOnly = colours(printSVG).subtracting(colours(darkSVG)), darkOnly = colours(darkSVG).subtracting(colours(printSVG))
+    #expect(!printOnly.isEmpty && !darkOnly.isEmpty)
+    #expect(printOnly.isSubset(of: colours(html)), "the HTML copy lacks the print look's colours \(printOnly.subtracting(colours(html)))")
+    #expect(darkOnly.isDisjoint(with: colours(html)), "the HTML copy has the dark look's colours \(darkOnly.intersection(colours(html)))")
+    noWindowOnScreen()
+  }
+
   // MARK: the app's files
 
   @Test func mermaidIsInTheAppsResourcesAndTheBuild() throws {
@@ -483,8 +531,8 @@ import Testing
 
   // MARK: helpers
 
-  func drawnSVG(_ code: String) -> String? {
-    let look = Mermaid.look(for: controller.palette)
+  func drawnSVG(_ code: String, palette: Palette? = nil) -> String? {
+    let look = Mermaid.look(for: palette ?? controller.palette)
     if case .drawn(let diagram)? = engine.result(MermaidKey(code: code, look: look)) { return diagram.svg }
     return nil
   }
