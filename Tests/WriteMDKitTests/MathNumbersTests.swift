@@ -98,6 +98,25 @@ import Testing
     write("5 MB scan: prices only \(String(format: "%.0f", plain)) ms (\(none) formulas); a formula in each paragraph \(String(format: "%.0f", math)) ms (\(some) formulas)")
   }
 
+  /// One setting of the preview's page, as each key costs, for a document of 3000 formulas, all drawn or not.
+  @Test func settingWithThreeThousandFormulas() async throws {
+    guard ProcessInfo.processInfo.environment["WRITEMD_MEMORY_REPORT"] != nil else { return }
+    let window = PreviewFixesTests()
+    let controller = window.controller
+    controller.toggleSplitView()
+    let text = (0..<3000).map { "Formula \($0): $x_{\($0)} + y^{\($0)}$." }.joined(separator: "\n\n")
+    controller.open(path: window.file("long.md", text))
+    _ = await window.wait(60) { controller.preview.renderedMarkdown == text }
+    var times: [Double] = []
+    for _ in 0..<5 {
+      let begin = Date()
+      controller.preview.renderNow()
+      times.append(Date().timeIntervalSince(begin) * 1000)
+    }
+    MathPictures.shared.letGo()
+    write("3000 formulas: one setting of the page \(times.map { String(format: "%.0f", $0) }.joined(separator: " / ")) ms")
+  }
+
   @Test func memoryWithoutMath() async throws {
     guard ProcessInfo.processInfo.environment["WRITEMD_MEMORY_REPORT"] != nil else { return }
     let window = PreviewFixesTests()
