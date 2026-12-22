@@ -38,6 +38,22 @@ import WebKit
     The rest of the notes go on as before.
     """
 
+  /// The owner's case: a diagram, then a code block that ends the text.
+  static let install = """
+    # Install
+
+    ```mermaid
+    flowchart LR
+      A[Download] --> B[Install] --> C[Open]
+    ```
+
+    Install it with Homebrew:
+
+    ```bash
+    brew install my-software
+    ```
+    """
+
   static let broken = """
     # A diagram with a mistake
 
@@ -80,6 +96,7 @@ import WebKit
 
     let light = try make(dark: false)
     try FindProofTests.writePNG(await shot(light, Self.document, name: "Release plan.md", count: 2), scale: 2, to: out.appendingPathComponent("1-light.png"))
+    try FindProofTests.writePNG(await shot(light, Self.install, name: "Install.md", count: 1), scale: 2, to: out.appendingPathComponent("6-light-install.png"))
     let page = out.appendingPathComponent("Release plan.html")
     light.controller.html.chooseLocation = { _, _ in page }
     var exported: Bool?
@@ -94,6 +111,7 @@ import WebKit
     await light.settle(0.5)
     let dark = try make(dark: true)
     try FindProofTests.writePNG(await shot(dark, Self.document, name: "Release plan.md", count: 2), scale: 2, to: out.appendingPathComponent("2-dark.png"))
+    try FindProofTests.writePNG(await shot(dark, Self.install, name: "Install.md", count: 1), scale: 2, to: out.appendingPathComponent("7-dark-install.png"))
     try FindProofTests.writePNG(await shot(dark, Self.broken, name: "Mistake.md", count: 1), scale: 2, to: out.appendingPathComponent("3-error.png"))
 
     // typing into a diagram: the page keeps the diagram it had until the new one is drawn
