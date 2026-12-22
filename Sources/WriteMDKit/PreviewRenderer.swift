@@ -19,6 +19,10 @@ extension NSAttributedString.Key {
   /// A picture: its `NSImage`, on the character of its attachment. Rich text and paper make their own of it; a
   /// rendering away from the main thread gives the attachment no cell, which only the main thread may make.
   nonisolated static let previewPicture = NSAttributedString.Key("WriteMDPreviewPicture")
+  /// A formula's picture: its `MathDrawn`.
+  nonisolated static let previewMath = NSAttributedString.Key("WriteMDPreviewMath")
+  /// A formula KaTeX could not make, shown as written.
+  nonisolated static let previewMathError = NSAttributedString.Key("WriteMDPreviewMathError")
 }
 
 /// One box, shared by every character in it.
@@ -92,8 +96,10 @@ nonisolated struct PreviewRenderer {
     var options = AttributedString.MarkdownParsingOptions(
       allowsExtendedAttributes: true, interpretedSyntax: .full, failurePolicy: .returnPartiallyParsedIfPossible)
     options.appliesSourcePositionAttributes = true
+    // the formulas out of the reader's reach, the same places kept (Math.swift)
+    let math = MathScan.substitute(markdown)
     // a picture's relative path is read from the document's folder, as a browser reads it from the page's
-    guard let parsed = try? AttributedString(markdown: markdown, options: options, baseURL: folder) else {
+    guard let parsed = try? AttributedString(markdown: math?.text ?? markdown, options: options, baseURL: folder) else {
       return [Block(kind: .paragraph, identity: -1, parents: [], pieces: [Piece(text: markdown)])]
     }
     var blocks: [Block] = []
@@ -129,6 +135,7 @@ nonisolated struct PreviewRenderer {
       }
       blocks.append(Block(kind: kind, identity: leaf.identity, parents: intent.components.dropFirst().reversed().map { $0 }, pieces: pieces))
     }
+    if let math { MathScan.place(math.spans, in: &blocks) }
     return blocks
   }
 
@@ -273,7 +280,29 @@ nonisolated struct PreviewRenderer {
   func render(_ markdown: String) -> NSAttributedString { render(parse(markdown)) }
 
   func render(_ parsed: Parsed) -> NSAttributedString {
+    // away from the main thread (printing, an export, a copy), the formulas the window has not drawn in these colours
+    // are drawn first, all at once: a first setting finds them
+    if frozen != nil, !Thread.isMainThread, Self.hasMath(parsed) {
+      extras.findingMath = true
+      _ = setParts(parsed)
+      extras.findingMath = false
+      let wanted = extras.mathWanted
+      extras.mathWanted = []
+      for (key, image) in MathPictures.drawWaiting(Array(wanted), timeout: Self.mathTimeout) { extras.mathDrawn[key] = image }
+    }
+    return setParts(parsed)
+  }
+
+  /// How long a rendering away from the main thread waits for its formulas to be drawn.
+  static let mathTimeout: TimeInterval = 10
+
+  static func hasMath(_ parsed: Parsed) -> Bool {
+    parsed.parts.contains { $0.blocks.contains { $0.pieces.contains { $0.math != nil } } }
+  }
+
+  private func setParts(_ parsed: Parsed) -> NSAttributedString {
     let out = NSMutableAttributedString()
+    extras.mathCount = 0
     var first = 0
     for part in parsed.parts {
       extras.callouts = part.callouts
@@ -282,6 +311,8 @@ nonisolated struct PreviewRenderer {
     }
     // the emoji table is let go a while after the last rendering that asked it for one
     if extras.askedForEmoji { EmojiTable.shared.keep() }
+    // the preview's pass with math is over: KaTeX keeps what it and the pass before asked for
+    if frozen == nil, extras.mathCount > 0, !extras.findingMath { MathTeX.shared.passEnded() }
     // the last block's own space below it, which nothing follows to hold
     if out.length > 0, out.string.hasSuffix("\n") { out.deleteCharacters(in: NSRange(location: out.length - 1, length: 1)) }
     return out
@@ -552,6 +583,10 @@ nonisolated struct PreviewRenderer {
         if value != nil { pictures.append(range) }
       }
       if !pictures.isEmpty { style.maximumLineHeight = 0 }
+      // a formula taller than the line makes it taller, and one alone in its paragraph stands in the middle
+      if mathTallerThan(style.minimumLineHeight, in: out) { style.maximumLineHeight = 0 }
+      let shown = pieces.filter { $0.math != nil || $0.image != nil || $0.symbol != nil || !$0.text.allSatisfy(\.isWhitespace) }
+      if listDepth == 0, shown.count == 1, shown[0].math?.display == true { style.alignment = .center }
       finish(style, baseline: baseline)
       for picture in pictures { out.addAttribute(.baselineOffset, value: 0, range: picture) }
       return out
@@ -598,6 +633,10 @@ nonisolated struct PreviewRenderer {
         appendSymbol(symbol, to: out, size: size, color: piece.color ?? color)
         continue
       }
+      if let math = piece.math {
+        appendMath(math, to: out, size: size, color: color, link: piece.link)
+        continue
+      }
       var text = piece.text
       if piece.inline.contains(.softBreak) { text = " " }
       if piece.inline.contains(.lineBreak) { text = "\u{2028}" }
@@ -630,6 +669,91 @@ nonisolated struct PreviewRenderer {
       }
       out.append(NSAttributedString(string: text, attributes: attributes))
     }
+  }
+
+  /// A formula: its picture, set on the line the letters stand on, scaled to them; or, when KaTeX cannot make it, the
+  /// TeX as written, muted, with what is wrong in its tool tip. While its picture is being drawn, the one drawn before
+  /// in its place stands in for it, or its TeX.
+  private func appendMath(_ span: MathSpan, to out: NSMutableAttributedString, size: CGFloat, color: NSColor, link: URL?) {
+    extras.mathCount += 1
+    let ordinal = extras.mathCount
+    func source(_ tip: String, error: Bool) {
+      var attributes: [NSAttributedString.Key: Any] = [
+        .font: font(0.88 * size, mono: true), .foregroundColor: palette.textMuted, .toolTip: tip,
+      ]
+      if error {
+        attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue | NSUnderlineStyle.patternDot.rawValue
+        attributes[.underlineColor] = palette.error.withAlphaComponent(0.7)
+        attributes[.previewMathError] = true
+      }
+      out.append(NSAttributedString(string: span.original, attributes: attributes))
+    }
+    if case .error(let message) = MathTeX.shared.render(span.tex, display: span.display) {
+      source("Math error: \(message)", error: true)
+      return
+    }
+    let key = MathKey(tex: span.tex, display: span.display, color: HTMLLook.css(color))
+    if extras.findingMath {
+      if extras.mathDrawn[key] == nil, case .loading = frozen?.state(of: key.url) ?? .loading { extras.mathWanted.insert(key) }
+      out.append(NSAttributedString(string: "\u{FFFC}"))
+      return
+    }
+    var image = extras.mathDrawn[key]
+    let tex = span.tex, display = span.display
+    if image == nil {
+      let images = self.images, url = key.url
+      let state = frozen?.state(of: url) ?? MainActor.assumeIsolated { images.state(of: url) }
+      switch state {
+      case .loaded(let drawn):
+        image = drawn
+        if frozen == nil { MainActor.assumeIsolated { images.mathShown[ordinal] = .init(image: drawn, tex: tex, display: display) } }
+      case .loading:
+        // the one before stays in its place until the new one is drawn, however many times the page is set meanwhile
+        if frozen == nil {
+          // only for the same formula being changed: one inserted before it is another, and shows its TeX
+          image = MainActor.assumeIsolated { () -> NSImage? in
+            guard let before = images.mathShownBefore[ordinal], before.display == display,
+                  MathSpan.alike(before.tex, tex) else { return nil }
+            images.mathShown[ordinal] = before
+            return before.image
+          }
+        }
+      case .failed:
+        break
+      }
+    }
+    guard let image, let rep = image.representations.first as? MathImageRep else {
+      source(span.original, error: false)
+      return
+    }
+    // own line for a block in the middle of a paragraph
+    let own = span.display
+    if own, out.length > 0, !out.string.hasSuffix("\u{2028}"), !out.string.hasSuffix("\t") {
+      out.append(NSAttributedString(string: "\u{2028}", attributes: [.font: font(size)]))
+    }
+    var scale = size / MathPictures.referenceSize
+    // never wider than the column
+    let widest = PreviewImageCell.maxWidth
+    if rep.box.width * scale > widest, widest > 0 { scale = widest / rep.box.width }
+    let attachment = NSTextAttachment()
+    attachment.image = image
+    attachment.bounds = NSRect(x: 0, y: -(rep.depth * scale), width: rep.box.width * scale, height: rep.box.height * scale)
+    let piece = NSMutableAttributedString(attachment: attachment)
+    let whole = NSRange(location: 0, length: piece.length)
+    piece.addAttributes([.previewMath: MathDrawn(image: image, source: span.original), .toolTip: span.original], range: whole)
+    if let link { piece.addAttribute(.link, value: link, range: whole) }
+    out.append(piece)
+    if own { out.append(NSAttributedString(string: "\u{2028}", attributes: [.font: font(size)])) }
+  }
+
+  /// Whether a formula in `out` is taller than a line of `height`, or goes further below it than its letters do.
+  private func mathTallerThan(_ height: CGFloat, in out: NSAttributedString) -> Bool {
+    var taller = false
+    out.enumerateAttribute(.attachment, in: NSRange(location: 0, length: out.length)) { value, range, stop in
+      guard let attachment = value as? NSTextAttachment, out.attribute(.previewMath, at: range.location, effectiveRange: nil) != nil else { return }
+      if attachment.bounds.height > height || -attachment.bounds.minY > 0.35 * height { taller = true; stop.pointee = true }
+    }
+    return taller
   }
 
   /// An SF Symbol as tall as the letters, in `color`.
@@ -922,7 +1046,7 @@ final class PreviewImages {
   /// whole path. A file's address naming another machine is not let through.
   nonisolated static func allowed(_ url: URL) -> Bool {
     switch url.scheme?.lowercased() {
-    case "https", "data": return true
+    case "https", "data", MathKey.scheme: return true
     case "file":
       let host = url.host(percentEncoded: false)?.lowercased() ?? ""
       return url.path.hasPrefix("/") && (host.isEmpty || host == "localhost")
@@ -942,8 +1066,16 @@ final class PreviewImages {
   private var drawn: [URL: State] = [:]
   private var rendering = false
 
+  /// The formulas the last rendering showed, by their number in the text: while a changed one is drawn again, the
+  /// one before stands in its place, so the line does not jump between the picture and the TeX at each key.
+  struct ShownMath { var image: NSImage; var tex: String; var display: Bool }
+  var mathShown: [Int: ShownMath] = [:]
+  private(set) var mathShownBefore: [Int: ShownMath] = [:]
+
   /// Before a rendering: what it asks for is what is kept after it.
   func beginRendering() {
+    mathShownBefore = mathShown
+    mathShown.removeAll()
     used.removeAll(keepingCapacity: true)
     drawn.removeAll(keepingCapacity: true)
     rendering = true
@@ -952,6 +1084,7 @@ final class PreviewImages {
   /// After a rendering: the pictures it did not ask for are let go.
   func endRendering() {
     rendering = false
+    mathShownBefore.removeAll()
     guard entries.count > used.count else { return }
     entries = entries.filter { used.contains($0.key) }
   }
@@ -1015,6 +1148,17 @@ final class PreviewImages {
   private func read(_ url: URL) {
     reads += 1
     reading.insert(url)
+    if let key = MathKey(url) {
+      // a formula, drawn by the math page (Math.swift)
+      MathPictures.shared.draw(key) { [weak self] image in
+        guard let self else { return }
+        self.reading.remove(url)
+        guard self.entries[url] != nil else { return }
+        self.entries[url] = Entry(state: image.map { .loaded($0) } ?? .failed)
+        self.onChange()
+      }
+      return
+    }
     let width = Self.neededWidth
     let done: @Sendable (Decoded?, Signature?) -> Void = { [weak self] decoded, signature in
       DispatchQueue.main.async {

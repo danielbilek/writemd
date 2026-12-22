@@ -1,4 +1,5 @@
-/* The files the app carries with it: highlight.js, for the colours of code, and GitHub's table of emoji shortcodes.
+/* The files the app carries with it: highlight.js, for the colours of code, GitHub's table of emoji shortcodes, and
+   KaTeX (its script, its style sheet and its fonts, in the folder `katex`), for math.
 
    They are looked for here, not through Swift's own `Bundle.module`. That looks in places that depend on the version
    of the tools the app was built with, and stops the app when it finds nothing: 2.0.0 as GitHub's machine built it
@@ -49,6 +50,7 @@ nonisolated enum AppResources {
 
   /// The files the app cannot do its work without. Empty when all are there.
   static var missing: [String] {
-    ["highlight.min.js"].filter { url($0) == nil }
+    (["highlight.min.js", "katex/katex.min.js", "katex/katex.min.css"] + MathTeX.fontFiles.map { "katex/fonts/\($0)" })
+      .filter { url($0) == nil }
   }
 }

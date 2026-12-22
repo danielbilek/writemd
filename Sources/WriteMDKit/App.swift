@@ -111,6 +111,9 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     if found.map(\.suggestions.first) != ["sentence"] { failures.append("the spelling check did not correct a misspelled word") }
     let tokens = CodeHighlighter.shared.tokens(code: "let a = 1", language: "swift")
     if tokens?.contains(where: { $0.scopes == ["hljs-keyword"] && $0.text == "let" }) != true { failures.append("the code colours did not mark a keyword") }
+    if case .html(let math) = MathTeX.shared.render("\\frac{a}{b}", display: false), math.contains("katex") {} else {
+      failures.append("KaTeX did not make a formula")
+    }
     if Settings(json: nil).appearanceProfiles.count != 1 { failures.append("the default settings are wrong") }
     // what a person does first: a window, a file opened, a moment for the corrections, a change, a save
     _ = NSApplication.shared
@@ -127,6 +130,13 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     controller.save()
     if (try? String(contentsOf: file, encoding: .utf8))?.hasPrefix("More. # A note") != true { failures.append("a changed file was not saved") }
     controller.window.close()
+    // a formula drawn as the preview draws it: KaTeX's style sheet and fonts, laid out by WebKit
+    var formula: NSImage?
+    var asked = false
+    MathPictures.shared.draw(MathKey(tex: "x^2", display: false, color: "#000000")) { image in formula = image; asked = true }
+    let drawUntil = Date(timeIntervalSinceNow: 20)
+    while !asked, Date() < drawUntil { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05)) }
+    if !((formula?.size.width ?? 0) > 0) { failures.append("a formula was not drawn") }
     try? FileManager.default.removeItem(at: folder)
     print("Write.md \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "?") self-test, resources in \(AppResources.folder?.path ?? "nowhere")")
     failures.forEach { print("FAILED: \($0)") }
