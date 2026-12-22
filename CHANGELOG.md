@@ -3,6 +3,29 @@
 What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
 release page, and refuses to build a version that has no section here.
 
+## 2.4.0
+
+### New
+
+- **Math.** Write `$x^2$` in a line or a `$$ … $$` block, and the preview shows the formula. Prices like $5 stay text, and `\$` is a plain dollar. A formula Write.md cannot read shows as written, with the reason, and the rest of the page is unchanged. The editor and the outline know where math is, so a line inside a formula is never a heading, and spelling leaves formulas alone.
+- **Mermaid diagrams.** A code block marked `mermaid` shows as a diagram in the preview, in your profile's colours, light or dark. Flowcharts, sequence, class, state and gantt diagrams, pie charts and the rest of what Mermaid draws. A diagram with a mistake shows its code and the reason.
+- Formulas and diagrams print, export to PDF and HTML, and copy as rich text. Exported pages stay free of scripts.
+
+### Better
+
+- Math and diagrams are drawn by KaTeX and Mermaid inside the app, so they work offline and nothing is fetched. They load only when a document uses them.
+- The spelling toggle in the menu is called Toggle Spelling (still `⇧⌘C`).
+
+### Fixed
+
+- In the preview, a code block at the very end of a document lost the space under its last line.
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
+New here? The download is `Write.md-2.4.0-arm64.dmg`, for macOS 14 or later on Apple silicon.
+
 ## 2.3.0
 
 ### New
