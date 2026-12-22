@@ -34,9 +34,9 @@ Since version 2.0.1, Write.md is a native macOS app written in Swift (AppKit and
 
 | | 1.0.1 (Electron) | 2.3.0 (native) |
 | --- | --- | --- |
-| Installed app | 317 MB | 6.2 MB |
-| Download (DMG) | 126 MB | 2.7 MB |
-| Update download | 125 MB | 2.2 MB |
+| Installed app | 317 MB | 9.7 MB |
+| Download (DMG) | 126 MB | 4.2 MB |
+| Update download | 125 MB | 3.6 MB |
 
 Already using Write.md? It updates itself in place as usual. Your settings, appearance profiles and recent files carry over untouched.
 
