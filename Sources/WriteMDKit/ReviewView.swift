@@ -40,25 +40,28 @@ final class ReviewButton: NSButton {
     restyle()
   }
 
+  /// Accept: the accent, as a soft fill under a quiet outline and in its words; the other buttons neutral, an outline of
+  /// the border's colour and the text's secondary colour. Nothing bright: the text stays what is looked at.
   private func restyle() {
     guard let p = palette else { return }
     let accept = kind == .accept
-    let green = DocumentWindowController.suggestionColors(p).inserted
-    let fill = accept ? green : p.surfaceHover
-    let ink = accept ? (p.darkBackground ? NSColor(srgbRed: 0.05, green: 0.10, blue: 0.06, alpha: 1) : .white) : p.text
-    layer?.backgroundColor = fill.withAlphaComponent(isEnabled ? fill.alphaComponent : fill.alphaComponent * 0.35).cgColor
-    layer?.borderColor = (accept ? green : p.borderStrong).withAlphaComponent(isEnabled ? 1 : 0.35).cgColor
+    let shade: CGFloat = isEnabled ? 1 : 0.4
+    let fill = accept ? p.accent.withAlphaComponent(p.darkBackground ? 0.14 : 0.10) : .clear
+    let edge = accept ? p.accent.withAlphaComponent(0.45) : p.border
+    let ink = accept ? p.accent : p.textSecondary
+    layer?.backgroundColor = fill.withAlphaComponent(fill.alphaComponent * shade).cgColor
+    layer?.borderColor = edge.withAlphaComponent(edge.alphaComponent * shade).cgColor
     attributedTitle = NSAttributedString(string: title, attributes: [
-      .font: NSFont.systemFont(ofSize: 11, weight: accept ? .semibold : .medium),
-      .foregroundColor: ink.withAlphaComponent(isEnabled ? 1 : 0.45),
+      .font: NSFont.systemFont(ofSize: 11, weight: .medium),
+      .foregroundColor: ink.withAlphaComponent(ink.alphaComponent * (isEnabled ? 1 : 0.45)),
     ])
   }
 
   override func resetCursorRects() { if isEnabled { addCursorRect(bounds, cursor: .pointingHand) } }
 }
 
-/// The change, as the card and the popover show it: what is around it faint, the old text struck through in red, the
-/// new text in green.
+/// The change, as the card and the popover show it: what is around it faint, the old text struck through in a muted red,
+/// the new text in a muted green, each on a faint tint.
 enum SuggestionChange {
   static func text(_ item: AgentSuggestion, before: String, after: String, palette: Palette, size: CGFloat = 12) -> NSAttributedString {
     let colors = DocumentWindowController.suggestionColors(palette)
@@ -68,12 +71,12 @@ enum SuggestionChange {
     if !item.oldText.isEmpty {
       shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(item.oldText), attributes: [
         .font: font, .foregroundColor: colors.deleted, .strikethroughStyle: NSUnderlineStyle.single.rawValue,
-        .strikethroughColor: colors.deleted, .backgroundColor: colors.deleted.withAlphaComponent(0.12),
+        .strikethroughColor: colors.deleted, .backgroundColor: colors.deleted.withAlphaComponent(colors.tint),
       ]))
     }
     if !item.newText.isEmpty {
       shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(item.newText), attributes: [
-        .font: font, .foregroundColor: colors.inserted, .backgroundColor: colors.inserted.withAlphaComponent(0.14),
+        .font: font, .foregroundColor: colors.inserted, .backgroundColor: colors.inserted.withAlphaComponent(colors.tint),
       ]))
     }
     shown.append(NSAttributedString(string: after, attributes: [.font: font, .foregroundColor: palette.textSecondary]))
@@ -183,7 +186,7 @@ final class SuggestionCard: NSView {
   private func restyle() {
     guard let p = palette else { return }
     layer?.backgroundColor = p.surfaceHover.cgColor
-    layer?.borderColor = (selected ? p.accent : p.border).cgColor
+    layer?.borderColor = (selected ? p.accent.withAlphaComponent(0.6) : p.border).cgColor
     setAccessibilitySelected(selected)
   }
 
@@ -453,7 +456,10 @@ final class SuggestionPopover: NSView {
     layer?.cornerRadius = 8
     layer?.borderWidth = 1
     layer?.borderColor = palette.borderStrong.cgColor
-    layer?.backgroundColor = palette.bgGlassStrong.blended(withFraction: 0.5, of: palette.darkBackground ? .black : .white)?.withAlphaComponent(0.97).cgColor
+    // opaque: the text under it does not show through
+    let under = palette.bg.usingColorSpace(.sRGB)?.withAlphaComponent(1) ?? palette.bg
+    layer?.backgroundColor = (palette.bgGlassStrong.blended(withFraction: 0.5, of: palette.darkBackground ? .black : .white)
+      .flatMap { under.blended(withFraction: $0.alphaComponent, of: $0.withAlphaComponent(1)) } ?? under).cgColor
     shadow = NSShadow()
     layer?.shadowColor = NSColor.black.cgColor
     layer?.shadowOpacity = palette.darkBackground ? 0.45 : 0.18

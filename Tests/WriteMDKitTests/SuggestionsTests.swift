@@ -82,7 +82,7 @@ import WriteMDEditor
     return (window, file)
   }
 
-  /// How many pixels of the text on screen are clearly red, and clearly green.
+  /// How many pixels of the text on screen are red, and green: leaning that way, as the muted colours of the marks do.
   func inkColours(_ window: DocumentWindowController) -> (red: Int, green: Int) {
     let view = window.textView
     window.window.contentView?.layoutSubtreeIfNeeded()
@@ -95,7 +95,7 @@ import WriteMDEditor
       for x in stride(from: 0, to: rep.pixelsWide, by: 1) {
         guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.5 else { continue }
         if c.redComponent > c.greenComponent + 0.25, c.redComponent > c.blueComponent + 0.25 { red += 1 }
-        if c.greenComponent > c.redComponent + 0.2, c.greenComponent > c.blueComponent + 0.15 { green += 1 }
+        if c.greenComponent > c.redComponent + 0.1, c.greenComponent > c.blueComponent + 0.05 { green += 1 }
       }
     }
     return (red, green)
@@ -595,6 +595,120 @@ import WriteMDEditor
     // closed with the window
     window.window.close()
     #expect(window.suggestions.popover == nil)
+  }
+
+  /// The rects of the lines a suggestion covers in the window's content view, the room for its new text counted.
+  func coveredRects(_ window: DocumentWindowController, _ id: String) throws -> [NSRect] {
+    let view = window.textView
+    let layout = try #require(view.layoutManager), container = try #require(view.textContainer)
+    let root = try #require(window.window.contentView)
+    let item = try #require(window.suggestions.item(id))
+    let glyphs = layout.glyphRange(forCharacterRange: item.range, actualCharacterRange: nil)
+    var rects: [NSRect] = []
+    layout.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0), in: container) { rect, _ in
+      rects.append(root.convert(rect.offsetBy(dx: view.textContainerOrigin.x, dy: view.textContainerOrigin.y), from: view))
+    }
+    return rects
+  }
+
+  @Test func thePopoverNeverCoversItsSuggestionWhereverItIsOnScreen() async throws {
+    // a suggestion over three lines, with lines before and after it to scroll by
+    let filler = String(repeating: "Another line of the essay, to scroll by.\n\n", count: 40)
+    let old = "The weekly full pass reads every file again, checks every link, and rebuilds the index from nothing, "
+      + "which takes most of an hour on a large folder and holds the laptop's fans at full speed while it runs."
+    let (window, _) = await open("# Notes\n\n" + filler + old + "\n\n" + filler)
+    defer { finish(window) }
+    let ids = await suggest(old, "A nightly pass checks only what changed.")
+    let clip = try #require(window.textView.enclosingScrollView?.contentView)
+    let scroll = try #require(window.textView.enclosingScrollView)
+    let root = try #require(window.window.contentView)
+    let visible = root.convert(scroll.bounds, from: scroll)
+    let layout = try #require(window.textView.layoutManager)
+    let item = try #require(window.suggestions.item(ids[0]))
+    let lines = layout.boundingRect(forGlyphRange: layout.glyphRange(forCharacterRange: item.range, actualCharacterRange: nil),
+                                    in: try #require(window.textView.textContainer))
+    #expect(lines.height > 40, "the suggestion is not over several lines: \(lines)")
+    // its lines at the top of the editor, in the middle, and at its foot: the popover under them, or over them when
+    // there is no room under them, and never on them
+    let top = lines.minY + window.textView.textContainerOrigin.y
+    for offset in [top - 20, top - clip.bounds.height / 2, top + lines.height - clip.bounds.height + 30] {
+      clip.scroll(to: NSPoint(x: 0, y: max(0, offset)))
+      scroll.reflectScrolledClipView(clip)
+      window.select(ids[0], popover: true)
+      await settle(0.05)
+      let popover = try #require(window.suggestions.popover)
+      let covered = try coveredRects(window, ids[0])
+      #expect(!covered.isEmpty)
+      for rect in covered { #expect(!popover.frame.intersects(rect), "the popover \(popover.frame) covers \(rect) at \(offset)") }
+      let all = covered.reduce(NSRect.null) { $0.union($1) }
+      #expect(popover.frame.maxY <= all.minY || popover.frame.minY >= all.maxY)
+      #expect(visible.contains(popover.frame) || popover.frame.minY >= all.maxY, "\(popover.frame) outside \(visible)")
+    }
+    // at the foot of the editor there is no room under it: over it
+    let foot = try #require(window.suggestions.popover).frame
+    let all = try coveredRects(window, ids[0]).reduce(NSRect.null) { $0.union($1) }
+    #expect(foot.minY >= all.maxY, "not above at the foot: \(foot) and \(all)")
+  }
+
+  @Test func thePopoverGoesUnderTheLastLineOrOverTheFirst() {
+    let visible = NSRect(x: 0, y: 0, width: 800, height: 600), size = NSSize(width: 260, height: 70)
+    // room under: under the lines by the gap
+    let lines = NSRect(x: 100, y: 300, width: 500, height: 60)
+    let under = DocumentWindowController.suggestionPopoverFrame(size: size, around: lines, startX: 120, in: visible)
+    #expect(under.maxY == lines.minY - 6 && under.minX == 120)
+    // no room under: over them
+    let low = NSRect(x: 100, y: 40, width: 500, height: 60)
+    let over = DocumentWindowController.suggestionPopoverFrame(size: size, around: low, startX: 700, in: visible)
+    #expect(over.minY == low.maxY + 6)
+    #expect(over.maxX <= visible.maxX - 8)
+    // no room either side: on the side with more, still off the lines
+    let tall = NSRect(x: 0, y: 50, width: 800, height: 520)
+    let squeezed = DocumentWindowController.suggestionPopoverFrame(size: size, around: tall, startX: 0, in: visible)
+    #expect(!squeezed.intersects(tall))
+  }
+
+  /// The profile's paper look and a dark look, as the proof pictures have them.
+  static var looks: [(String, Palette)] {
+    [("paper", Palette(theme: MarketingShotsTests.paper(), resolvedTheme: .light)),
+     ("dark", Palette(theme: MarketingShotsTests.ember(), resolvedTheme: .dark))]
+  }
+  /// How coloured a colour is: its strongest channel less its weakest, 0 for a grey.
+  static func chroma(_ color: NSColor) -> CGFloat {
+    guard let c = color.usingColorSpace(.sRGB) else { return 0 }
+    return max(c.redComponent, c.greenComponent, c.blueComponent) - min(c.redComponent, c.greenComponent, c.blueComponent)
+  }
+
+  @Test func theMarksAndButtonsAreQuietInEveryLook() throws {
+    for (look, palette) in Self.looks {
+      let colors = DocumentWindowController.suggestionColors(palette)
+      // a faint tint behind the old and the new text
+      #expect(colors.tint >= 0.07 && colors.tint <= 0.10, "\(look): tint \(colors.tint)")
+      // a muted red and a muted green: still red and green, but mixed with the text colour, no more coloured than the
+      // profile's links (the accent) and code
+      for (name, color) in [("deleted", colors.deleted), ("inserted", colors.inserted)] {
+        let c = try #require(color.usingColorSpace(.sRGB))
+        if name == "deleted" { #expect(c.redComponent > c.greenComponent && c.redComponent > c.blueComponent, "\(look): \(name) not red") }
+        else { #expect(c.greenComponent > c.redComponent && c.greenComponent > c.blueComponent, "\(look): \(name) not green") }
+        let loudest = max(Self.chroma(palette.link), Self.chroma(palette.syntaxString), Self.chroma(palette.heading))
+        #expect(Self.chroma(color) <= loudest, "\(look): \(name) \(Self.chroma(color)) louder than the links and code \(loudest)")
+        #expect(Self.chroma(color) <= 0.5, "\(look): \(name) shouts, \(Self.chroma(color))")
+      }
+      // Accept is the accent, a soft fill and a quiet outline; Dismiss is neutral; neither is green
+      let accept = ReviewButton("Accept", kind: .accept, target: nil, action: nil)
+      let dismiss = ReviewButton("Dismiss", kind: .plain, target: nil, action: nil)
+      accept.apply(palette); dismiss.apply(palette)
+      let fill = try #require(accept.layer?.backgroundColor.flatMap { NSColor(cgColor: $0)?.usingColorSpace(.sRGB) })
+      #expect(fill.alphaComponent <= 0.16, "\(look): Accept's fill is not soft, alpha \(fill.alphaComponent)")
+      let accent = try #require(palette.accent.usingColorSpace(.sRGB))
+      #expect(abs(fill.redComponent - accent.redComponent) < 0.02 && abs(fill.greenComponent - accent.greenComponent) < 0.02,
+              "\(look): Accept is not the accent")
+      let ink = try #require(accept.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+      #expect(ink.usingColorSpace(.sRGB) == accent, "\(look): Accept's words are not the accent")
+      let plain = try #require(dismiss.layer?.backgroundColor.flatMap { NSColor(cgColor: $0) })
+      #expect(plain.alphaComponent < 0.05, "\(look): Dismiss has a fill")
+      let dismissInk = try #require(dismiss.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor)
+      #expect(dismissInk == palette.textSecondary)
+    }
   }
 
   @Test func theMenusHaveTheReviewAndItsKeys() throws {

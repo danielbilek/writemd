@@ -339,12 +339,22 @@ extension DocumentWindowController {
     if let id = suggestions.popover?.id { showSuggestionPopover(id, keys: suggestions.popover?.hasKeys ?? false) }
   }
 
-  /// Red and green that read on the profile's background, and the accent.
+  /// A muted red and a muted green: each mixed with the profile's text colour, so that they sit in the text as its own
+  /// colours do and are no louder than its headings and links; the faint tint behind them, and the accent, softened, for
+  /// the dotted line under them.
   static func suggestionColors(_ palette: Palette) -> SuggestionColors {
-    SuggestionColors(
-      deleted: palette.darkBackground ? palette.error : NSColor(srgbRed: 0.78, green: 0.13, blue: 0.11, alpha: 1),
-      inserted: palette.darkBackground ? palette.success : NSColor(srgbRed: 0.10, green: 0.50, blue: 0.20, alpha: 1),
-      underline: palette.accent)
+    let red = palette.darkBackground ? palette.error : NSColor(srgbRed: 0.78, green: 0.13, blue: 0.11, alpha: 1)
+    let green = palette.darkBackground ? palette.success : NSColor(srgbRed: 0.10, green: 0.50, blue: 0.20, alpha: 1)
+    return SuggestionColors(deleted: calm(red, toward: palette.text), inserted: calm(green, toward: palette.text),
+                            underline: palette.accent.withAlphaComponent(0.55), tint: 0.09)
+  }
+
+  /// How much of the text colour goes into the red and the green.
+  static let suggestionMix: CGFloat = 0.45
+
+  static func calm(_ color: NSColor, toward text: NSColor) -> NSColor {
+    guard let c = color.usingColorSpace(.sRGB), let t = text.usingColorSpace(.sRGB) else { return color }
+    return c.blended(withFraction: suggestionMix, of: t.withAlphaComponent(1)) ?? c
   }
 
   func wireSuggestions() {
@@ -420,21 +430,41 @@ extension DocumentWindowController {
     if keys { window.makeFirstResponder(popover) }
   }
 
-  /// The popover under its suggestion's old text, at its start; above it when there is no room under it. Again after
-  /// each scroll of the editor, so that it stays with its text.
+  /// The popover under the suggestion's last line, at the start of the suggestion; above its first line when there is no
+  /// room under it in the editor's visible part. Never over the suggestion itself, old and new text. Again after each
+  /// scroll of the editor, so that it stays with its text.
   func placeSuggestionPopover() {
     guard let popover = suggestions.popover, let item = suggestions.item(popover.id), let root = window.contentView,
           let layout = textView.layoutManager, let container = textView.textContainer else { return }
     let length = textView.textStorage?.length ?? 0
     let range = NSIntersectionRange(item.range, NSRange(location: 0, length: length))
     let glyphs = layout.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
-    var rect = layout.boundingRect(forGlyphRange: glyphs, in: container)
-    rect.origin.x += textView.textContainerOrigin.x
-    rect.origin.y += textView.textContainerOrigin.y
-    let under = root.convert(rect, from: textView)
-    let click = NSPoint(x: under.minX, y: under.minY - 4)
-    popover.frame = root.backingAlignedRect(CorrectionPopupController.frame(size: popover.fittingSize, click: click, in: root.bounds),
+    // the lines the suggestion is on, as wide as what it covers on them (the room for its new text counted, which the
+    // kern on its last letter gives)
+    var covered = NSRect.null
+    layout.enumerateEnclosingRects(forGlyphRange: glyphs, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                   in: container) { rect, _ in covered = covered.union(rect) }
+    if covered.isNull { covered = layout.boundingRect(forGlyphRange: glyphs, in: container) }
+    covered.origin.x += textView.textContainerOrigin.x
+    covered.origin.y += textView.textContainerOrigin.y
+    let around = root.convert(covered, from: textView)
+    let start = root.convert(NSPoint(x: layout.location(forGlyphAt: glyphs.location).x + textView.textContainerOrigin.x
+                                        + (layout.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil).minX), y: 0), from: textView).x
+    let visible = textView.enclosingScrollView.map { root.convert($0.bounds, from: $0) } ?? root.bounds
+    popover.frame = root.backingAlignedRect(Self.suggestionPopoverFrame(size: popover.fittingSize, around: around, startX: start, in: visible),
                                             options: .alignAllEdgesNearest)
+  }
+
+  /// Where the popover goes, in a view that is not flipped: under `around` (the suggestion's lines) by a small gap, or
+  /// above it when there is no room under it in `visible`; at `startX`, kept inside `visible` across. When there is no
+  /// room on either side, on the side with more, still off the suggestion.
+  nonisolated static func suggestionPopoverFrame(size: NSSize, around: NSRect, startX: CGFloat, in visible: NSRect, gap: CGFloat = 6,
+                                                 margin: CGFloat = 8) -> NSRect {
+    let x = max(visible.minX + margin, min(startX, visible.maxX - size.width - margin))
+    let under = around.minY - gap - size.height, over = around.maxY + gap
+    let roomUnder = around.minY - gap - (visible.minY + margin), roomOver = (visible.maxY - margin) - (around.maxY + gap)
+    let y = roomUnder >= size.height || (roomOver < size.height && roomUnder >= roomOver) ? under : over
+    return NSRect(x: x, y: y, width: size.width, height: size.height)
   }
 
   func closeSuggestionPopover() {

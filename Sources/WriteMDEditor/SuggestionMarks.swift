@@ -19,13 +19,15 @@ nonisolated public struct SuggestionMark: Equatable, Sendable {
   }
 }
 
-/// The colours of the marks.
+/// The colours of the marks: quiet ones, so that a suggestion never shouts louder than the text's headings.
 nonisolated public struct SuggestionColors: Equatable, Sendable {
   public var deleted: NSColor
   public var inserted: NSColor
   public var underline: NSColor
-  public init(deleted: NSColor, inserted: NSColor, underline: NSColor) {
-    self.deleted = deleted; self.inserted = inserted; self.underline = underline
+  /// How strong the faint box behind the old and the new text is: the alpha of their colours there.
+  public var tint: CGFloat
+  public init(deleted: NSColor, inserted: NSColor, underline: NSColor, tint: CGFloat = 0.09) {
+    self.deleted = deleted; self.inserted = inserted; self.underline = underline; self.tint = tint
   }
   public static let standard = SuggestionColors(deleted: .systemRed, inserted: .systemGreen, underline: .systemOrange)
 }
@@ -110,7 +112,7 @@ nonisolated extension CodeBackgroundLayoutManager {
             ?? Self.insertRoom(mark.insert, font: letterFont, limit: container.size.width * Self.insertWidthShare)
           let anchorBaseline = fragment.minY + self.location(forGlyphAt: anchorGlyph).y + origin.y
           let box = NSRect(x: x, y: anchorBaseline - letterFont.ascender - 1, width: room, height: letterFont.ascender - letterFont.descender + 2)
-          self.suggestionColors.inserted.withAlphaComponent(0.16).setFill()
+          self.suggestionColors.inserted.withAlphaComponent(self.suggestionColors.tint).setFill()
           NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
           let style = NSMutableParagraphStyle()
           style.lineBreakMode = .byTruncatingTail
@@ -143,11 +145,11 @@ nonisolated extension CodeBackgroundLayoutManager {
     }
   }
 
-  /// A faint red box behind each old text, as tall as its letters.
+  /// A faint red tint behind each old text, as tall as its letters.
   func drawSuggestionBackgrounds(in shown: NSRange, origin: NSPoint) {
     let marks = suggestionMarks
     guard !marks.isEmpty, let storage = textStorage, let container = textContainers.first else { return }
-    suggestionColors.deleted.withAlphaComponent(0.12).setFill()
+    suggestionColors.deleted.withAlphaComponent(suggestionColors.tint).setFill()
     for mark in marks where NSMaxRange(mark.range) <= storage.length && NSIntersectionRange(mark.range, shown).length > 0 {
       var end = NSMaxRange(mark.range)
       if let anchor = anchor(of: mark.range) { end = NSMaxRange(anchor) }
