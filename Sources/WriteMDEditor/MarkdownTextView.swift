@@ -72,6 +72,20 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
   /// How much of its colour the text outside the focused block keeps.
   static let dimmedAlpha: CGFloat = 0.35
 
+  /// The suggestions drawn in the text (SuggestionMarks.swift), in the order of their places.
+  nonisolated(unsafe) var suggestionMarks: [SuggestionMark] = []
+  nonisolated(unsafe) var suggestionColors = SuggestionColors.standard
+  /// While set, the glyphs drawn are this colour, whatever their own: the old text of a suggestion.
+  nonisolated(unsafe) var overrideGlyphColor: NSColor?
+
+  func drawPlainGlyphs(_ glyphs: NSRange, at origin: NSPoint) { super.drawGlyphs(forGlyphRange: glyphs, at: origin) }
+
+  override func showCGGlyphs(_ glyphs: UnsafePointer<CGGlyph>, positions: UnsafePointer<CGPoint>, count glyphCount: Int, font: NSFont,
+                             textMatrix: CGAffineTransform, attributes: [NSAttributedString.Key: Any] = [:], in context: CGContext) {
+    if let overrideGlyphColor { context.setFillColor(overrideGlyphColor.cgColor) }
+    super.showCGGlyphs(glyphs, positions: positions, count: glyphCount, font: font, textMatrix: textMatrix, attributes: attributes, in: context)
+  }
+
   override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: NSPoint) {
     guard let focus = focusRange.map({ NSIntersectionRange($0, NSRange(location: 0, length: textStorage?.length ?? 0)) }),
           glyphsToShow.length > 0, let context = NSGraphicsContext.current?.cgContext else {
@@ -107,7 +121,8 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
   }
 
   private func drawGlyphsAndSquiggles(_ glyphsToShow: NSRange, at origin: NSPoint) {
-    super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+    drawGlyphsMarkingSuggestions(glyphsToShow, at: origin)
+    defer { drawSuggestionMarks(glyphsToShow, at: origin) }
     guard !squiggles.isEmpty, let storage = textStorage, let container = textContainers.first else { return }
     let shown = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
     for squiggle in squiggles {
@@ -160,6 +175,7 @@ nonisolated final class CodeBackgroundLayoutManager: NSLayoutManager {
       }
     }
     drawLetterBoxes(.writeMDHighlight, color: highlightBackground, in: shown, origin: origin)
+    drawSuggestionBackgrounds(in: shown, origin: origin)
     codeBackground.setFill()
     storage.enumerateAttribute(.writeMDCode, in: shown) { value, range, _ in
       guard value != nil else { return }
@@ -334,6 +350,98 @@ open class MarkdownTextView: VimTextView {
       kept.append(correction)
     }
     corrections = kept
+  }
+
+  // MARK: suggestions
+
+  /// An agent's suggestions, drawn in the text (SuggestionMarks.swift). Their places follow the text as it is typed in,
+  /// and one whose old text is changed is no longer drawn; whoever set them sets them again after a change.
+  public var suggestionMarks: [SuggestionMark] = [] {
+    didSet {
+      guard !remappingSuggestions, suggestionMarks != oldValue else { return }
+      showSuggestionMarks(replacing: oldValue)
+    }
+  }
+  public var suggestionColors = SuggestionColors.standard {
+    didSet {
+      codeLayout.suggestionColors = suggestionColors
+      setNeedsDisplay(bounds)
+    }
+  }
+  /// A click on a suggestion's marks: its id, and where the click was, in the window.
+  public var onSuggestionClick: ((String, NSPoint) -> Void)?
+  private var remappingSuggestions = false
+  /// Where letters kept the room of a suggestion that is gone: their kern is taken off once the change is over.
+  private var leftoverKerns: [Int] = []
+
+  private func showSuggestionMarks(replacing old: [SuggestionMark]) {
+    // not in the middle of a change to the storage: after it
+    guard storage.editedMask.isEmpty else {
+      RunLoop.main.perform(inModes: [.common]) { [weak self] in
+        MainActor.assumeIsolated { self?.showSuggestionMarks(replacing: old) }
+      }
+      return
+    }
+    storage.beginEditing()
+    for mark in old {
+      if let anchor = codeLayout.anchor(of: mark.range) { storage.removeAttribute(.kern, range: anchor) }
+    }
+    codeLayout.suggestionMarks = suggestionMarks.sorted { $0.range.location < $1.range.location }
+    addSuggestionKerns(in: NSRange(location: 0, length: storage.length))
+    storage.endEditing()
+    setNeedsDisplay(bounds)
+  }
+
+  /// The room for each suggestion's green text whose last old letter is in `range`: a kern on that letter.
+  private func addSuggestionKerns(in range: NSRange) {
+    guard !suggestionMarks.isEmpty else { return }
+    let limit = (textContainer?.size.width ?? 600) * CodeBackgroundLayoutManager.insertWidthShare
+    for mark in suggestionMarks where !mark.insert.isEmpty {
+      guard let anchor = codeLayout.anchor(of: mark.range), anchor.location >= range.location, anchor.location < NSMaxRange(range) else { continue }
+      let font = storage.attribute(.font, at: anchor.location, effectiveRange: nil) as? NSFont ?? bodyFont
+      storage.addAttribute(.kern, value: CodeBackgroundLayoutManager.insertRoom(mark.insert, font: font, limit: limit), range: anchor)
+    }
+  }
+
+  /// A change of `removed` units at `location` to `inserted` units: each suggestion's place moves with the text around
+  /// it, and one whose old text the change touched is no longer drawn.
+  private func remapSuggestions(location: Int, removed: Int, inserted: Int) {
+    guard !suggestionMarks.isEmpty else { return }
+    let end = location + removed, delta = inserted - removed
+    var kept: [SuggestionMark] = []
+    for var mark in suggestionMarks {
+      let a = mark.range.location, b = NSMaxRange(mark.range)
+      let touched = (location < b && end > a) || (removed == 0 && location > a && location < b)
+      if touched {
+        // its letter with the room, where it is now, when the change did not take it
+        if let anchor = codeLayout.anchor(of: mark.range) {
+          if anchor.location >= end { leftoverKerns.append(anchor.location + delta) } else if anchor.location < location { leftoverKerns.append(anchor.location) }
+        }
+        continue
+      }
+      if a >= end { mark.range.location += delta }
+      kept.append(mark)
+    }
+    leftoverKerns = leftoverKerns.map { $0 >= end ? $0 + delta : $0 }
+    remappingSuggestions = true
+    suggestionMarks = kept
+    remappingSuggestions = false
+    codeLayout.suggestionMarks = kept.sorted { $0.range.location < $1.range.location }
+  }
+
+  private func dropLeftoverKerns() {
+    guard !leftoverKerns.isEmpty else { return }
+    let length = storage.length, text = storage.string as NSString
+    let places = leftoverKerns
+    leftoverKerns = []
+    storage.beginEditing()
+    for place in places where place >= 0 && place < length {
+      let letter = text.rangeOfComposedCharacterSequence(at: place)
+      // not the room of a suggestion still shown
+      guard !codeLayout.suggestionMarks.contains(where: { codeLayout.anchor(of: $0.range) == letter }) else { continue }
+      storage.removeAttribute(.kern, range: letter)
+    }
+    storage.endEditing()
   }
 
   // MARK: cursors
@@ -1379,10 +1487,14 @@ open class MarkdownTextView: VimTextView {
     let down = characterIndex(atWindowPoint: event.locationInWindow)
     super.mouseDown(with: event)   // returns when the button is let go
     guard event.clickCount == 1, event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty,
-          let window, let onCorrectionClick, let down else { return }
+          let window, let down else { return }
     let upPoint = window.mouseLocationOutsideOfEventStream
-    guard let up = characterIndex(atWindowPoint: upPoint), let hit = correction(at: up), correction(at: down)?.id == hit.id else { return }
-    onCorrectionClick(hit, upPoint)
+    guard let up = characterIndex(atWindowPoint: upPoint) else { return }
+    if let onCorrectionClick, let hit = correction(at: up), correction(at: down)?.id == hit.id {
+      onCorrectionClick(hit, upPoint)
+      return
+    }
+    if let onSuggestionClick, let id = suggestionID(at: up), suggestionID(at: down) == id { onSuggestionClick(id, upPoint) }
   }
 
   /// The place in the text under a point of the window, or nil when the point is not on a line of text.
@@ -1621,6 +1733,10 @@ open class MarkdownTextView: VimTextView {
         from = to
       }
     }
+    // the room for the suggestions' green text, which the styling has just taken off
+    if !suggestionMarks.isEmpty, let first = lineRange.first, let last = lineRange.last {
+      addSuggestionKerns(in: NSRange(location: lines[first].range.location, length: NSMaxRange(lines[last].range) - lines[first].range.location))
+    }
   }
 
   /// How far in a line's own text starts, after the marks of the list or quote it is in: where its next lines start
@@ -1674,6 +1790,7 @@ open class MarkdownTextView: VimTextView {
     remapTypedPairs(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     remapPendingPictures(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     remapFocus(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
+    remapSuggestions(location: editedRange.location, removed: editedRange.length - delta, inserted: editedRange.length)
     editCount += 1
     // what was stale before this change, moved with the text
     if var stale = staleStyles {
@@ -1707,6 +1824,7 @@ open class MarkdownTextView: VimTextView {
 
   /// Styles the lines a change left stale. Called when a change is over: after typing, a key of vim's, an undo, a load.
   public func flushStyles() {
+    defer { dropLeftoverKerns() }
     guard let stale = staleStyles, !lines.isEmpty else { return }
     staleStyles = nil
     let length = storage.length

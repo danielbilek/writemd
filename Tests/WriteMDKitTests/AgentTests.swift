@@ -333,7 +333,8 @@ import Testing
     // the tools are told without the app, each with a schema
     let list = respond(["jsonrpc": "2.0", "id": 3, "method": "tools/list"])
     let tools = (list?["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? []
-    #expect(tools.compactMap { $0["name"] as? String } == ["list_documents", "read_document", "edit_document", "write_document", "list_profiles", "get_profile",
+    #expect(tools.compactMap { $0["name"] as? String } == ["list_documents", "read_document", "edit_document", "write_document",
+                                                             "suggest_edit", "list_suggestions", "withdraw_suggestion", "list_profiles", "get_profile",
                                                              "create_profile", "update_profile", "activate_profile", "list_fonts", "look_at_window"])
     // every setting an agent can give is one the app takes, and the other way round
     let create = tools.first { $0["name"] as? String == "create_profile" }

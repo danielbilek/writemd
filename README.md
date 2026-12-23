@@ -69,7 +69,7 @@ Write.md does not ship a catalog of premade themes. The examples below were buil
 - **Optional Vim mode:** Modal editing without opening an IDE.
 - **Optional local spelling check:** Spelling by macOS, in the languages your Mac has for spelling. Each paragraph is checked in its own language, or pick one language for a document in the status bar; Write.md remembers it for that file. It skips web addresses, link targets and code. No AI service or account.
 - **Three views:** Write in the unified editor, open a rendered preview, or use split view. Editor and preview share the same text column, so nothing jumps when you switch.
-- **Sidebar with an outline, your files and a search:** The sidebar at the left has three views, switched at its top. **View → Show Outline** lists the document's headings; a click takes the text there. **View → Show Files** (`⌃⌘E`) shows a folder as a tree: the one you open with **File → Open Folder…**, or the folder of the file in front. Folders open one at a time, the current file is marked, and files with unsaved changes have a dot. Click a file to open it in a new tab of the window (`⌘`-click or **Open in New Window** for a window of its own), and right-click for **New File**, **New Folder**, **Rename**, **Move to Trash**, **Reveal in Finder** and **Copy Path**. The tree follows the disk, dragging a file into the text links it, and dragging a file or folder onto a folder moves it there, like Finder: its open windows follow it, a document's pictures folder moves with it, and a name that is taken asks before anything is replaced. **Edit → Find → Find in Folder…** (`⇧⌘F`) searches the Markdown and text files of that folder, open documents as they are in the editor: results come in by file as they are found, each line with its match marked, with match case and regular expressions as in the find panel. `↑` and `↓` choose a result and `Return` or a click opens it with the match selected and the find panel carrying the search, so `⌘G` goes on in that file. The results follow your edits and the disk.
+- **Sidebar with an outline, your files, a search and a review:** The sidebar at the left has four views, switched at its top. **View → Show Outline** lists the document's headings; a click takes the text there. **View → Show Files** (`⌃⌘E`) shows a folder as a tree: the one you open with **File → Open Folder…**, or the folder of the file in front. Folders open one at a time, the current file is marked, and files with unsaved changes have a dot. Click a file to open it in a new tab of the window (`⌘`-click or **Open in New Window** for a window of its own), and right-click for **New File**, **New Folder**, **Rename**, **Move to Trash**, **Reveal in Finder** and **Copy Path**. The tree follows the disk, dragging a file into the text links it, and dragging a file or folder onto a folder moves it there, like Finder: its open windows follow it, a document's pictures folder moves with it, and a name that is taken asks before anything is replaced. **Edit → Find → Find in Folder…** (`⇧⌘F`) searches the Markdown and text files of that folder, open documents as they are in the editor: results come in by file as they are found, each line with its match marked, with match case and regular expressions as in the find panel. `↑` and `↓` choose a result and `Return` or a click opens it with the match selected and the find panel carrying the search, so `⌘G` goes on in that file. The results follow your edits and the disk. **View → Show Review** (`⌃⌘R`) lists the edits an agent suggested, to accept or dismiss (see [Agents](#agents-if-you-invite-them)).
 - **Focus and typewriter modes:** View > Focus Mode dims everything but the paragraph, list item, quote, table or code block you are in. View > Typewriter Mode keeps the line you are typing on in the middle of the window. Both are for every window and are remembered.
 - **Mermaid diagrams:** A code block marked `mermaid` shows as its diagram in the preview (flowcharts, sequence, class, state, Gantt, pie and the rest Mermaid draws), in the colours of your profile. It is drawn again as you type, and a mistake shows the code with what Mermaid said under it. Exported HTML has the diagram as SVG, and PDFs and rich-text copies have it as a picture. Mermaid is part of the app and works offline.
 - **Tidy Markdown:** A long list item or quote wraps under its own text, not under the dash, and a fenced code block reads as one even block.
@@ -100,11 +100,14 @@ It is off until you turn it on in **Settings → General → Allow agents (MCP)*
 
 There is nothing extra to install. While an agent is connected, the status bar shows the word `agent`.
 
-What an agent can do (11 tools):
+What an agent can do (14 tools):
 
 - **Documents:** `list_documents`, `read_document` (the text as it is in the editor, plus the selection and cursor), `edit_document` (replace a piece of text), `write_document` (replace all of it).
+- **Suggestions:** `suggest_edit` proposes a change without making it, with a short note; `list_suggestions` says which ones you accepted, dismissed or changed since; `withdraw_suggestion` takes one back.
 - **Profiles:** `list_profiles`, `get_profile`, `create_profile`, `update_profile`, `activate_profile`, `list_fonts`.
 - **Looking:** `look_at_window` returns a picture of the window, so an agent can judge a profile it made and improve it.
+
+Ask an agent to review an article and it can suggest instead of edit. Each suggestion shows in the text: the old words struck through in red and the new ones in green after them, under a dotted line, with the agent's name and note in a popover when you click it. **View → Show Review** (`⌃⌘R`), or a click on `● 3 suggestions` in the status bar, lists them as cards in the sidebar with **Accept all** and **Dismiss all**. On a chosen card or in the popover, `⌘↩` accepts and `⌫` dismisses; **Edit → Next Suggestion** (`⌥⌘]`) and **Previous Suggestion** (`⌥⌘[`) step through them. Accepting is one undo step, and undoing it brings the suggestion back. If you change the text a suggestion was about, it turns outdated and can only be dismissed. Suggestions are never part of the file or the word count, and they are gone when the document closes.
 
 What keeps it in check:
 
@@ -152,6 +155,9 @@ Requires an **Apple silicon Mac** with **macOS 14** or later.
 | Show or hide the outline | `⌃⌘O` |
 | Show or hide the files of the folder | `⌃⌘E` |
 | Search in the folder (again to hide the sidebar) | `⇧⌘F` |
+| Show or hide an agent's suggestions to review | `⌃⌘R` |
+| Next or previous suggestion | `⌥⌘]` or `⌥⌘[` |
+| Accept or dismiss the chosen suggestion (card or popover) | `⌘↩` or `⌫` |
 | Focus mode | `⌃⌘J` |
 | Typewriter mode | `⌃⌘T` |
 | Zoom in | `⌘+` or `⌘=` |

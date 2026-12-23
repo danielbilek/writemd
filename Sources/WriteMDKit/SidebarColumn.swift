@@ -1,6 +1,7 @@
 /* The column at the window's left, between the strip at the top and the status bar: the sidebar, with one of its views
    in it, chosen by the switch at its top. The views are the outline of the text's headings (OutlineView.swift), the
-   files of the open folder (FilesView.swift) and the search in that folder (FolderSearchView.swift). View > Show
+   files of the open folder (FilesView.swift), the search in that folder (FolderSearchView.swift) and an agent's
+   suggestions to review (ReviewView.swift). View > Show
    Outline, Show Files and Show Search choose a view and show the column; its
    right edge is dragged to size it (DocumentWindowController). A view is as wide and tall as the column, so the text
    starts where the column ends whatever the view; the switch sits over the top of both, in the profile's colours. A
@@ -17,6 +18,7 @@ final class SidebarColumnView: NSView {
   let outline = OutlineView()
   let files: FilesView
   let search = FolderSearchView()
+  let review = ReviewView()
   /// One button for each view the sidebar can have, as VoiceOver names them ("Outline", "Files", "Search").
   private(set) var buttons: [NSButton] = []
   private let hairline = ColorView()
@@ -38,20 +40,21 @@ final class SidebarColumnView: NSView {
       button.setAccessibilityRole(.radioButton)
       buttons.append(button)
     }
-    for view in [outline, files, search, hairline] + buttons as [NSView] {
+    for view in [outline, files, search, review, hairline] + buttons as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
     outline.insetCaption(by: Self.contentTop)
     files.insetCaption(by: Self.contentTop)
     search.insetCaption(by: Self.contentTop)
+    review.insetCaption(by: Self.contentTop)
     var constraints: [NSLayoutConstraint] = [
       hairline.trailingAnchor.constraint(equalTo: trailingAnchor),
       hairline.topAnchor.constraint(equalTo: topAnchor),
       hairline.bottomAnchor.constraint(equalTo: bottomAnchor),
       hairline.widthAnchor.constraint(equalToConstant: 1),
     ]
-    for view in [outline, files, search] as [NSView] {
+    for view in [outline, files, search, review] as [NSView] {
       constraints += [
         view.leadingAnchor.constraint(equalTo: leadingAnchor),
         view.trailingAnchor.constraint(equalTo: trailingAnchor),
@@ -65,8 +68,10 @@ final class SidebarColumnView: NSView {
       if index == 0 {
         constraints.append(button.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.switchSide))
       } else {
+        // each as wide as its own name and an equal share of the room left: four names fit the narrowest sidebar
         constraints.append(button.leadingAnchor.constraint(equalTo: buttons[index - 1].trailingAnchor))
-        constraints.append(button.widthAnchor.constraint(equalTo: buttons[index - 1].widthAnchor))
+        constraints.append(button.widthAnchor.constraint(equalTo: buttons[0].widthAnchor,
+                                                         constant: Self.titleWidth(button.title) - Self.titleWidth(buttons[0].title)))
       }
       if index == buttons.count - 1 { constraints.append(button.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.switchSide)) }
     }
@@ -77,6 +82,11 @@ final class SidebarColumnView: NSView {
   }
   required init?(coder: NSCoder) { fatalError() }
 
+  /// A view's name as wide as the switch draws it when chosen.
+  static func titleWidth(_ title: String) -> CGFloat {
+    (title as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: 11, weight: .semibold)]).width.rounded(.up)
+  }
+
   /// The view `kind` of the sidebar, when `visible` (the window is wide enough and the sidebar is shown); else none.
   /// The Files view watches the folder, and the Search view searches it, only while it can be seen.
   func show(_ kind: SidebarViewKind, visible: Bool) {
@@ -85,6 +95,7 @@ final class SidebarColumnView: NSView {
     outline.isHidden = !visible || kind != .outline
     files.isHidden = !visible || kind != .files
     search.isHidden = !visible || kind != .search
+    review.isHidden = !visible || kind != .review
     for button in buttons { button.isHidden = !visible }
     restyleButtons()
     needsDisplay = true
@@ -100,6 +111,7 @@ final class SidebarColumnView: NSView {
     outline.apply(palette)
     files.apply(palette)
     search.apply(palette)
+    review.apply(palette)
     restyleButtons()
     needsDisplay = true
   }
@@ -110,9 +122,11 @@ final class SidebarColumnView: NSView {
     let track = switchRect
     palette.codeBg.setFill()
     NSBezierPath(roundedRect: track, xRadius: 7, yRadius: 7).fill()
-    let width = track.width / CGFloat(buttons.count), index = CGFloat(SidebarViewKind.allCases.firstIndex(of: shown) ?? 0)
+    let index = SidebarViewKind.allCases.firstIndex(of: shown) ?? 0
+    guard buttons.indices.contains(index) else { return }
+    let button = buttons[index].frame
     palette.surfaceHover.setFill()
-    NSBezierPath(roundedRect: NSRect(x: track.minX + index * width, y: track.minY + 2, width: width, height: track.height - 4), xRadius: 5, yRadius: 5).fill()
+    NSBezierPath(roundedRect: NSRect(x: button.minX, y: track.minY + 2, width: button.width, height: track.height - 4), xRadius: 5, yRadius: 5).fill()
   }
 
   private var switchRect: NSRect {

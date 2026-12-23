@@ -1,5 +1,6 @@
 /* The line at the window's foot: whether the text is saved, its name, its length, and on the right the spelling
-   language, what the corrections found and vim's mode. The language is the one thing in it that takes a click. */
+   language, what the corrections found and vim's mode. The language takes a click, and so does the count of an agent's
+   suggestions, which opens the Review view. */
 import AppKit
 import WriteMDEditor
 
@@ -42,6 +43,7 @@ public final class StatusBarView: NSView {
   private let language = NSTextField(labelWithString: "")
   private let separator3 = NSTextField(labelWithString: "·")
   private let agent = NSTextField(labelWithString: "agent")
+  private let suggestionsLabel = NSTextField(labelWithString: "")
   private let zoom = NSTextField(labelWithString: "")
   private var zoomTimer: Timer?
   private let badge = BadgeView()
@@ -64,6 +66,20 @@ public final class StatusBarView: NSView {
   var shownLanguage: String? { language.isHidden ? nil : language.stringValue }
   /// While an agent is connected to the app: a word says so.
   public var agentConnected = false { didSet { agent.isHidden = !agentConnected; restyle() } }
+  /// How many of an agent's suggestions are to be decided: "● 3 suggestions", none while there are none.
+  public var suggestionCount = 0 {
+    didSet {
+      guard suggestionCount != oldValue else { return }
+      suggestionsLabel.stringValue = suggestionCount == 1 ? "● 1 suggestion" : "● \(suggestionCount) suggestions"
+      suggestionsLabel.isHidden = suggestionCount == 0
+      window?.invalidateCursorRects(for: self)
+      restyle()
+    }
+  }
+  /// A click on the count of suggestions.
+  public var onSuggestionsClick: (() -> Void)?
+  /// What the count says while it is shown, for the tests.
+  var shownSuggestions: String? { suggestionsLabel.isHidden ? nil : suggestionsLabel.stringValue }
   /// nil while vim is off: no badge.
   public var vim: VimBadge? { didSet { showBadge() } }
   /// The zoom while it is shown, for the tests.
@@ -113,7 +129,10 @@ public final class StatusBarView: NSView {
     super.init(frame: .zero)
     wantsLayer = true
     wordCount = 0
-    let left = NSStackView(views: [words, separator2, reading])
+    let left = NSStackView(views: [words, separator2, reading, suggestionsLabel])
+    left.setCustomSpacing(16, after: reading)
+    suggestionsLabel.isHidden = true
+    suggestionsLabel.setAccessibilityRole(.button)
     agent.isHidden = true
     zoom.isHidden = true
     language.stringValue = languageName
@@ -139,21 +158,30 @@ public final class StatusBarView: NSView {
   }
   public required init?(coder: NSCoder) { fatalError() }
 
-  /// Only the language takes a click; anywhere else it goes to what is under the bar.
+  /// Only the language and the count of suggestions take a click; anywhere else it goes to what is under the bar.
   public override func hitTest(_ point: NSPoint) -> NSView? {
-    guard !language.isHidden, let superview else { return nil }
+    guard let superview else { return nil }
     let local = convert(point, from: superview)
-    return languageFrame.insetBy(dx: -4, dy: -6).contains(local) ? self : nil
+    if !language.isHidden, languageFrame.insetBy(dx: -4, dy: -6).contains(local) { return self }
+    if !suggestionsLabel.isHidden, suggestionsFrame.insetBy(dx: -4, dy: -6).contains(local) { return self }
+    return nil
   }
 
   private var languageFrame: NSRect { language.convert(language.bounds, to: self) }
+  private var suggestionsFrame: NSRect { suggestionsLabel.convert(suggestionsLabel.bounds, to: self) }
 
   public override func mouseDown(with event: NSEvent) {
+    let local = convert(event.locationInWindow, from: nil)
+    if !suggestionsLabel.isHidden, suggestionsFrame.insetBy(dx: -4, dy: -6).contains(local) {
+      onSuggestionsClick?()
+      return
+    }
     onLanguageClick?(convert(languageFrame, to: nil))
   }
 
   public override func resetCursorRects() {
     if !language.isHidden { addCursorRect(languageFrame.insetBy(dx: -4, dy: -6), cursor: .pointingHand) }
+    if !suggestionsLabel.isHidden { addCursorRect(suggestionsFrame.insetBy(dx: -4, dy: -6), cursor: .pointingHand) }
   }
 
   private func font(_ weight: NSFont.Weight) -> NSFont { .monospacedSystemFont(ofSize: 11, weight: weight) }
@@ -174,6 +202,7 @@ public final class StatusBarView: NSView {
     set(separator2, p.footerTextMuted, alpha: 0.5)
     set(words, p.footerTextSecondary)
     set(agent, p.onFooter(p.accent))
+    set(suggestionsLabel, p.onFooter(p.accent))
     set(zoom, p.onFooter(p.accent))
     set(reading, p.footerTextSecondary)
     set(language, p.footerTextSecondary)

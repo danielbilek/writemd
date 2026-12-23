@@ -3,10 +3,10 @@
 import AppKit
 
 /// Which view the sidebar at the window's left shows: the outline of the document's headings, the files of the open
-/// folder, or the search in that folder (SidebarColumn.swift). The switch at its top and the View menu's items are made
+/// folder, the search in that folder, or an agent's suggestions to review (SidebarColumn.swift). The switch at its top and the View menu's items are made
 /// from all of these.
 public enum SidebarViewKind: String, CaseIterable, Sendable {
-  case outline, files, search
+  case outline, files, search, review
 
   /// What the switch calls it, and the View menu: "Show Files" and "Hide Files".
   public var title: String {
@@ -14,15 +14,18 @@ public enum SidebarViewKind: String, CaseIterable, Sendable {
     case .outline: "Outline"
     case .files: "Files"
     case .search: "Search"
+    case .review: "Review"
     }
   }
   /// Its shortcut in the View menu: ⌃⌘O for the outline, ⌃⌘E for the files, ⇧⌘F for the search (a capital letter is
-  /// how a key equivalent says Shift is held). A view added later takes a key here that no menu item has (App.swift).
+  /// how a key equivalent says Shift is held), ⌃⌘R for the review. A view added later takes a key here that no menu item
+  /// has (App.swift).
   var key: String {
     switch self {
     case .outline: "o"
     case .files: "e"
     case .search: "F"
+    case .review: "r"
     }
   }
   var keyModifiers: NSEvent.ModifierFlags { self == .search ? [.command] : [.command, .control] }

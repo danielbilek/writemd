@@ -3,6 +3,12 @@
    running (AgentBridge.swift). It says what tools there are by itself, so an agent can be set up while the app is shut. */
 import Foundation
 
+/// What the agent on the other end said of itself when it connected.
+nonisolated final class MCPClient: @unchecked Sendable {
+  /// Its clientInfo name; "Agent" until it gives one.
+  var name = "Agent"
+}
+
 nonisolated enum MCPServer {
   static let knownVersions = ["2025-06-18", "2025-03-26", "2024-11-05"]
 
@@ -67,7 +73,9 @@ nonisolated enum MCPServer {
            ["document": document]),
       tool("edit_document", "Replaces a piece of the text of a document open in Write.md. old_text has to be in the document exactly "
         + "once, spaces and line breaks included, unless replace_all is set. The change shows in the editor at once, can be undone "
-        + "by the person with Cmd+Z, and is saved to the file by the app's autosave when the document has one.",
+        + "by the person with Cmd+Z, and is saved to the file by the app's autosave when the document has one. Use it when the "
+        + "person asked you to make the change; when you review their writing (an article, a draft) and propose changes for them "
+        + "to decide on, use suggest_edit instead.",
            ["document": document,
             "old_text": ["type": "string", "description": "The text to replace, exactly as it is in the document."],
             "new_text": ["type": "string", "description": "What to put in its place. Empty to remove old_text."],
@@ -77,6 +85,25 @@ nonisolated enum MCPServer {
         + "Can be undone by the person with Cmd+Z, and is saved to the file by the app's autosave when the document has one.",
            ["document": document, "text": ["type": "string", "description": "The whole new Markdown text."]],
            required: ["text"]),
+      tool("suggest_edit", "Proposes a change to a document open in Write.md without making it: the person sees the old text struck "
+        + "through and the new text beside it, with your note, and accepts or dismisses it. Prefer it to edit_document when you review "
+        + "the person's writing (an article, a draft, a letter) and they should decide on each change. old_text has to be in the "
+        + "document exactly once, as for edit_document, unless replace_all is set, which makes one suggestion for each place. A "
+        + "suggestion cannot overlap one that is still waiting: withdraw that one first. Returns the suggestions' ids; "
+        + "list_suggestions tells later which ones were accepted.",
+           ["document": document,
+            "old_text": ["type": "string", "description": "The text to replace, exactly as it is in the document."],
+            "new_text": ["type": "string", "description": "What to put in its place. Empty to propose removing old_text."],
+            "replace_all": ["type": "boolean", "description": "A suggestion for every place old_text is in, not just one. Default false."],
+            "note": ["type": "string", "description": "A short reason the person reads beside the change, such as \"Tighter opening.\""]],
+           required: ["old_text", "new_text"]),
+      tool("list_suggestions", "The suggestions made to a document with suggest_edit, while it is open: each one's id, agent, old_text, "
+        + "new_text, note, line, and state: pending (waiting for the person), accepted, dismissed, or outdated (the person changed "
+        + "that text since, so it can no longer be accepted).",
+           ["document": document]),
+      tool("withdraw_suggestion", "Takes back a suggestion that is still pending or outdated, as if it had not been made.",
+           ["id": ["type": "string", "description": "The suggestion's id, from suggest_edit or list_suggestions."]],
+           required: ["id"]),
       tool("list_profiles", "Write.md's appearance profiles: id, name, whether it is light, dark or the system's, and which one is active. "
         + "A profile is a whole look: colours, font, sizes, a background picture, the window's border."),
       tool("get_profile", "One appearance profile in full: every setting by its name, as create_profile and update_profile take them.",
@@ -103,6 +130,17 @@ nonisolated enum MCPServer {
   /// The answer to one message, or nil when it asks for none (a notification, or an answer to something).
   /// `call` hands a tool call to the app: nil when the app cannot be reached.
   static func respond(to message: [String: Any], version: String, call: (String, [String: Any]) -> [String: Any]?) -> [String: Any]? {
+    respond(to: message, version: version, client: MCPClient(), call: call)
+  }
+
+  /// The request a tool call is to the app: the tool, its arguments, and the agent's name, which the app shows beside
+  /// what the agent suggests.
+  static func request(tool: String, arguments: [String: Any], agent: String) -> Data? {
+    try? JSONSerialization.data(withJSONObject: ["tool": tool, "arguments": arguments, "agent": agent] as [String: Any])
+  }
+
+  /// As above, with what the agent said of itself when it connected kept in `client`.
+  static func respond(to message: [String: Any], version: String, client: MCPClient, call: (String, [String: Any]) -> [String: Any]?) -> [String: Any]? {
     guard let method = message["method"] as? String, let id = message["id"], !(id is NSNull) else { return nil }
     func result(_ value: [String: Any]) -> [String: Any] { ["jsonrpc": "2.0", "id": id, "result": value] }
     func failure(_ code: Int, _ text: String) -> [String: Any] { ["jsonrpc": "2.0", "id": id, "error": ["code": code, "message": text] as [String: Any]] }
@@ -113,6 +151,10 @@ nonisolated enum MCPServer {
     switch method {
     case "initialize":
       let asked = parameters["protocolVersion"] as? String ?? ""
+      // its name, as it gives it ("claude-code", "codex"): the person sees it beside its suggestions
+      if let name = ((parameters["clientInfo"] as? [String: Any])?["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+        client.name = name
+      }
       return result([
         "protocolVersion": knownVersions.contains(asked) ? asked : knownVersions[0],
         "capabilities": ["tools": [String: Any]()],
@@ -147,6 +189,7 @@ nonisolated enum MCPServer {
   static func run(socketPath: String, version: String) -> Never {
     signal(SIGPIPE, SIG_IGN)
     let connection = AgentConnection(path: socketPath)
+    let client = MCPClient()
     connection.connect()   // so that the app shows an agent is there; no matter if it is not there yet
     func write(_ object: [String: Any]) {
       guard var data = try? JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes]) else { return }
@@ -159,8 +202,8 @@ nonisolated enum MCPServer {
         write(["jsonrpc": "2.0", "id": NSNull(), "error": ["code": -32700, "message": "Parse error"] as [String: Any]])
         continue
       }
-      let answer = respond(to: message, version: version) { tool, arguments in
-        guard let request = try? JSONSerialization.data(withJSONObject: ["tool": tool, "arguments": arguments] as [String: Any]),
+      let answer = respond(to: message, version: version, client: client) { tool, arguments in
+        guard let request = request(tool: tool, arguments: arguments, agent: client.name),
               let reply = connection.send(request) else { return nil }
         return (try? JSONSerialization.jsonObject(with: reply)) as? [String: Any]
       }

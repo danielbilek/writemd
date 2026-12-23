@@ -138,6 +138,10 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   var files: FilesView { sidebar.files }
   /// The search in the folder the Files view shows (FolderSearchView.swift).
   var search: FolderSearchView { sidebar.search }
+  /// The sidebar's Review view: an agent's suggestions (Suggestions.swift).
+  var review: ReviewView { sidebar.review }
+  /// An agent's suggestions for this window's text.
+  let suggestions = SuggestionList()
   /// The folder opened with File > Open Folder…, which the Files view shows whatever the document in the window; nil
   /// while the Files view shows the document's folder.
   public private(set) var folder: URL?
@@ -524,6 +528,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     textView.onEdit = { [weak self] range, inserted in
       guard let self else { return }
       self.outlineTextEdited(range, inserted: (inserted as NSString).length)
+      self.suggestionsTextEdited(range, inserted: (inserted as NSString).length)
       // the storage is still being changed when this is called; edits made together (Save As's links) are gone over once
       guard !self.textChangePending else { return }
       self.textChangePending = true
@@ -543,6 +548,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
       self.onOpenFiles?(urls.map(\.path), self)
     }
     textView.onCorrectionClick = { [weak self] correction, point in self?.showCorrectionPopup(correction, at: point) }
+    wireSuggestions()
     statusBar.onLanguageClick = { [weak self] place in self?.showLanguageMenu(at: place) }
     observers.append(NotificationCenter.default.addObserver(forName: SpellingEngine.wordsChanged, object: nil, queue: .main) { [weak self] _ in
       MainActor.assumeIsolated { self?.recheck() }
@@ -709,6 +715,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     textView.theme = editor
     textView.correctionColors = [.spelling: palette.error, .grammar: palette.info, .style: palette.warning]
     textView.blockCursorLetterColor = palette.cursorForeground
+    applySuggestionLook()
     scheduleCorrections()
     updatePreview()
     if previewAnchor > 0 {
@@ -1430,6 +1437,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     spellingLanguage = store.spellingLanguage(for: path)
     statusBar.languageName = spellingLanguage.map(SpellingEngine.name(of:)) ?? "Auto"
     dropCorrections()
+    dropSuggestions()
     textView.load(content)   // no undo back past a file's opening
     if vimMode { showVimMode() }
     updateTitle()
@@ -1859,6 +1867,9 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
 
   public func windowWillClose(_ notification: Notification) {
     cancelLongWork()
+    closeSuggestionPopover()
+    if let scrolling = suggestions.scrolling { NotificationCenter.default.removeObserver(scrolling) }
+    suggestions.scrolling = nil
     if path == nil, !isDirty { forgetDraft() }
     // a saved text's draft pictures, once nothing names them; an untitled text's are kept with its draft
     if path != nil { trashDraftPictures(countingOwnText: true) }

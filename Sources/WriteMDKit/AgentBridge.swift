@@ -174,6 +174,8 @@ nonisolated final class AgentConnection: @unchecked Sendable {
 /// `{"ok": false, "error": "..."}`.
 final class AgentTools {
   private weak var app: WriteMDApp?
+  /// The name the agent of the request being answered gave when it connected (MCPServer), "Agent" when it gave none.
+  private var agent = "Agent"
   init(app: WriteMDApp) { self.app = app }
 
   /// From the socket's thread: the request is done on the main thread, where the windows are.
@@ -181,11 +183,13 @@ final class AgentTools {
     let message = (try? JSONSerialization.jsonObject(with: request)) as? [String: Any] ?? [:]
     let tool = message["tool"] as? String ?? ""
     let arguments = message["arguments"] as? [String: Any] ?? [:]
+    let agent = (message["agent"] as? String).map(Settings.trim).flatMap { $0.isEmpty ? nil : $0 } ?? "Agent"
     nonisolated(unsafe) let input = arguments
     nonisolated(unsafe) var output: [String: Any] = [:]
     DispatchQueue.main.sync {
       MainActor.assumeIsolated {
         do {
+          self.agent = agent
           var result = try self.run(tool, input)
           // a picture goes beside the answer, not in it
           if var fields = result as? [String: Any], let image = fields.removeValue(forKey: "image") {
@@ -228,22 +232,7 @@ final class AgentTools {
       guard let old = arguments["old_text"] as? String, !old.isEmpty else { throw AgentError(message: "old_text is needed: the text to replace, exactly as it is in the document.") }
       guard let new = arguments["new_text"] as? String else { throw AgentError(message: "new_text is needed: what to put in its place (it can be empty).") }
       guard old != new else { throw AgentError(message: "old_text and new_text are the same: nothing to change.") }
-      let all = arguments["replace_all"] as? Bool ?? false
-      let text = controller.textView.string as NSString
-      var places: [NSRange] = []
-      var from = 0
-      while from <= text.length {
-        let found = text.range(of: old, options: [.literal], range: NSRange(location: from, length: text.length - from))
-        if found.location == NSNotFound { break }
-        places.append(found)
-        from = NSMaxRange(found)
-      }
-      guard !places.isEmpty else {
-        throw AgentError(message: "old_text is not in the document. It has to match exactly, spaces and line breaks included; read_document gives the text as it is now.")
-      }
-      guard places.count == 1 || all else {
-        throw AgentError(message: "old_text is in the document \(places.count) times. Give more of the text around it so that it is there once, or set replace_all.")
-      }
+      let places = try Self.places(of: old, in: controller.textView.string as NSString, all: arguments["replace_all"] as? Bool ?? false)
       Self.replace(places.map { ($0, new) }, in: controller.textView)
       var result = describe(controller, in: app)
       result["replacements"] = places.count
@@ -280,6 +269,26 @@ final class AgentTools {
       var result = describe(controller, in: app)
       result["changed"] = changed.length > 0 || !replacement.isEmpty
       return result
+    case "suggest_edit":
+      let controller = try document(arguments["document"], in: app)
+      guard let old = arguments["old_text"] as? String, !old.isEmpty else { throw AgentError(message: "old_text is needed: the text to replace, exactly as it is in the document.") }
+      guard let new = arguments["new_text"] as? String else { throw AgentError(message: "new_text is needed: what to put in its place (it can be empty).") }
+      guard old != new else { throw AgentError(message: "old_text and new_text are the same: nothing to change.") }
+      let note = (arguments["note"] as? String).map(Settings.trim) ?? ""
+      let made = try controller.suggest(old: old, new: new, all: arguments["replace_all"] as? Bool ?? false, note: note, agent: agent)
+      var result = describe(controller, in: app)
+      result["ids"] = made.map(\.id)
+      return result
+    case "list_suggestions":
+      let controller = try document(arguments["document"], in: app)
+      return controller.describeSuggestions()
+    case "withdraw_suggestion":
+      guard let id = arguments["id"] as? String, !id.isEmpty else { throw AgentError(message: "id is needed: the suggestion's id, from suggest_edit or list_suggestions.") }
+      guard let controller = app.controllers.first(where: { $0.suggestions.item(id) != nil }) else {
+        throw AgentError(message: "No suggestion has the id \"\(id)\". list_suggestions gives them.")
+      }
+      try controller.withdrawSuggestion(id)
+      return ["id": id, "withdrawn": true] as [String: Any]
     case "list_profiles":
       let settings = app.store.settings
       return settings.appearanceProfiles.map {
@@ -338,6 +347,26 @@ final class AgentTools {
     }
   }
 
+  /// Where `old` is in `text`: the one place, or every place with `all`. Refused when it is not there, or there more
+  /// than once without `all`.
+  static func places(of old: String, in text: NSString, all: Bool) throws -> [NSRange] {
+    var places: [NSRange] = []
+    var from = 0
+    while from <= text.length {
+      let found = text.range(of: old, options: [.literal], range: NSRange(location: from, length: text.length - from))
+      if found.location == NSNotFound { break }
+      places.append(found)
+      from = NSMaxRange(found)
+    }
+    guard !places.isEmpty else {
+      throw AgentError(message: "old_text is not in the document. It has to match exactly, spaces and line breaks included; read_document gives the text as it is now.")
+    }
+    guard places.count == 1 || all else {
+      throw AgentError(message: "old_text is in the document \(places.count) times. Give more of the text around it so that it is there once, or set replace_all.")
+    }
+    return places
+  }
+
   /// The profile of that id, or of that name when no id is it; with none given, the active one.
   private func profile(_ which: Any?, in app: WriteMDApp) throws -> AppearanceProfile {
     let settings = app.store.settings
@@ -390,7 +419,8 @@ final class AgentTools {
   /// Puts each text in its place, as one step of undo, through the editor as typing goes: the styling, the counts, the
   /// corrections and the autosave follow as they do after typing. The person's selection stays on the text it was on.
   /// Several places are one change, from the first of them to the last, with what is between them put back as it was.
-  static func replace(_ changes: [(range: NSRange, text: String)], in textView: MarkdownTextView) {
+  /// `alongside` registers what else the same step of undo does (SuggestionList.swift).
+  static func replace(_ changes: [(range: NSRange, text: String)], in textView: MarkdownTextView, alongside: ((UndoManager) -> Void)? = nil) {
     let sorted = changes.sorted { $0.range.location < $1.range.location }
     guard let first = sorted.first, let last = sorted.last else { return }
     let old = textView.string as NSString
@@ -413,7 +443,7 @@ final class AgentTools {
     }
     let selection = textView.selectedRange()
     var start = moved(selection.location), end = moved(NSMaxRange(selection))
-    textView.replaceAsOneUndoStep(whole, with: replacement)
+    textView.replaceAsOneUndoStep(whole, with: replacement, alongside: alongside)
     let length = (textView.string as NSString).length
     start = min(max(0, start), length); end = min(max(start, end), length)
     textView.setSelectedRange(NSRange(location: start, length: end - start))
