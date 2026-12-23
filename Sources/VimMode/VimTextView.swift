@@ -199,9 +199,20 @@ open class VimTextView: NSTextView, NSTextStorageDelegate {
   // Write.md: open, so that the markdown editor's view (another module) can name them when it validates the menu.
   // Write.md: a change made for the person by something else (an agent) is a step of undo of its own, apart from
   // what was typed before it and what is typed after it.
-  public func replaceAsOneUndoStep(_ range: NSRange, with text: String) {
+  // Write.md: `alongside` registers what else that step undoes (an agent's suggestion that comes back), before the text
+  // is changed, so that undo puts the text back first and redo does it first.
+  public func replaceAsOneUndoStep(_ range: NSRange, with text: String, alongside: ((UndoManager) -> Void)? = nil) {
     vimUndo.cut()
+    if let alongside {
+      vimUndo.beginUndoGrouping()
+      alongside(vimUndo)
+      // the step is cut here already: the change must not cut it again, away from what was alongside it
+      lastTyped = nil
+      cutBeforeNextChange = false
+      inSingleChange += 1
+    }
     insertText(text, replacementRange: range)
+    if alongside != nil { inSingleChange -= 1 }
     vimUndo.cut()
   }
 

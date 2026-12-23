@@ -585,8 +585,8 @@ import Testing
       let field = try #require(self.field, "\(name)")
       let column = try #require(field.superview?.superview?.superview)
       #expect(column.frame.width == 200, "\(name) at \(zoom)%")
-      let buttons = Self.views(NSButton.self, in: controller) { ["Outline", "Files", "Search"].contains($0.accessibilityLabel() ?? "") }
-      #expect(buttons.count == 3)
+      let buttons = Self.views(NSButton.self, in: controller) { ["Outline", "Files", "Search", "Review"].contains($0.accessibilityLabel() ?? "") }
+      #expect(buttons.count == 4)
       for button in buttons {
         let frame = button.convert(button.bounds, to: column)
         let title = button.attributedTitle.size().width

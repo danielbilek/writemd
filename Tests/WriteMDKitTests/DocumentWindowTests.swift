@@ -364,9 +364,10 @@ import VimMode
                           "Hide Write.md", "Hide Others", "Show All", "-", "Quit Write.md", "Quit and Keep Windows"])   // the second shown with Option: QuitKeepWindowsTests
     #expect(titles(1) == ["New Window", "New Tab", "-", "Open...", "Open Folder...", "Quick Open...", "Open Recent", "Reopen Closed File", "-", "Close", "Save", "Save As...",
                           "-", "Export as PDF...", "Export as HTML...", "-", "Page Setup...", "Print..."])   // PrintTests, HTMLMenuTests, QuickOpenTests, FilesViewTests
-    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])   // Find: FindReplaceTests
+    #expect(titles(2) == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find",
+                          "-", "Next Suggestion", "Previous Suggestion"])   // Find: FindReplaceTests; suggestions: SuggestionsTests
     #expect(titles(3) == ["Bold", "Italic", "Strikethrough", "Inline Code", "-", "Link"])   // FormattingTests
-    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Spelling", "Show Outline", "Show Files", "Show Search", "-",
+    #expect(titles(4) == ["Toggle Split View", "Toggle Preview", "Toggle Vim Mode", "Toggle Spelling", "Show Outline", "Show Files", "Show Search", "Show Review", "-",
                           "Focus Mode", "Typewriter Mode", "-",
                           "Zoom In", "Zoom In", "Zoom Out", "Actual Size", "-", "Show All Tabs", "-", "Toggle Full Screen"])
     // Outline: OutlineTests; Files: FilesViewTests; Search: FolderSearchTests; Focus Mode and Typewriter Mode: FocusTypewriterTests; Zoom: TextZoomTests; tabs: WindowTabsTests

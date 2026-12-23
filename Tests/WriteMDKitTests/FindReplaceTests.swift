@@ -133,8 +133,9 @@ import Testing
   @Test func theEditMenuHasTheMacsFindItemsWithTheirShortcuts() throws {
     let edit = try #require(app.makeMenu().items.first { $0.submenu?.title == "Edit" }?.submenu)
     #expect(edit.items.map { $0.isSeparatorItem ? "-" : $0.title }
-      == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find"])
-    let find = try #require(edit.items.last?.submenu)
+      == ["Undo", "Redo", "-", "Cut", "Copy", "Copy as Rich Text", "Copy as HTML", "Paste", "Select All", "-", "Find",
+          "-", "Next Suggestion", "Previous Suggestion"])   // the suggestions: SuggestionsTests
+    let find = try #require(edit.items.first { $0.title == "Find" }?.submenu)
     let shortcuts = find.items.map { item in
       // a capital letter is a key with Shift, as the menu writes ⇧⌘F
       item.isSeparatorItem ? "-" : "\(item.title) \(item.keyEquivalentModifierMask.contains(.shift) || item.keyEquivalent != item.keyEquivalent.lowercased() ? "⇧" : "")"

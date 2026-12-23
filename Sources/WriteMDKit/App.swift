@@ -809,6 +809,18 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
     store.setSidebarView(.search)
     front?.focusSearch()
   }
+  /// View > Show Review (⌃⌘R): the sidebar on an agent's suggestions, the list with the keys; Hide Review hides it.
+  @objc func toggleReviewAction(_ sender: Any?) {
+    if store.outlineShown && store.sidebarView == .review {
+      store.setOutlineShown(false)
+    } else {
+      (keyController ?? frontController)?.showReview()
+      store.setSidebarView(.review)
+    }
+  }
+  /// Edit > Next Suggestion (⌥⌘]) and Previous Suggestion (⌥⌘[): the next one to decide, its popover open.
+  @objc func nextSuggestionAction(_ sender: Any?) { keyController?.showNextSuggestion(forward: true) }
+  @objc func previousSuggestionAction(_ sender: Any?) { keyController?.showNextSuggestion(forward: false) }
   @objc func toggleFocusModeAction(_ sender: Any?) { store.setFocusMode(!store.focusMode) }
   @objc func toggleTypewriterModeAction(_ sender: Any?) { store.setTypewriterMode(!store.typewriterMode) }
   @objc func zoomInAction(_ sender: Any?) { store.setTextZoom(store.textZoom + SettingsStore.textZoomStep) }
@@ -977,6 +989,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       case .outline: action = #selector(toggleOutlineAction(_:))
       case .files: action = #selector(toggleFilesAction(_:))
       case .search: action = #selector(toggleSearchAction(_:))
+      case .review: action = #selector(toggleReviewAction(_:))
       }
       let shown = store.outlineShown && store.sidebarView == view
       return item(shown ? "Hide \(view.title)" : "Show \(view.title)", action, view.key, view.keyModifiers, target: self)
@@ -1081,6 +1094,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
         // ⇧⌘F, as View > Show Search has it: this one comes first to the key
         item("Find in Folder...", #selector(findInFolderAction(_:)), SidebarViewKind.search.key, SidebarViewKind.search.keyModifiers, target: self),
       ]),
+      .separator(),
+      // an agent's suggestions, in the order of their places in the text (Suggestions.swift)
+      item("Next Suggestion", #selector(nextSuggestionAction(_:)), SuggestionKeys.next.key, SuggestionKeys.next.modifiers, target: self),
+      item("Previous Suggestion", #selector(previousSuggestionAction(_:)), SuggestionKeys.previous.key, SuggestionKeys.previous.modifiers, target: self),
     ])
 
     // sent to the text that has the keys: the editor marks its selection, or the word at its caret
@@ -1102,7 +1119,7 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
       item("Toggle Preview", #selector(togglePreviewAction(_:)), PrintKeys.togglePreview.key, PrintKeys.togglePreview.modifiers, target: self),
       item("Toggle Vim Mode", #selector(toggleVimAction(_:)), "v", [.command, .shift], target: self),
       item("Toggle Spelling", #selector(toggleCorrectionsAction(_:)), "c", [.command, .shift], target: self),
-      sidebarItem(.outline), sidebarItem(.files), sidebarItem(.search),
+      sidebarItem(.outline), sidebarItem(.files), sidebarItem(.search), sidebarItem(.review),
       .separator(),
       // the editor's two ways of writing, for every window; ticked while on
       checked(item("Focus Mode", #selector(toggleFocusModeAction(_:)), "j", [.command, .control], target: self), store.focusMode),
@@ -1168,6 +1185,7 @@ extension WriteMDApp: NSMenuItemValidation {
       return Self.printingAllowed(item.action, front: keyController)
     case #selector(exportHTMLAction(_:)): return keyController.map { !$0.html.busy } ?? false
     case #selector(copyRichTextAction(_:)), #selector(copyHTMLAction(_:)): return keyController != nil
+    case #selector(nextSuggestionAction(_:)), #selector(previousSuggestionAction(_:)): return !(keyController?.suggestions.open.isEmpty ?? true)
     case #selector(zoomInAction(_:)): return store.textZoom < SettingsStore.textZoomRange.upperBound
     case #selector(zoomOutAction(_:)): return store.textZoom > SettingsStore.textZoomRange.lowerBound
     case #selector(actualSizeAction(_:)): return store.textZoom != 100
