@@ -494,6 +494,89 @@ import WriteMDEditor
     #expect(window.window.firstResponder === view)
   }
 
+  /// Edit > Undo goes to whatever has the keys, and down the chain from it: from the Review list and from the popover
+  /// it must reach the text's own undo, not the window's.
+  func undoFromKeys(_ window: DocumentWindowController, _ name: String) -> Bool {
+    let item = NSMenuItem(title: name == "undo:" ? "Undo" : "Redo", action: Selector((name)), keyEquivalent: "")
+    guard let responder = window.window.firstResponder,
+          let target = Self.responder(for: name, from: responder),
+          (target as? NSUserInterfaceValidations)?.validateUserInterfaceItem(item) ?? true else { return false }
+    return responder.tryToPerform(Selector((name)), with: item)
+  }
+  static func responder(for name: String, from start: NSResponder) -> NSResponder? {
+    var at: NSResponder? = start
+    while let current = at, !current.responds(to: Selector((name))) { at = current.nextResponder }
+    return at
+  }
+
+  @Test func undoFromTheReviewListOrThePopoverTakesTheAcceptBack() async throws {
+    let (window, _) = await open()
+    defer { finish(window) }
+    let view = window.textView
+    let first = await suggest("is easy to trust", "earns trust")
+    let second = await suggest("Big tools", "Suites like Word")
+    await suggest("the plan comes later", "the plan follows")
+    // Review with the keys: ⌘↩ accepts the card chosen, ⌘Z takes it back
+    window.showReview()
+    let review = window.review
+    #expect(review.hasKeys && review.selected == first[0])
+    #expect(review.performKeyEquivalent(with: commandReturn(window)))
+    #expect(window.suggestions.item(first[0])?.state == .accepted)
+    #expect(window.window.firstResponder === review)
+    #expect(undoFromKeys(window, "undo:"))
+    #expect(view.string == Self.essay)
+    #expect(window.suggestions.item(first[0])?.state == .pending)
+    #expect(undoFromKeys(window, "redo:"))
+    #expect(window.suggestions.item(first[0])?.state == .accepted)
+    #expect(undoFromKeys(window, "undo:"))
+    #expect(window.suggestions.item(first[0])?.state == .pending)
+
+    // the popover with the keys: ⌘↩ accepts, it goes on to the next and keeps the keys, ⌘Z takes it back
+    window.select(second[0], popover: true)
+    let popover = try #require(window.suggestions.popover)
+    #expect(popover.hasKeys)
+    #expect(popover.performKeyEquivalent(with: commandReturn(window)))
+    #expect(window.suggestions.item(second[0])?.state == .accepted)
+    #expect(window.suggestions.popover?.hasKeys == true)
+    #expect(undoFromKeys(window, "undo:"))
+    #expect(view.string == Self.essay)
+    #expect(window.suggestions.item(second[0])?.state == .pending)
+  }
+
+  @Test func afterTheLastSuggestionIsDecidedInThePopoverTheKeysGoBackToTheText() async throws {
+    let (window, _) = await open()
+    defer { finish(window) }
+    let view = window.textView
+    let only = await suggest("is easy to trust", "earns trust")
+    view.onSuggestionClick?(only[0], .zero)
+    let popover = try #require(window.suggestions.popover)
+    #expect(popover.hasKeys)
+    #expect(popover.performKeyEquivalent(with: commandReturn(window)))
+    #expect(window.suggestions.popover == nil)
+    #expect(window.window.firstResponder === view)
+
+    // the same with Dismiss, ⌫
+    let again = await suggest("Big tools", "Suites like Word")
+    view.onSuggestionClick?(again[0], .zero)
+    window.suggestions.popover?.keyDown(with: backspace(window))
+    #expect(window.suggestions.item(again[0])?.state == .dismissed)
+    #expect(window.suggestions.popover == nil)
+    #expect(window.window.firstResponder === view)
+  }
+
+  @Test func onlyAPlainBackspaceDismisses() async throws {
+    let (window, _) = await open()
+    defer { finish(window) }
+    let ids = await suggest("is easy to trust", "earns trust")
+    window.showReview()
+    window.review.keyDown(with: key(window, "\u{7F}", 51, [.command]))
+    window.review.keyDown(with: key(window, "\u{7F}", 51, [.option]))
+    #expect(window.suggestions.item(ids[0])?.state == .pending)
+    window.select(ids[0], popover: true)
+    window.suggestions.popover?.keyDown(with: key(window, "\u{7F}", 51, [.command]))
+    #expect(window.suggestions.item(ids[0])?.state == .pending)
+  }
+
   @Test func thePopoverStaysWithItsTextAsTheEditorScrolls() async throws {
     let long = Self.essay + String(repeating: "Another line of the essay, to scroll by.\n\n", count: 60)
     let (window, _) = await open(long)

@@ -1868,6 +1868,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   public func windowWillClose(_ notification: Notification) {
     cancelLongWork()
     closeSuggestionPopover()
+    if let scrolling = suggestions.scrolling { NotificationCenter.default.removeObserver(scrolling) }
+    suggestions.scrolling = nil
     if path == nil, !isDirty { forgetDraft() }
     // a saved text's draft pictures, once nothing names them; an untitled text's are kept with its draft
     if path != nil { trashDraftPictures(countingOwnText: true) }

@@ -159,12 +159,22 @@ extension DocumentWindowController {
     accept([id])
     // the next one to decide is chosen in its place, as Dismiss does
     if (hadPopover || wasSelected), suggestions.item(id)?.state == .accepted, let next { select(next, popover: popoverHadKeys) }
+    keysBackToTheText(if: popoverHadKeys)
+  }
+
+  /// The popover had the keys and is gone with no next one in its place: the keys go back to the text, as after Escape,
+  /// so that typing goes on where it was.
+  func keysBackToTheText(if popoverHadKeys: Bool) {
+    guard popoverHadKeys, suggestions.popover == nil else { return }
+    window.makeFirstResponder(textView)
   }
 
   /// Accept all: every pending one, one step of undo. The outdated ones stay to be dismissed.
   func acceptAllSuggestions() {
+    let popoverHadKeys = suggestions.popover?.hasKeys ?? false
     accept(suggestions.pending.map(\.id))
     closeSuggestionPopover()
+    keysBackToTheText(if: popoverHadKeys)
   }
 
   func dismissSuggestion(_ id: String) {
@@ -177,11 +187,14 @@ extension DocumentWindowController {
     if wasSelected { suggestions.selected = nil }
     showSuggestions(reloadCards: true)
     if hadPopover || wasSelected, let next { select(next, popover: popoverHadKeys) }
+    keysBackToTheText(if: popoverHadKeys)
   }
 
   func dismissAllSuggestions() {
+    let popoverHadKeys = suggestions.popover?.hasKeys ?? false
     for item in suggestions.open { suggestions.set(item.id, state: .dismissed) }
     closeSuggestionPopover()
+    keysBackToTheText(if: popoverHadKeys)
     suggestions.selected = nil
     showSuggestions(reloadCards: true)
   }
@@ -343,6 +356,7 @@ extension DocumentWindowController {
       }
     }
     statusBar.onSuggestionsClick = { [weak self] in self?.showReview() }
+    review.editor = textView
     review.onSelect = { [weak self] id in self?.select(id, popover: false) }
     review.onAccept = { [weak self] id in self?.acceptSuggestion(id) }
     review.onDismiss = { [weak self] id in self?.dismissSuggestion(id) }
@@ -390,6 +404,7 @@ extension DocumentWindowController {
     closeSuggestionPopover()
     guard let item = suggestions.item(id), item.state == .pending, let root = window.contentView else { return }
     let popover = SuggestionPopover(item: item, palette: palette)
+    popover.editor = textView
     popover.onAccept = { [weak self] in self?.acceptSuggestion(id) }
     popover.onDismiss = { [weak self] in self?.dismissSuggestion(id) }
     popover.onNext = { [weak self] in self?.showNextSuggestion(forward: true) }

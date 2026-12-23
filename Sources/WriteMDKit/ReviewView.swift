@@ -212,6 +212,13 @@ public final class ReviewView: NSView {
   /// The text around each suggestion, for its card: given by the window.
   var context: ((AgentSuggestion) -> (before: String, after: String))?
 
+  /// The text this decides for. ⌘Z and ⇧⌘Z pressed while the list has the keys are the text's undo and redo, as an
+  /// Accept made here is a step of the text's undo: left to the window they reach its own undo manager, which the text
+  /// never writes to.
+  weak var editor: NSTextView?
+  @objc func undo(_ sender: Any?) { TextUndo.perform(TextUndo.undo, in: editor, sender) }
+  @objc func redo(_ sender: Any?) { TextUndo.perform(TextUndo.redo, in: editor, sender) }
+
   var onSelect: ((String) -> Void)?
   var onAccept: ((String) -> Void)?
   var onDismiss: ((String) -> Void)?
@@ -385,9 +392,9 @@ public final class ReviewView: NSView {
   public override func keyDown(with event: NSEvent) {
     let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
     switch event.keyCode {
-    case 51, 117 where modifiers.isEmpty:   // ⌫ and ⌦: dismiss the card chosen
+    case 51 where modifiers.isEmpty, 117 where modifiers.isEmpty:   // ⌫ and ⌦: dismiss the card chosen
       if let selected { onDismiss?(selected) }
-    case 125, 126 where modifiers.isEmpty:  // ↓ and ↑: the next card, or the one before
+    case 125 where modifiers.isEmpty, 126 where modifiers.isEmpty:  // ↓ and ↑: the next card, or the one before
       let ids = cards.map(\.item.id)
       guard !ids.isEmpty else { return }
       let at = selected.flatMap { ids.firstIndex(of: $0) }
@@ -424,6 +431,10 @@ final class SuggestionPopover: NSView {
   var onDismiss: (() -> Void)?
   var onNext: (() -> Void)?
   var onClose: (() -> Void)?
+  /// The text this decides for: ⌘Z and ⇧⌘Z here are its undo and redo, as in the Review list.
+  weak var editor: NSTextView?
+  @objc func undo(_ sender: Any?) { TextUndo.perform(TextUndo.undo, in: editor, sender) }
+  @objc func redo(_ sender: Any?) { TextUndo.perform(TextUndo.redo, in: editor, sender) }
   private var monitor: Any?
   static let width: CGFloat = 260
 
@@ -508,7 +519,7 @@ final class SuggestionPopover: NSView {
   override func keyDown(with event: NSEvent) {
     let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
     switch event.keyCode {
-    case 51, 117 where modifiers.isEmpty: onDismiss?()
+    case 51 where modifiers.isEmpty, 117 where modifiers.isEmpty: onDismiss?()
     case 53: onClose?()
     default: super.keyDown(with: event)
     }
@@ -523,4 +534,29 @@ final class SuggestionPopover: NSView {
   @objc private func acceptPressed() { onAccept?() }
   @objc private func dismissPressed() { onDismiss?() }
   @objc private func nextPressed() { onNext?() }
+}
+
+
+/// ⌘Z and ⇧⌘Z sent to the Review list or the popover, passed on to the text, as the preview does.
+enum TextUndo {
+  static let undo = Selector(("undo:")), redo = Selector(("redo:"))
+  @MainActor static func perform(_ action: Selector, in editor: NSTextView?, _ sender: Any?) {
+    _ = editor?.tryToPerform(action, with: sender)
+  }
+  @MainActor static func validate(_ item: NSValidatedUserInterfaceItem, in editor: NSTextView?) -> Bool? {
+    guard item.action == undo || item.action == redo else { return nil }
+    return editor?.validateUserInterfaceItem(item) ?? false
+  }
+}
+
+extension ReviewView: NSUserInterfaceValidations {
+  public func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    TextUndo.validate(item, in: editor) ?? true
+  }
+}
+
+extension SuggestionPopover: NSUserInterfaceValidations {
+  func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+    TextUndo.validate(item, in: editor) ?? true
+  }
 }
