@@ -668,6 +668,10 @@ public final class WriteMDApp: NSObject, NSApplicationDelegate {
   /// A file, or a folder, was renamed on disk from `old` to `new`: each window showing it, or a file in it, follows
   /// (DocumentWindowController).
   func fileRenamed(from old: String, to new: String, pictures: Bool) {
+    // its history first, so that the windows that follow it read it from its new place
+    var isFolder: ObjCBool = false
+    _ = FileManager.default.fileExists(atPath: new, isDirectory: &isFolder)
+    store.agentHistory.renamed(from: old, to: new, folder: isFolder.boolValue)
     controllers.forEach { $0.fileRenamed(from: old, to: new, pictures: pictures) }
     filesMarksChanged()
     recordWindows()

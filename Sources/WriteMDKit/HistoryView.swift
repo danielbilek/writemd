@@ -1,0 +1,472 @@
+/* The History of the Review view (ReviewView.swift): what agents changed in the document (AgentHistory.swift), newest
+   first, on a line down its left side. Each entry says when and which agent, has a tag for its kind (edit, whole text,
+   accepted by you, dismissed, withdrawn, outdated), and the change: the old text struck through and the new, in the
+   calm colours the suggestions have. A whole text written by an agent shows how many paragraphs or lines came and went,
+   with Show to see the lines themselves. A click on an entry selects its text in the editor when it is still there, and
+   says so when it is not. Clear History, under the list, asks first. */
+import AppKit
+import WriteMDEditor
+
+/// The switch under the Review view's caption: its suggestions to decide, or the history of what agents changed.
+final class ReviewModeSwitch: NSView {
+  enum Mode { case suggestions, history }
+  let suggestionsButton = NSButton(title: "Suggestions", target: nil, action: nil)
+  let historyButton = NSButton(title: "History", target: nil, action: nil)
+  private(set) var mode: Mode = .suggestions
+  /// How many suggestions are still to decide, shown beside the word.
+  var count = 0 { didSet { restyle() } }
+  var onChange: ((Mode) -> Void)?
+  private var palette: Palette?
+
+  override init(frame: NSRect) {
+    super.init(frame: frame)
+    let stack = NSStackView(views: [suggestionsButton, historyButton])
+    stack.orientation = .horizontal
+    stack.spacing = 14
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+      stack.topAnchor.constraint(equalTo: topAnchor),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+      stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
+      heightAnchor.constraint(equalToConstant: 22),
+    ])
+    for button in [suggestionsButton, historyButton] {
+      button.isBordered = false
+      button.refusesFirstResponder = true
+      button.target = self
+      button.action = #selector(pressed(_:))
+      button.setAccessibilityRole(.radioButton)
+    }
+    setAccessibilityElement(true)
+    setAccessibilityRole(.radioGroup)
+    setAccessibilityLabel("Review")
+    restyle()
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  func set(_ mode: Mode) {
+    self.mode = mode
+    restyle()
+  }
+
+  func apply(_ palette: Palette) {
+    self.palette = palette
+    restyle()
+  }
+
+  /// The one chosen in the text's colour, with a short line of the accent under it; the other faint.
+  private func restyle() {
+    let titles: [(NSButton, String, Mode)] = [
+      (suggestionsButton, count > 0 ? "Suggestions \(count)" : "Suggestions", .suggestions), (historyButton, "History", .history),
+    ]
+    for (button, title, which) in titles {
+      let chosen = which == mode
+      button.title = title
+      button.attributedTitle = NSAttributedString(string: title, attributes: [
+        .font: NSFont.systemFont(ofSize: 12, weight: chosen ? .semibold : .regular),
+        .foregroundColor: chosen ? (palette?.text ?? .labelColor) : (palette?.textMuted ?? .tertiaryLabelColor),
+      ])
+      button.setAccessibilityValue(NSNumber(value: chosen ? 1 : 0))
+    }
+    needsDisplay = true
+  }
+
+  override func draw(_ dirtyRect: NSRect) {
+    guard let palette else { return }
+    let chosen = mode == .suggestions ? suggestionsButton : historyButton
+    let frame = convert(chosen.bounds, from: chosen)
+    palette.accent.withAlphaComponent(0.6).setFill()
+    NSBezierPath(roundedRect: NSRect(x: frame.minX, y: 0, width: frame.width, height: 2), xRadius: 1, yRadius: 1).fill()
+  }
+
+  @objc private func pressed(_ sender: NSButton) {
+    let chosen: Mode = sender === historyButton ? .history : .suggestions
+    guard chosen != mode else { return }
+    set(chosen)
+    onChange?(chosen)
+  }
+}
+
+/// The lines of a whole text's change, as Show lists them: the lines that went, struck through, and those that came,
+/// in their order, with "…" where lines that stayed were left out.
+enum HistoryDiff {
+  enum Kind { case removed, added, gap }
+
+  static func lines(old: String, new: String, limit: Int = 80) -> [(kind: Kind, text: String)] {
+    let before = AgentHistoryEntry.lines(of: old), after = AgentHistoryEntry.lines(of: new)
+    let removed: Set<Int>, inserted: Set<Int>
+    if before.count <= 3000, after.count <= 3000 {
+      var r = Set<Int>(), i = Set<Int>()
+      for change in after.difference(from: before) {
+        switch change {
+        case .remove(let offset, _, _): r.insert(offset)
+        case .insert(let offset, _, _): i.insert(offset)
+        }
+      }
+      removed = r; inserted = i
+    } else {
+      removed = Set(before.indices); inserted = Set(after.indices)
+    }
+    var result: [(kind: Kind, text: String)] = []
+    var a = 0, b = 0
+    while a < before.count || b < after.count {
+      if result.count >= limit { result.append((.gap, "…")); break }
+      if a < before.count, removed.contains(a) {
+        result.append((.removed, before[a])); a += 1
+      } else if b < after.count, inserted.contains(b) {
+        result.append((.added, after[b])); b += 1
+      } else {
+        if result.last?.kind != .gap, !result.isEmpty { result.append((.gap, "…")) }
+        a += 1; b += 1
+      }
+    }
+    // no blank lines and no gap at either end
+    func blank(_ line: (kind: Kind, text: String)) -> Bool { line.kind == .gap || line.text.trimmingCharacters(in: .whitespaces).isEmpty }
+    while let last = result.last, blank(last) { result.removeLast() }
+    while let first = result.first, blank(first) { result.removeFirst() }
+    return result
+  }
+}
+
+/// A view drawn from the top down.
+private final class TopDownView: NSView {
+  override var isFlipped: Bool { true }
+}
+
+/// A small word on a rounded background: the entry's kind.
+final class HistoryTag: NSTextField {
+  convenience init(_ text: String) {
+    self.init(labelWithString: text)
+    wantsLayer = true
+    layer?.cornerRadius = 4
+    isSelectable = false
+    alignment = .center
+  }
+  override var intrinsicContentSize: NSSize {
+    let size = super.intrinsicContentSize
+    return NSSize(width: size.width + 10, height: 15)
+  }
+}
+
+/// One entry of the history.
+final class HistoryEntryView: NSView {
+  let entry: AgentHistoryEntry
+  let when = NSTextField(labelWithString: "")
+  let kindTag: HistoryTag
+  let change = NSTextField(wrappingLabelWithString: "")
+  let box = NSView()
+  /// Show and Hide, for a whole text.
+  let showButton = NSButton(title: "Show", target: nil, action: nil)
+  let diff = NSTextField(wrappingLabelWithString: "")
+  let gone = NSTextField(wrappingLabelWithString: "No longer in the document.")
+  var onClick: (() -> Void)?
+  private(set) var expanded = false
+  private var palette: Palette?
+
+  init(entry: AgentHistoryEntry, palette: Palette?, now: Date = Date()) {
+    self.entry = entry
+    var tagText = entry.kind.tag
+    if entry.kind == .edit, entry.replacements > 1 { tagText += " · \(entry.replacements) places" }
+    kindTag = HistoryTag(tagText)
+    super.init(frame: .zero)
+    when.stringValue = Self.time(entry.date, now: now) + " · " + entry.agent
+    when.lineBreakMode = .byTruncatingTail
+    when.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    for label in [when, change, diff, gone] as [NSTextField] {
+      label.isSelectable = false
+      label.translatesAutoresizingMaskIntoConstraints = false
+    }
+    change.maximumNumberOfLines = 6
+    change.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    diff.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    gone.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    diff.isHidden = true
+    gone.isHidden = true
+    showButton.isBordered = false
+    showButton.refusesFirstResponder = true
+    showButton.target = self
+    showButton.action = #selector(toggleShown)
+    showButton.isHidden = entry.kind != .wholeText
+    showButton.setContentHuggingPriority(.required, for: .horizontal)
+
+    let top = NSStackView(views: [when, kindTag])
+    top.orientation = .horizontal
+    top.spacing = 5
+    let line = NSStackView(views: [change, showButton])
+    line.orientation = .horizontal
+    line.alignment = .firstBaseline
+    line.spacing = 4
+    let inside = NSStackView(views: [line, diff])
+    inside.orientation = .vertical
+    inside.alignment = .leading
+    inside.spacing = 6
+    inside.translatesAutoresizingMaskIntoConstraints = false
+    box.wantsLayer = true
+    box.layer?.cornerRadius = 6
+    box.addSubview(inside)
+    box.translatesAutoresizingMaskIntoConstraints = false
+    let stack = NSStackView(views: [top, box, gone])
+    stack.orientation = .vertical
+    stack.alignment = .leading
+    stack.spacing = 4
+    stack.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(stack)
+    NSLayoutConstraint.activate([
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.textInset),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+      stack.topAnchor.constraint(equalTo: topAnchor),
+      stack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+      box.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      gone.widthAnchor.constraint(equalTo: stack.widthAnchor),
+      inside.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 7),
+      inside.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -7),
+      inside.topAnchor.constraint(equalTo: box.topAnchor, constant: 5),
+      inside.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -5),
+      line.widthAnchor.constraint(equalTo: inside.widthAnchor),
+      diff.widthAnchor.constraint(equalTo: inside.widthAnchor),
+    ])
+    // what was left as it was, faint
+    box.alphaValue = entry.kind.changedText ? 1 : 0.55
+    setAccessibilityElement(true)
+    setAccessibilityRole(.group)
+    setAccessibilityLabel("\(entry.agent), \(entry.kind.tag): \(entry.oldText) to \(entry.newText)")
+    if let palette { apply(palette) }
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  /// Where the words start: right of the line and its dots.
+  static let textInset: CGFloat = 18
+
+  override var isFlipped: Bool { true }
+
+  /// "14:32" today; the day too before today.
+  static func time(_ date: Date, now: Date = Date()) -> String {
+    Calendar.current.isDate(date, inSameDayAs: now) ? date.formatted(date: .omitted, time: .shortened)
+      : date.formatted(date: .abbreviated, time: .shortened)
+  }
+
+  /// The words of the change: the old struck through and the new, or a whole text's summary.
+  static func changeText(_ entry: AgentHistoryEntry, palette: Palette) -> NSAttributedString {
+    let font = NSFont.systemFont(ofSize: 12)
+    if entry.kind == .wholeText {
+      return NSAttributedString(string: entry.summary, attributes: [.font: font, .foregroundColor: palette.textSecondary])
+    }
+    let colors = DocumentWindowController.suggestionColors(palette)
+    let shown = NSMutableAttributedString()
+    let cut = NSAttributedString(string: "…", attributes: [.font: font, .foregroundColor: palette.textMuted])
+    if !entry.oldText.isEmpty {
+      shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(entry.oldText), attributes: [
+        .font: font, .foregroundColor: colors.deleted, .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+        .strikethroughColor: colors.deleted, .backgroundColor: colors.deleted.withAlphaComponent(colors.tint),
+      ]))
+      if entry.oldCut { shown.append(cut) }
+    }
+    if !entry.newText.isEmpty {
+      if shown.length > 0 { shown.append(NSAttributedString(string: " ", attributes: [.font: font])) }
+      shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(entry.newText), attributes: [
+        .font: font, .foregroundColor: colors.inserted, .backgroundColor: colors.inserted.withAlphaComponent(colors.tint),
+      ]))
+      if entry.newCut { shown.append(cut) }
+    }
+    return shown
+  }
+
+  /// A whole text's lines, as Show lists them.
+  static func diffText(_ entry: AgentHistoryEntry, palette: Palette) -> NSAttributedString {
+    let colors = DocumentWindowController.suggestionColors(palette)
+    let font = NSFont.systemFont(ofSize: 11.5)
+    let shown = NSMutableAttributedString()
+    for (index, line) in HistoryDiff.lines(old: entry.oldText, new: entry.newText).enumerated() {
+      if index > 0 { shown.append(NSAttributedString(string: "\n", attributes: [.font: font])) }
+      // a blank line is left blank, with no tint: a sliver of colour reads as a mark
+      if line.text.trimmingCharacters(in: .whitespaces).isEmpty, line.kind != .gap { continue }
+      switch line.kind {
+      case .removed:
+        shown.append(NSAttributedString(string: line.text, attributes: [
+          .font: font, .foregroundColor: colors.deleted, .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+          .strikethroughColor: colors.deleted, .backgroundColor: colors.deleted.withAlphaComponent(colors.tint),
+        ]))
+      case .added:
+        shown.append(NSAttributedString(string: line.text, attributes: [
+          .font: font, .foregroundColor: colors.inserted, .backgroundColor: colors.inserted.withAlphaComponent(colors.tint),
+        ]))
+      case .gap:
+        shown.append(NSAttributedString(string: line.text, attributes: [.font: font, .foregroundColor: palette.textMuted]))
+      }
+    }
+    if entry.oldCut || entry.newCut {
+      shown.append(NSAttributedString(string: "\nLonger than shown: the history keeps the first few thousand letters.",
+                                      attributes: [.font: NSFont.systemFont(ofSize: 11), .foregroundColor: palette.textMuted]))
+    }
+    return shown
+  }
+
+  func apply(_ palette: Palette) {
+    self.palette = palette
+    when.font = .systemFont(ofSize: 11)
+    when.textColor = palette.textMuted
+    kindTag.font = .systemFont(ofSize: 10)
+    kindTag.textColor = palette.textSecondary
+    kindTag.layer?.backgroundColor = palette.codeBg.cgColor
+    box.layer?.backgroundColor = palette.surfaceHover.cgColor
+    change.attributedStringValue = Self.changeText(entry, palette: palette)
+    if expanded { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
+    gone.font = .systemFont(ofSize: 11)
+    gone.textColor = palette.textMuted
+    restyleShowButton()
+    needsDisplay = true
+  }
+
+  private func restyleShowButton() {
+    guard let palette else { return }
+    let title = expanded ? "Hide" : "Show"
+    showButton.title = title
+    showButton.attributedTitle = NSAttributedString(string: title, attributes: [
+      .font: NSFont.systemFont(ofSize: 12), .foregroundColor: palette.accent,
+      .underlineStyle: NSUnderlineStyle.single.rawValue, .underlineColor: palette.accent.withAlphaComponent(0.5),
+    ])
+  }
+
+  /// Show: the lines of a whole text, under its summary; Hide puts them away.
+  @objc func toggleShown() {
+    expanded.toggle()
+    if expanded, let palette { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
+    diff.isHidden = !expanded
+    restyleShowButton()
+  }
+
+  /// Says, under the entry, that its text is not in the document any more.
+  func showGone(_ isGone: Bool) { gone.isHidden = !isGone }
+
+  /// The line down the left, and a dot at the entry: the accent where the text was changed, faint where it was not.
+  override func draw(_ dirtyRect: NSRect) {
+    guard let palette else { return }
+    palette.border.setFill()
+    NSRect(x: 5, y: 0, width: 1.5, height: bounds.height).fill()
+    (entry.kind.changedText ? palette.accent.withAlphaComponent(0.8) : palette.textMuted).setFill()
+    NSBezierPath(ovalIn: NSRect(x: 1, y: 3, width: 9.5, height: 9.5)).fill()
+  }
+
+  override func mouseDown(with event: NSEvent) { onClick?() }
+  override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// The history list: a header, the entries newest first, and Clear History under them.
+final class HistoryListView: NSView {
+  let header = NSTextField(labelWithString: "")
+  let empty = NSTextField(wrappingLabelWithString: "No changes by agents yet. What an agent changes in this document is listed here, newest first.")
+  let scrollView = NSScrollView()
+  let clear: ReviewButton
+  private let list = NSStackView()
+  private(set) var views: [HistoryEntryView] = []
+  private(set) var entries: [AgentHistoryEntry] = []
+  private var palette: Palette?
+  var onClick: ((AgentHistoryEntry) -> Void)?
+  var onClear: (() -> Void)?
+
+  override init(frame: NSRect) {
+    clear = ReviewButton("Clear History…", kind: .plain, target: nil, action: nil)
+    super.init(frame: frame)
+    clear.target = self
+    clear.action = #selector(clearPressed)
+    header.lineBreakMode = .byTruncatingTail
+    header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    list.orientation = .vertical
+    list.alignment = .leading
+    list.spacing = 0
+    list.edgeInsets = NSEdgeInsets(top: 0, left: 0, bottom: 8, right: 0)
+    list.translatesAutoresizingMaskIntoConstraints = false
+    let document = TopDownView()
+    document.translatesAutoresizingMaskIntoConstraints = false
+    document.addSubview(list)
+    scrollView.documentView = document
+    scrollView.drawsBackground = false
+    scrollView.hasVerticalScroller = true
+    scrollView.hasHorizontalScroller = false
+    scrollView.scrollerStyle = .overlay
+    scrollView.automaticallyAdjustsContentInsets = false
+    scrollView.contentView.drawsBackground = false
+    for view in [header, empty, scrollView, clear] as [NSView] {
+      view.translatesAutoresizingMaskIntoConstraints = false
+      addSubview(view)
+    }
+    let side = OutlineView.sideInset + 2
+    NSLayoutConstraint.activate([
+      header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: OutlineView.sideInset + OutlineView.rowInset),
+      header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -side),
+      header.topAnchor.constraint(equalTo: topAnchor),
+      empty.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+      empty.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side - OutlineView.rowInset),
+      empty.topAnchor.constraint(equalTo: topAnchor, constant: 2),
+      scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
+      scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side),
+      scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
+      scrollView.bottomAnchor.constraint(equalTo: clear.topAnchor, constant: -8),
+      clear.leadingAnchor.constraint(equalTo: header.leadingAnchor),
+      clear.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+      document.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+      document.trailingAnchor.constraint(equalTo: scrollView.contentView.trailingAnchor),
+      document.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+      list.leadingAnchor.constraint(equalTo: document.leadingAnchor),
+      list.trailingAnchor.constraint(equalTo: document.trailingAnchor),
+      list.topAnchor.constraint(equalTo: document.topAnchor),
+      list.bottomAnchor.constraint(equalTo: document.bottomAnchor),
+    ])
+    setAccessibilityRole(.list)
+    setAccessibilityLabel("Changes by agents")
+    show([])
+  }
+  required init?(coder: NSCoder) { fatalError() }
+
+  /// The entries, given oldest first as they are kept, listed newest first.
+  func show(_ entries: [AgentHistoryEntry], gone: Set<String> = []) {
+    self.entries = entries
+    views.forEach { $0.removeFromSuperview() }
+    let now = Date()
+    views = entries.reversed().map { entry in
+      let view = HistoryEntryView(entry: entry, palette: palette, now: now)
+      view.showGone(gone.contains(entry.id))
+      view.onClick = { [weak self] in self?.onClick?(entry) }
+      return view
+    }
+    for view in views {
+      list.addArrangedSubview(view)
+      view.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+    }
+    let none = entries.isEmpty
+    empty.isHidden = !none
+    header.isHidden = none
+    scrollView.isHidden = none
+    clear.isHidden = none
+    header.stringValue = Self.headerText(entries.count)
+    if let palette { restyleHeader(palette) }
+  }
+
+  /// "12 changes by agents".
+  static func headerText(_ count: Int) -> String { count == 1 ? "1 change by agents" : "\(count) changes by agents" }
+
+  func view(for id: String) -> HistoryEntryView? { views.first { $0.entry.id == id } }
+
+  func apply(_ palette: Palette) {
+    self.palette = palette
+    empty.font = .systemFont(ofSize: 12)
+    empty.textColor = palette.textMuted
+    clear.apply(palette)
+    restyleHeader(palette)
+    views.forEach { $0.apply(palette) }
+  }
+
+  private func restyleHeader(_ palette: Palette) {
+    let text = header.stringValue
+    let shown = NSMutableAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12), .foregroundColor: palette.textSecondary])
+    if let space = text.range(of: " ") {
+      shown.addAttributes([.font: NSFont.systemFont(ofSize: 12, weight: .semibold), .foregroundColor: palette.text],
+                          range: NSRange(text.startIndex..<space.lowerBound, in: text))
+    }
+    header.attributedStringValue = shown
+  }
+
+  @objc private func clearPressed() { onClear?() }
+}

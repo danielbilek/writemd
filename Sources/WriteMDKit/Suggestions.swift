@@ -71,17 +71,17 @@ final class SuggestionList {
   }
 
   /// A change of the text: `range` of the old text replaced by `inserted` units. A pending suggestion before the change
-  /// moves with it; one whose old text the change touched becomes outdated. True when one did.
+  /// moves with it; one whose old text the change touched becomes outdated. The ids of those that did.
   @discardableResult
-  func textEdited(_ range: NSRange, inserted: Int) -> Bool {
-    guard !items.isEmpty else { return false }
+  func textEdited(_ range: NSRange, inserted: Int) -> [String] {
+    guard !items.isEmpty else { return [] }
     let location = range.location, end = NSMaxRange(range), delta = inserted - range.length
-    var outdated = false
+    var outdated: [String] = []
     for index in items.indices where items[index].isOpen {
       let a = items[index].range.location, b = NSMaxRange(items[index].range)
       let touched = (location < b && end > a) || (range.length == 0 && location > a && location < b)
       if touched {
-        if items[index].state == .pending { items[index].state = .outdated; outdated = true }
+        if items[index].state == .pending { items[index].state = .outdated; outdated.append(items[index].id) }
         // roughly where it was: from the change's start to the end of what is left of it
         let from = min(a, location), to = max(from, b >= end ? b + delta : location + inserted)
         items[index].range = NSRange(location: from, length: to - from)
@@ -116,8 +116,19 @@ extension DocumentWindowController {
     guard let item = suggestions.item(id) else { throw AgentTools.AgentError(message: "No suggestion has the id \"\(id)\". list_suggestions gives them.") }
     guard item.isOpen else { throw AgentTools.AgentError(message: "Suggestion \(id) was \(item.state.rawValue) by the person already.") }
     if suggestions.popover?.id == id { closeSuggestionPopover() }
+    recordSuggestion([item], as: .withdrawn)
     suggestions.remove(id)
     showSuggestions(reloadCards: true)
+  }
+
+  /// Suggestions decided, kept in the document's history, one entry each, with the line each is on.
+  func recordSuggestion(_ items: [AgentSuggestion], as kind: AgentHistoryEntry.Kind) {
+    guard !items.isEmpty else { return }
+    let text = textView.string as NSString
+    let lines = Self.lines(of: items.map { min($0.range.location, text.length) }, in: text)
+    for (item, line) in zip(items, lines) {
+      recordAgentChange(AgentHistoryEntry(kind: kind, agent: item.agent, oldText: item.oldText, newText: item.newText, line: line))
+    }
   }
 
   /// list_suggestions: each as the agent reads it, with the line it is on, counted from 1. The lines are counted in one
@@ -182,6 +193,7 @@ extension DocumentWindowController {
     let next = neighbour(of: id, forward: true)
     let hadPopover = suggestions.popover != nil, wasSelected = suggestions.selected == id
     let popoverHadKeys = suggestions.popover?.hasKeys ?? false
+    if let item = suggestions.item(id) { recordSuggestion([item], as: .dismissed) }
     suggestions.set(id, state: .dismissed)
     if suggestions.popover?.id == id { closeSuggestionPopover() }
     if wasSelected { suggestions.selected = nil }
@@ -192,6 +204,7 @@ extension DocumentWindowController {
 
   func dismissAllSuggestions() {
     let popoverHadKeys = suggestions.popover?.hasKeys ?? false
+    recordSuggestion(suggestions.open, as: .dismissed)
     for item in suggestions.open { suggestions.set(item.id, state: .dismissed) }
     closeSuggestionPopover()
     keysBackToTheText(if: popoverHadKeys)
@@ -244,18 +257,21 @@ extension DocumentWindowController {
 
   private func accept(_ ids: [String]) {
     let text = textView.string as NSString
-    var chosen: [AgentSuggestion] = []
+    var chosen: [AgentSuggestion] = [], outdated: [AgentSuggestion] = []
     for id in ids {
       guard let item = suggestions.item(id), item.state == .pending else { continue }
       // what is there must still be the old text, or it is outdated and left alone
       guard NSMaxRange(item.range) <= text.length, text.substring(with: item.range) == item.oldText else {
         suggestions.set(id, state: .outdated)
+        outdated.append(item)
         continue
       }
       chosen.append(item)
     }
+    recordSuggestion(outdated, as: .outdated)
     guard !chosen.isEmpty else { showSuggestions(reloadCards: true); return }
     chosen.sort { $0.range.location < $1.range.location }
+    recordSuggestion(chosen, as: .accepted)
     // their places before and after, for the undo and the redo: undo puts back the text as it was at this moment
     let before = chosen.map { ($0.id, $0.range) }
     var shift = 0
@@ -306,10 +322,15 @@ extension DocumentWindowController {
   /// The editor told of each change of the text: the places move, and the cards change when one became outdated.
   func suggestionsTextEdited(_ range: NSRange, inserted: Int) {
     guard !suggestions.items.isEmpty else { return }
-    if suggestions.textEdited(range, inserted: inserted) {
+    let outdated = suggestions.textEdited(range, inserted: inserted)
+    if !outdated.isEmpty {
       if let popover = suggestions.popover?.id, suggestions.item(popover)?.state != .pending { closeSuggestionPopover() }
       // after the change is over: the editor's storage is still being changed now
-      DispatchQueue.main.async { [weak self] in self?.showSuggestions(reloadCards: true) }
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.recordSuggestion(outdated.compactMap { self.suggestions.item($0) }, as: .outdated)
+        self.showSuggestions(reloadCards: true)
+      }
     }
   }
 
@@ -365,7 +386,11 @@ extension DocumentWindowController {
         MainActor.assumeIsolated { self?.placeSuggestionPopover() }
       }
     }
-    statusBar.onSuggestionsClick = { [weak self] in self?.showReview() }
+    statusBar.onSuggestionsClick = { [weak self] in
+      // the count is of suggestions: they are shown, not the history
+      self?.review.set(mode: .suggestions)
+      self?.showReview()
+    }
     review.editor = textView
     review.onSelect = { [weak self] id in self?.select(id, popover: false) }
     review.onAccept = { [weak self] id in self?.acceptSuggestion(id) }
@@ -374,6 +399,7 @@ extension DocumentWindowController {
     review.onDismissAll = { [weak self] in self?.dismissAllSuggestions() }
     review.onMove = { [weak self] forward in self?.showNextSuggestion(forward: forward) }
     review.context = { [weak self] item in self?.around(item) ?? ("", "") }
+    wireHistory()
   }
 
   /// A few words of the line around a suggestion, for its card: "…one thing well " and ".".

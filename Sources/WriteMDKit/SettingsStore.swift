@@ -41,6 +41,8 @@ public final class SettingsStore {
   public static let didChange = Notification.Name("WriteMDSettingsDidChange")
 
   public let fileURL: URL
+  /// The histories of what agents changed in each document, in the folder beside the settings (AgentHistory.swift).
+  lazy var agentHistory = AgentHistory(settingsFolder: fileURL.deletingLastPathComponent())
   public private(set) var settings: Settings
   public private(set) var recentFiles: [RecentFile]
   /// The media a profile may show, by id; kept as the Electron app kept it, so that it still opens its own file.

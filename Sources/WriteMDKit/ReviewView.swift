@@ -3,8 +3,9 @@
    and when, the agent's note, and the change, the old text struck through in red and the new in green, with Accept and
    Dismiss. A card chosen (a click, or ↑ and ↓ while the list has the keys) brings the text to its place; ⌘↩ accepts it
    and ⌫ dismisses it. A suggestion whose text the person changed since is outdated: its card is greyed, and it can only
-   be dismissed. Its sizes are its own, as the outline's are. A history of what agents changed is to come beside the cards
-   (the header has room for its switch). The popover the text shows over a suggestion is here too (SuggestionPopover). */
+   be dismissed. Its sizes are its own, as the outline's are. A switch under the caption shows, in place of the cards, the
+   history of what agents changed in the document (HistoryView.swift). The popover the text shows over a suggestion is
+   here too (SuggestionPopover). */
 import AppKit
 import WriteMDEditor
 
@@ -201,6 +202,13 @@ private final class FlippedView: NSView {
 
 public final class ReviewView: NSView {
   let caption = NSTextField(labelWithString: "")
+  /// Suggestions or History.
+  let modes = ReviewModeSwitch()
+  /// The history of what agents changed, shown in place of the cards.
+  let history = HistoryListView()
+  var mode: ReviewModeSwitch.Mode { modes.mode }
+  /// After the switch chose the other.
+  var onMode: ((ReviewModeSwitch.Mode) -> Void)?
   let header = NSTextField(labelWithString: "")
   let acceptAll: ReviewButton
   let dismissAll: ReviewButton
@@ -259,7 +267,13 @@ public final class ReviewView: NSView {
     let actions = NSStackView(views: [acceptAll, dismissAll])
     actions.orientation = .horizontal
     actions.spacing = 6
-    for view in [caption, header, actions, scrollView, empty] as [NSView] {
+    self.actions = actions
+    modes.onChange = { [weak self] mode in
+      guard let self else { return }
+      self.showMode()
+      self.onMode?(mode)
+    }
+    for view in [caption, modes, header, actions, scrollView, empty, history] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
@@ -270,7 +284,14 @@ public final class ReviewView: NSView {
       captionTop,
       header.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
       header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -side),
-      header.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 6),
+      modes.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
+      modes.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -side),
+      modes.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
+      history.leadingAnchor.constraint(equalTo: leadingAnchor),
+      history.trailingAnchor.constraint(equalTo: trailingAnchor),
+      history.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 10),
+      history.bottomAnchor.constraint(equalTo: bottomAnchor),
+      header.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 10),
       actions.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
       actions.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
@@ -286,13 +307,34 @@ public final class ReviewView: NSView {
       list.bottomAnchor.constraint(equalTo: document.bottomAnchor),
       empty.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
       empty.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side - OutlineView.rowInset),
-      empty.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 10),
+      empty.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 12),
     ])
     setAccessibilityRole(.list)
     setAccessibilityLabel("Suggestions to review")
     show([])
   }
   required init?(coder: NSCoder) { fatalError() }
+
+  private var actions: NSStackView?
+  /// What the suggestions have, empty or not: kept to show them again when the switch comes back to them.
+  private var hasSuggestions = false
+
+  /// Suggestions or History, as the switch says.
+  func set(mode: ReviewModeSwitch.Mode) {
+    modes.set(mode)
+    showMode()
+  }
+
+  private func showMode() {
+    let onHistory = modes.mode == .history
+    history.isHidden = !onHistory
+    let none = !hasSuggestions
+    for view in [header, scrollView] as [NSView] { view.isHidden = onHistory || none }
+    actions?.isHidden = onHistory || none
+    empty.isHidden = onHistory || !none
+    setAccessibilityLabel(onHistory ? "Changes by agents" : "Suggestions to review")
+    if onHistory, window?.firstResponder === self { window?.makeFirstResponder(nil) }
+  }
 
   /// The caption as far from the top as the switch above it leaves room.
   func insetCaption(by top: CGFloat) { captionTop.constant = top }
@@ -330,13 +372,10 @@ public final class ReviewView: NSView {
       card.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
     }
     header.stringValue = sorted.isEmpty ? "" : Self.headerText(sorted)
-    let none = sorted.isEmpty
-    empty.isHidden = !none
-    header.isHidden = none
-    acceptAll.isHidden = none
-    dismissAll.isHidden = none
+    hasSuggestions = !sorted.isEmpty
+    modes.count = sorted.count
     acceptAll.isEnabled = pendingCount > 0
-    scrollView.isHidden = none
+    showMode()
     if let selected, !sorted.contains(where: { $0.id == selected }) { self.selected = nil }
     select(selected)
     if let palette { restyleHeader(palette) }
@@ -355,6 +394,8 @@ public final class ReviewView: NSView {
   func apply(_ palette: Palette) {
     self.palette = palette
     caption.attributedStringValue = OutlineView.captionText("REVIEW", color: palette.textMuted)
+    modes.apply(palette)
+    history.apply(palette)
     restyleHeader(palette)
     empty.font = .systemFont(ofSize: 12)
     empty.textColor = palette.textMuted
@@ -377,9 +418,9 @@ public final class ReviewView: NSView {
 
   // MARK: the keys
 
-  public override var acceptsFirstResponder: Bool { !cards.isEmpty }
+  public override var acceptsFirstResponder: Bool { mode == .suggestions && !cards.isEmpty }
   var hasKeys: Bool { window?.firstResponder === self }
-  func takeKeys() { if !cards.isEmpty { window?.makeFirstResponder(self) } }
+  func takeKeys() { if acceptsFirstResponder { window?.makeFirstResponder(self) } }
 
   public override func performKeyEquivalent(with event: NSEvent) -> Bool {
     guard hasKeys else { return super.performKeyEquivalent(with: event) }

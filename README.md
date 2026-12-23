@@ -104,10 +104,13 @@ What an agent can do (14 tools):
 
 - **Documents:** `list_documents`, `read_document` (the text as it is in the editor, plus the selection and cursor), `edit_document` (replace a piece of text), `write_document` (replace all of it).
 - **Suggestions:** `suggest_edit` proposes a change without making it, with a short note; `list_suggestions` says which ones you accepted, dismissed or changed since; `withdraw_suggestion` takes one back.
+- **History:** `list_history` gives what agents changed in a document before, newest first.
 - **Profiles:** `list_profiles`, `get_profile`, `create_profile`, `update_profile`, `activate_profile`, `list_fonts`.
 - **Looking:** `look_at_window` returns a picture of the window, so an agent can judge a profile it made and improve it.
 
 Ask an agent to review an article and it can suggest instead of edit. Each suggestion shows in the text: the old words struck through in red and the new ones in green after them, under a dotted line, with the agent's name and note in a popover when you click it. **View → Show Review** (`⌃⌘R`), or a click on `● 3 suggestions` in the status bar, lists them as cards in the sidebar with **Accept all** and **Dismiss all**. On a chosen card or in the popover, `⌘↩` accepts and `⌫` dismisses; **Edit → Next Suggestion** (`⌥⌘]`) and **Previous Suggestion** (`⌥⌘[`) step through them. Accepting is one undo step, and undoing it brings the suggestion back. If you change the text a suggestion was about, it turns outdated and can only be dismissed. Suggestions are never part of the file or the word count, and they are gone when the document closes.
+
+The Review view's **History** lists what agents changed in the document, newest first: each edit, each whole text written (with how many paragraphs came and went, and **Show** for the lines), and each suggestion accepted, dismissed, withdrawn or outdated, with the time and the agent's name. Click one to select its text in the editor, or to learn it is no longer there. Your own typing and undo are not in it. It is kept for each file on this Mac, in Write.md's settings folder, the last 200 changes, and it follows the file when you rename or move it in the Files view or save it under another name; an untitled text keeps its history until its first save. **Clear History…** removes it.
 
 What keeps it in check:
 
