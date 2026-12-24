@@ -304,6 +304,7 @@ final class AgentTools {
         var item: [String: Any] = [
           "time": time.string(from: entry.date), "agent": entry.agent, "kind": entry.kind.rawValue, "old_text": entry.oldText,
           "new_text": entry.newText, "old_cut": entry.oldCut, "new_cut": entry.newCut, "line": entry.line,
+          "reverted": entry.isReverted,
         ]
         if entry.kind == .edit { item["replacements"] = entry.replacements }
         if entry.kind == .wholeText { item["summary"] = entry.summary }

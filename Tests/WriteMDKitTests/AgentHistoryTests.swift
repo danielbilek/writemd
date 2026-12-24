@@ -391,4 +391,158 @@ import WriteMDEditor
     #expect(SettingsModel.agentHistoryNote.contains("on this Mac"))
     #expect(SettingsModel.agentHistoryNote.contains("Clear History"))
   }
+
+  // MARK: Revert
+
+  /// The History on screen with `count` entries, and the view of the newest of `kind`.
+  func historyShown(_ window: DocumentWindowController, count: Int) async -> HistoryListView {
+    window.showHistoryView()
+    #expect(await waitForWindow(window, count: count))
+    await tests.settle(0.1)
+    return window.review.history
+  }
+
+  func entryView(_ window: DocumentWindowController, _ kind: AgentHistoryEntry.Kind) throws -> HistoryEntryView {
+    try #require(window.review.history.views.first { $0.entry.kind == kind })
+  }
+
+  @Test func revertOfAnEditPutsTheOldTextBackAsOneUndoStepAndMarksItReverted() async throws {
+    let (window, file) = await tests.open()
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "is easy to trust", "new_text": "earns trust"]))
+    _ = await historyShown(window, count: 1)
+    var view = try entryView(window, .edit)
+    #expect(view.offersRevert && view.revertButton.isEnabled && view.changedNote.isHidden && view.revertedTag.isHidden)
+    view.revertButton.performClick(nil)
+    #expect(window.textView.string == SuggestionsTests.essay)
+    // the entry is marked, no new entry is made, and Revert is gone from it
+    await tests.settle(0.1)
+    var found = await entries(window)
+    #expect(found.count == 1 && found[0].isReverted)
+    await tests.settle(0.1)
+    view = try entryView(window, .edit)
+    #expect(!view.revertedTag.isHidden && !view.offersRevert)
+    let listed = await tests.ask("list_history", ["document": window.agentID])
+    #expect((listed?["result"] as? [[String: Any]])?.first?["reverted"] as? Bool == true)
+    // ⌘Z from the text: the agent's text is back, and the entry can be reverted again
+    #expect(window.window.firstResponder === window.textView)
+    #expect(tests.undoFromKeys(window, "undo:"))
+    #expect(window.textView.string.contains("earns trust") && !window.textView.string.contains("is easy to trust"))
+    found = await entries(window)
+    #expect(found.count == 1 && !found[0].isReverted)
+    await tests.settle(0.1)
+    view = try entryView(window, .edit)
+    #expect(view.offersRevert && view.revertButton.isEnabled && view.revertedTag.isHidden)
+    // and the reverted mark survives a restart
+    view.revertButton.performClick(nil)
+    _ = await entries(window)
+    let next = SettingsStore(fileURL: tests.store.fileURL)
+    #expect(next.agentHistory.entriesNow(at: AgentHistory.place(path: file.path, draftID: "")).first?.isReverted == true)
+  }
+
+  @Test func revertOfAWholeTextTakesBackOnlyThePartsStillThere() async throws {
+    let start = "# Notes\n\nFirst line.\n\nKeep one.\n\nMiddle line.\n\nKeep two.\n\nLast line.\n"
+    let (window, _) = await tests.open(start)
+    defer { tests.finish(window) }
+    // the agent changes the first line, removes the middle one and adds a paragraph at the end
+    let written = "# Notes\n\nFirst line, rewritten.\n\nKeep one.\n\nKeep two.\n\nLast line.\n\nA new paragraph.\n"
+    ok(await tests.ask("write_document", ["document": window.agentID, "text": written], agent: "Codex"))
+    _ = await historyShown(window, count: 1)
+    // the person rewrites the first line again: that part is theirs now
+    let view = window.textView
+    let first = (view.string as NSString).range(of: "First line, rewritten.")
+    view.setSelectedRange(first)
+    view.insertText("My own first line.", replacementRange: first)
+    await tests.settle(0.5)
+    let entry = try entryView(window, .wholeText)
+    #expect(entry.revertButton.isEnabled)
+    entry.revertButton.performClick(nil)
+    // the middle line is back and the new paragraph is gone; the person's line stays
+    #expect(view.string == "# Notes\n\nMy own first line.\n\nKeep one.\n\nMiddle line.\n\nKeep two.\n\nLast line.\n")
+    // one step of undo: the agent's parts come back as they were
+    #expect(tests.undoFromKeys(window, "undo:"))
+    #expect(view.string == "# Notes\n\nMy own first line.\n\nKeep one.\n\nKeep two.\n\nLast line.\n\nA new paragraph.\n")
+
+    // a whole text none of whose parts is left: Revert is off
+    ok(await tests.ask("write_document", ["document": window.agentID, "text": "# Notes\n\nAll new.\n"], agent: "Codex"))
+    #expect(await waitForWindow(window, count: 2))
+    view.setSelectedRange(NSRange(location: 0, length: (view.string as NSString).length))
+    view.insertText("Something else entirely.\n", replacementRange: view.selectedRange())
+    await tests.settle(0.5)
+    let newest = try #require(window.review.history.views.first)
+    #expect(newest.entry.kind == .wholeText && !newest.revertButton.isEnabled && !newest.changedNote.isHidden)
+  }
+
+  @Test func revertOfAnAcceptedSuggestionAndNoneForTheOnesNotTaken() async throws {
+    let (window, _) = await tests.open()
+    defer { tests.finish(window) }
+    let accepted = await tests.suggest("is easy to trust", "earns trust", in: window.agentID)
+    let dismissed = await tests.suggest("Big tools", "Suites like Word", in: window.agentID)
+    let withdrawn = await tests.suggest("ask for a plan", "want a plan", in: window.agentID)
+    window.acceptSuggestion(accepted[0])
+    window.dismissSuggestion(dismissed[0])
+    ok(await tests.ask("withdraw_suggestion", ["id": withdrawn[0]]))
+    _ = await historyShown(window, count: 3)
+    #expect(!(try entryView(window, .dismissed)).offersRevert)
+    #expect(!(try entryView(window, .withdrawn)).offersRevert)
+    let view = try entryView(window, .accepted)
+    #expect(view.offersRevert && view.revertButton.isEnabled)
+    view.revertButton.performClick(nil)
+    #expect(window.textView.string == SuggestionsTests.essay)
+    #expect(await entries(window).first { $0.kind == .accepted }?.isReverted == true)
+    #expect(await entries(window).count == 3)
+  }
+
+  @Test func revertIsOffWithTextChangedSinceOnceThePersonChangedTheText() async throws {
+    let (window, _) = await tests.open()
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "is easy to trust", "new_text": "earns trust"]))
+    _ = await historyShown(window, count: 1)
+    let view = window.textView
+    let place = (view.string as NSString).range(of: "earns trust")
+    view.setSelectedRange(NSRange(location: place.location + 5, length: 0))
+    view.insertText("full ", replacementRange: view.selectedRange())
+    await tests.settle(0.5)
+    let entry = try entryView(window, .edit)
+    #expect(!entry.revertButton.isEnabled && !entry.changedNote.isHidden)
+    #expect(entry.changedNote.stringValue == "Text changed since")
+    let text = view.string
+    #expect(!window.revertHistoryEntry(entry.entry))
+    #expect(view.string == text)
+    #expect(await entries(window).first?.isReverted == false)
+    // the person's own change undone: Revert is on again
+    view.undoManager?.undo()
+    await tests.settle(0.5)
+    #expect(entry.revertButton.isEnabled && entry.changedNote.isHidden)
+  }
+
+  @Test func aTextFarFromItsLineIsNotFoundForTheClickOrRevert() async throws {
+    // the agent's words, then 600 lines pushed in above them by the person: the same words far below are not its text
+    let (window, _) = await tests.open("Intro.\n\nThe old words.\n")
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "The old words.", "new_text": "The new words."]))
+    _ = await historyShown(window, count: 1)
+    let view = window.textView
+    view.insertText(String(repeating: "Another line.\n", count: 600), replacementRange: NSRange(location: 0, length: 0))
+    await tests.settle(0.5)
+    let entry = try entryView(window, .edit)
+    #expect(!entry.revertButton.isEnabled && !entry.changedNote.isHidden)
+    #expect(!window.showHistoryEntry(entry.entry) && !entry.gone.isHidden)
+    // moved back near its line: found again
+    view.undoManager?.undo()
+    await tests.settle(0.5)
+    #expect(entry.revertButton.isEnabled)
+    #expect(window.showHistoryEntry(entry.entry))
+  }
+
+  @Test func theLineOfAPlaceIsCountedAsTheAgentToolsCountIt() {
+    // LF, CR LF, a CR alone, a line separator, and a CR LF split over the index's 65,536-unit chunks
+    let head = String(repeating: "a", count: 65_535) + "\r\n"
+    let text = (head + "one\ntwo\r\nthree\rfour\u{2028}five\n\nsix") as NSString
+    let index = LineIndex(text)
+    let places = Array(stride(from: 0, through: text.length, by: 1)).filter { $0 < 10 || $0 > 65_500 }
+    let expected = DocumentWindowController.lines(of: places, in: text)
+    #expect(places.map { index.line(of: $0) } == expected)
+    #expect(index.start(ofLine: 2) == 65_537 && index.start(ofLine: 1) == 0)
+  }
 }

@@ -161,7 +161,15 @@ final class HistoryEntryView: NSView {
   let showButton = NSButton(title: "Show", target: nil, action: nil)
   let diff = NSTextField(wrappingLabelWithString: "")
   let gone = NSTextField(wrappingLabelWithString: "No longer in the document.")
+  /// Revert, for an edit, a whole text or a suggestion accepted that is not reverted yet; with the reason beside it
+  /// when it cannot be done.
+  let revertButton: ReviewButton
+  let changedNote = NSTextField(labelWithString: "Text changed since")
+  /// "reverted", beside the kind, once it was.
+  let revertedTag = HistoryTag("reverted")
+  private let revertRow: NSStackView
   var onClick: (() -> Void)?
+  var onRevert: (() -> Void)?
   private(set) var expanded = false
   private var palette: Palette?
 
@@ -170,7 +178,17 @@ final class HistoryEntryView: NSView {
     var tagText = entry.kind.tag
     if entry.kind == .edit, entry.replacements > 1 { tagText += " · \(entry.replacements) places" }
     kindTag = HistoryTag(tagText)
+    revertButton = ReviewButton("Revert", kind: .plain, target: nil, action: nil)
+    revertRow = NSStackView(views: [revertButton, changedNote])
     super.init(frame: .zero)
+    revertButton.target = self
+    revertButton.action = #selector(revertPressed)
+    revertRow.orientation = .horizontal
+    revertRow.spacing = 6
+    changedNote.isSelectable = false
+    changedNote.isHidden = true
+    revertedTag.isHidden = !entry.isReverted
+    revertRow.isHidden = !entry.kind.changedText || entry.isReverted
     when.stringValue = Self.time(entry.date, now: now) + " · " + entry.agent
     when.lineBreakMode = .byTruncatingTail
     when.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -191,7 +209,7 @@ final class HistoryEntryView: NSView {
     showButton.isHidden = entry.kind != .wholeText
     showButton.setContentHuggingPriority(.required, for: .horizontal)
 
-    let top = NSStackView(views: [when, kindTag])
+    let top = NSStackView(views: [when, kindTag, revertedTag])
     top.orientation = .horizontal
     top.spacing = 5
     let line = NSStackView(views: [change, showButton])
@@ -207,7 +225,7 @@ final class HistoryEntryView: NSView {
     box.layer?.cornerRadius = 6
     box.addSubview(inside)
     box.translatesAutoresizingMaskIntoConstraints = false
-    let stack = NSStackView(views: [top, box, gone])
+    let stack = NSStackView(views: [top, box, gone, revertRow])
     stack.orientation = .vertical
     stack.alignment = .leading
     stack.spacing = 4
@@ -310,6 +328,12 @@ final class HistoryEntryView: NSView {
     kindTag.font = .systemFont(ofSize: 10)
     kindTag.textColor = palette.textSecondary
     kindTag.layer?.backgroundColor = palette.codeBg.cgColor
+    revertedTag.font = .systemFont(ofSize: 10)
+    revertedTag.textColor = palette.textSecondary
+    revertedTag.layer?.backgroundColor = palette.codeBg.cgColor
+    revertButton.apply(palette)
+    changedNote.font = .systemFont(ofSize: 11)
+    changedNote.textColor = palette.textMuted
     box.layer?.backgroundColor = palette.surfaceHover.cgColor
     change.attributedStringValue = Self.changeText(entry, palette: palette)
     if expanded { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
@@ -340,6 +364,17 @@ final class HistoryEntryView: NSView {
   /// Says, under the entry, that its text is not in the document any more.
   func showGone(_ isGone: Bool) { gone.isHidden = !isGone }
 
+  /// Whether Revert can be done now: when it cannot, it is turned off with "Text changed since" beside it.
+  func setRevertable(_ can: Bool) {
+    revertButton.isEnabled = can
+    changedNote.isHidden = can
+  }
+
+  /// Whether the entry has Revert at all: an edit, a whole text or a suggestion accepted, not reverted already.
+  var offersRevert: Bool { !revertRow.isHidden }
+
+  @objc private func revertPressed() { onRevert?() }
+
   /// The line down the left, and a dot at the entry: the accent where the text was changed, faint where it was not.
   override func draw(_ dirtyRect: NSRect) {
     guard let palette else { return }
@@ -364,6 +399,7 @@ final class HistoryListView: NSView {
   private(set) var entries: [AgentHistoryEntry] = []
   private var palette: Palette?
   var onClick: ((AgentHistoryEntry) -> Void)?
+  var onRevert: ((AgentHistoryEntry) -> Void)?
   var onClear: (() -> Void)?
 
   override init(frame: NSRect) {
@@ -421,7 +457,7 @@ final class HistoryListView: NSView {
   required init?(coder: NSCoder) { fatalError() }
 
   /// The entries, given oldest first as they are kept, listed newest first.
-  func show(_ entries: [AgentHistoryEntry], gone: Set<String> = []) {
+  func show(_ entries: [AgentHistoryEntry], gone: Set<String> = [], revertable: [String: Bool] = [:]) {
     self.entries = entries
     views.forEach { $0.removeFromSuperview() }
     let now = Date()
@@ -429,6 +465,8 @@ final class HistoryListView: NSView {
       let view = HistoryEntryView(entry: entry, palette: palette, now: now)
       view.showGone(gone.contains(entry.id))
       view.onClick = { [weak self] in self?.onClick?(entry) }
+      view.onRevert = { [weak self] in self?.onRevert?(entry) }
+      view.setRevertable(revertable[entry.id] ?? false)
       return view
     }
     for view in views {
@@ -448,6 +486,11 @@ final class HistoryListView: NSView {
   static func headerText(_ count: Int) -> String { count == 1 ? "1 change by agents" : "\(count) changes by agents" }
 
   func view(for id: String) -> HistoryEntryView? { views.first { $0.entry.id == id } }
+
+  /// Which entries can be reverted now, by id.
+  func setRevertable(_ revertable: [String: Bool]) {
+    for view in views where view.offersRevert { view.setRevertable(revertable[view.entry.id] ?? false) }
+  }
 
   func apply(_ palette: Palette) {
     self.palette = palette

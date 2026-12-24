@@ -107,7 +107,8 @@ nonisolated enum MCPServer {
       tool("list_history", "What agents changed in a document before, newest first, as Write.md keeps it for each file on this Mac: "
         + "each change's time, agent, kind (edit, whole_text, suggestion_accepted, suggestion_dismissed, suggestion_withdrawn, "
         + "suggestion_outdated), old_text and new_text (each cut after a few thousand characters, as old_cut and new_cut say), and "
-        + "the line it started on. The person's own edits are not in it.",
+        + "the line it started on, and reverted: true when the person undid that change from the History. The person's own edits "
+        + "are not in it.",
            ["document": document,
             "limit": ["type": "integer", "description": "How many of the newest to give, 1 to 200. Default 20."]]),
       tool("list_profiles", "Write.md's appearance profiles: id, name, whether it is light, dark or the system's, and which one is active. "

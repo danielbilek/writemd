@@ -4,7 +4,8 @@ import Testing
 @testable import WriteMDKit
 
 /// Pictures for the pull request: the Review view's History of an essay that agents changed (an edit, a whole text with
-/// its lines shown, a suggestion accepted and one dismissed), in the paper look and a dark look, with an entry clicked
+/// its lines shown, a suggestion accepted and one dismissed; the first edit reverted, the accepted one's Revert off as its
+/// text changed since), in the paper look and a dark look, with an entry clicked
 /// and its text selected; and the Settings' General tab with the line about the history. Real windows never put on
 /// screen, drawn two pixels to a point. Written only when WRITEMD_PROOF_DIR is set.
 @MainActor struct AgentHistoryProofTests {
@@ -25,6 +26,12 @@ import Testing
     _ = await tests.ask("edit_document", ["document": id, "old_text": "Big tools", "new_text": "Suites like Word"], agent: "Claude")
     window.showHistoryView()
     for _ in 0..<300 where window.review.history.views.count < 5 { await tests.settle(0.02) }
+    // the first edit reverted, and the accepted suggestion's text changed by the person since: its Revert is off
+    window.review.history.views.last?.revertButton.performClick(nil)
+    let view = window.textView
+    let trust = (view.string as NSString).range(of: "earns trust")
+    view.insertText("earns real trust", replacementRange: trust)
+    await tests.settle(0.6)
     // the whole text's lines shown, and the newest entry clicked: its text selected in the editor
     window.review.history.views.first { $0.entry.kind == .wholeText }?.toggleShown()
     if let newest = window.review.history.views.first?.entry { window.showHistoryEntry(newest) }

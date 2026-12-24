@@ -321,6 +321,7 @@ extension DocumentWindowController {
 
   /// The editor told of each change of the text: the places move, and the cards change when one became outdated.
   func suggestionsTextEdited(_ range: NSRange, inserted: Int) {
+    historyTextEdited()
     guard !suggestions.items.isEmpty else { return }
     let outdated = suggestions.textEdited(range, inserted: inserted)
     if !outdated.isEmpty {

@@ -53,6 +53,9 @@ nonisolated struct AgentHistoryEntry: Codable, Equatable, Sendable {
   var linesRemoved: Int
   var paragraphsAdded: Int
   var paragraphsRemoved: Int
+  /// When the person reverted it from the History; nil while it is not (an undo of the revert takes it back).
+  var revertedAt: Date?
+  var isReverted: Bool { revertedAt != nil }
 
   /// How much of each side is kept, in UTF-16 units: a few KB.
   static let keptText = 4000
@@ -252,6 +255,15 @@ final class AgentHistory {
     }
   }
 
+  /// An entry reverted from the History, or its revert undone: kept with it.
+  func setReverted(_ id: String, _ reverted: Bool, at place: HistoryPlace) {
+    let disk = disk, date = reverted ? Date() : nil
+    queue.async { [weak self] in
+      guard let entries = disk.setReverted(id, date, at: place) else { return }
+      self?.tell(place, entries)
+    }
+  }
+
   /// Waits until everything asked of the queue so far is done.
   func flush() { queue.sync {} }
 
@@ -298,6 +310,14 @@ nonisolated final class HistoryDisk: @unchecked Sendable {
     var entries = entries(at: place)
     entries.append(entry)
     if entries.count > AgentHistory.kept { entries.removeFirst(entries.count - AgentHistory.kept) }
+    write(entries, at: place)
+    return entries
+  }
+
+  func setReverted(_ id: String, _ date: Date?, at place: HistoryPlace) -> [AgentHistoryEntry]? {
+    var entries = entries(at: place)
+    guard let index = entries.firstIndex(where: { $0.id == id }) else { return nil }
+    entries[index].revertedAt = date
     write(entries, at: place)
     return entries
   }
@@ -351,6 +371,8 @@ final class DocumentHistory {
   /// The entries a click found gone from the text.
   var gone: Set<String> = []
   var observer: NSObjectProtocol?
+  /// Works out the Revert buttons again once the typing stops (HistoryRevert.swift).
+  var revertTimer: Timer?
   /// Asks before Clear History, in a sheet on the window. The tests answer it themselves.
   var askToClear: @MainActor (DocumentWindowController, @escaping (Bool) -> Void) -> Void = DocumentWindowController.askClearHistoryWithSheet
 }
@@ -370,6 +392,7 @@ extension DocumentWindowController {
     }
     review.onMode = { [weak self] mode in if mode == .history { self?.showHistory() } }
     review.history.onClick = { [weak self] entry in self?.showHistoryEntry(entry) }
+    review.history.onRevert = { [weak self] entry in self?.revertHistoryEntry(entry) }
     review.history.onClear = { [weak self] in self?.clearHistory() }
     loadHistory()
   }
@@ -377,6 +400,8 @@ extension DocumentWindowController {
   func unwireHistory() {
     if let observer = history.observer { NotificationCenter.default.removeObserver(observer) }
     history.observer = nil
+    history.revertTimer?.invalidate()
+    history.revertTimer = nil
   }
 
   /// An agent's change to this document, kept in its history.
@@ -408,7 +433,9 @@ extension DocumentWindowController {
   func showHistory() {
     guard review.mode == .history else { return }
     if review.history.entries != history.entries || review.history.views.count != history.entries.count {
-      review.history.show(history.entries, gone: history.gone)
+      review.history.show(history.entries, gone: history.gone, revertable: revertableEntries())
+    } else {
+      refreshRevertable()
     }
   }
 
@@ -451,18 +478,8 @@ extension DocumentWindowController {
       let start = AgentTools.location(line: entry.line, column: 1, in: text)
       return NSRange(location: start, length: 0)
     }
-    var found: [NSRange] = []
-    var from = 0
-    while from < text.length, found.count < 5000 {
-      let hit = text.range(of: wanted, options: [.literal], range: NSRange(location: from, length: text.length - from))
-      if hit.location == NSNotFound { break }
-      found.append(hit)
-      from = NSMaxRange(hit)
-    }
-    guard !found.isEmpty else { return nil }
-    let lines = Self.lines(of: found.map(\.location), in: text)
-    let nearest = lines.indices.min { abs(lines[$0] - entry.line) < abs(lines[$1] - entry.line) } ?? 0
-    return found[nearest]
+    // near the line it was on, as Revert looks for it (HistoryRevert.nearest)
+    return HistoryRevert.nearest(wanted, to: entry.line, in: text, lines: LineIndex(text))?.first
   }
 
   /// Clear History: asked first, then the entries and their file go.

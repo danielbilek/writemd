@@ -57,6 +57,14 @@ import Testing
     await measure("200 entries, History shown")
     #expect(window.history.entries.count == 200)
     #expect(results["200 entries, History shown"]! < results["no history, History shown"]! * 1.5 + 1)
+    // the Revert buttons worked out again, once the typing stops: 200 entries against the 5 MB text
+    var refresh: [Double] = []
+    for _ in 0..<5 {
+      let start = ProcessInfo.processInfo.systemUptime
+      window.refreshRevertable()
+      refresh.append((ProcessInfo.processInfo.systemUptime - start) * 1000)
+    }
+    print(String(format: "SPEED Revert buttons worked out for 200 entries: median %.1f ms, slowest %.1f ms", median(refresh), refresh.max() ?? 0))
   }
 
   @Test func theSizeOfAFullHistoryAndTheTimeToWriteAnEntry() async throws {
