@@ -126,8 +126,16 @@ extension DocumentWindowController {
     guard !items.isEmpty else { return }
     let text = textView.string as NSString
     let lines = Self.lines(of: items.map { min($0.range.location, text.length) }, in: text)
+    // for the ones accepted, the text around each as it is once all of them are in: what Revert finds them by
+    var anchors: [String: HistoryAnchor] = [:]
+    if kind == .accepted {
+      let sorted = items.sorted { $0.range.location < $1.range.location }
+      for (item, anchor) in zip(sorted, HistoryRevert.anchors(for: sorted.map { ($0.range, $0.newText) }, in: text)) { anchors[item.id] = anchor }
+    }
     for (item, line) in zip(items, lines) {
-      recordAgentChange(AgentHistoryEntry(kind: kind, agent: item.agent, oldText: item.oldText, newText: item.newText, line: line))
+      var entry = AgentHistoryEntry(kind: kind, agent: item.agent, oldText: item.oldText, newText: item.newText, line: line)
+      entry.anchors = anchors[item.id].map { [$0] }
+      recordAgentChange(entry)
     }
   }
 

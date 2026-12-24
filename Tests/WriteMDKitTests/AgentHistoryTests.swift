@@ -516,6 +516,89 @@ import WriteMDEditor
     #expect(entry.revertButton.isEnabled && entry.changedNote.isHidden)
   }
 
+  @Test func revertChangesTheAgentsPlaceNotTheSameWordsBeforeItOnItsLine() async throws {
+    // "the" is in "other" too, before the agent's word, on the same line
+    let (window, _) = await tests.open("# Notes\n\nIn other words, teh cat sat.\n")
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "teh", "new_text": "the"]))
+    _ = await historyShown(window, count: 1)
+    let view = window.textView
+    #expect(view.string == "# Notes\n\nIn other words, the cat sat.\n")
+    let entry = try entryView(window, .edit)
+    #expect(entry.revertButton.isEnabled)
+    entry.revertButton.performClick(nil)
+    #expect(view.string == "# Notes\n\nIn other words, teh cat sat.\n")
+    // what was changed is selected, so the person sees where
+    #expect(view.selectedRange() == (view.string as NSString).range(of: "teh"))
+  }
+
+  @Test func revertIsOffWhenTheAgentsTextIsGoneThoughTheSameWordsAreNear() async throws {
+    let (window, _) = await tests.open("# Notes\n\nA line with teh typo.\n\nThe other paragraph says the thing.\n")
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "teh", "new_text": "the"]))
+    _ = await historyShown(window, count: 1)
+    // the person deletes the agent's sentence; "the" is still in the next paragraph
+    let view = window.textView
+    let sentence = (view.string as NSString).range(of: "A line with the typo.\n\n")
+    view.setSelectedRange(sentence)
+    view.insertText("", replacementRange: sentence)
+    await tests.settle(0.5)
+    let entry = try entryView(window, .edit)
+    #expect(!entry.revertButton.isEnabled && !entry.changedNote.isHidden)
+    let text = view.string
+    #expect(!window.revertHistoryEntry(entry.entry))
+    #expect(view.string == text)
+  }
+
+  @Test func aWholeTextsBlankLinesAreNotPutBackAtOtherBlankLines() async throws {
+    // two blank lines between B and C were there already; the agent adds two more after A
+    let (window, _) = await tests.open("A\n\nB\n\n\nC\n")
+    defer { tests.finish(window) }
+    ok(await tests.ask("write_document", ["document": window.agentID, "text": "A\n\n\n\nB\n\n\nC\n"], agent: "Codex"))
+    _ = await historyShown(window, count: 1)
+    // the person takes the added blank lines out again by hand
+    let view = window.textView
+    view.setSelectedRange(NSRange(location: 0, length: (view.string as NSString).length))
+    view.insertText("A\n\nB\n\n\nC\n", replacementRange: view.selectedRange())
+    await tests.settle(0.5)
+    let entry = try entryView(window, .wholeText)
+    #expect(!entry.revertButton.isEnabled)
+    #expect(!window.revertHistoryEntry(entry.entry))
+    #expect(view.string == "A\n\nB\n\n\nC\n")
+  }
+
+  @Test func undoOfARevertAfterARenameMarksTheRenamedFilesHistory() async throws {
+    let t = FilesMoveTests().t
+    let app = t.app, controller = t.controller, store = t.store
+    defer { #expect(!controller.window.isVisible); controller.window.close() }
+    t.make("Trip.md", "# Trip\n\nPack light.\n")
+    controller.open(path: t.url("Trip.md").path)
+    try Self.agent(app, "edit_document", ["document": controller.agentID, "old_text": "Pack light.", "new_text": "Pack very light."])
+    func kept(_ path: String) -> [AgentHistoryEntry] {
+      store.agentHistory.flush()
+      return store.agentHistory.entriesNow(at: AgentHistory.place(path: t.url(path).path, draftID: ""))
+    }
+    #expect(kept("Trip.md").count == 1)
+    for _ in 0..<100 where controller.history.entries.isEmpty { store.agentHistory.flush(); await t.settle(0.02) }
+    let entry = try #require(controller.history.entries.first)
+    #expect(controller.revertHistoryEntry(entry))
+    #expect(kept("Trip.md").first?.isReverted == true)
+    app.chooseFolder = { t.documents }
+    await t.chooseFile("Open Folder...")
+    let table = try #require(await t.rows(1))
+    await t.choose("Rename", from: t.menu(row: t.row("Trip.md", in: table), in: table))
+    await t.rename(to: "Holiday.md")
+    #expect(controller.path == t.url("Holiday.md").path)
+    #expect(kept("Holiday.md").first?.isReverted == true)
+    // ⌘Z: the agent's text is back, and the renamed file's entry is no longer reverted
+    controller.window.makeFirstResponder(controller.textView)
+    controller.textView.undoManager?.undo()
+    #expect(controller.textView.string.contains("Pack very light."))
+    #expect(kept("Holiday.md").first?.isReverted == false)
+    controller.textView.undoManager?.redo()
+    #expect(kept("Holiday.md").first?.isReverted == true)
+  }
+
   @Test func aTextFarFromItsLineIsNotFoundForTheClickOrRevert() async throws {
     // the agent's words, then 600 lines pushed in above them by the person: the same words far below are not its text
     let (window, _) = await tests.open("Intro.\n\nThe old words.\n")

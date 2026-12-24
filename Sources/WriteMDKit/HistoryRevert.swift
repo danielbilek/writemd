@@ -1,7 +1,8 @@
 /* Revert, from the History (HistoryView.swift): an agent's edit, a whole text it wrote, or a suggestion the person
-   accepted, undone on its own. The old text goes back only where the entry's new text still is, unchanged, nearest the
-   line it was on, as a click on the entry finds it; for a whole text, each part of it (a run of lines that changed) that
-   is still there, and only those. It is one step of undo through the same path as edit_document, so ⌘Z brings the
+   accepted, undone on its own. The old text goes back only where the entry's new text still is, unchanged, with the
+   text that was around it when it was put (its anchor), near the line it was on; for a whole text, each part of it (a
+   run of lines that changed) that is still there with the unchanged lines around it, and only those. Two places as
+   near as each other, or nothing but blank lines to go by, and it is not done. What it put back is selected. It is one step of undo through the same path as edit_document, so ⌘Z brings the
    agent's text back, and it takes the entry's "reverted" mark away again. A revert is the person's, not an agent's: it
    makes no entry of its own. */
 import AppKit
@@ -52,13 +53,23 @@ nonisolated struct LineIndex {
   }
 }
 
+/// The text right before and right after a place an agent's new text was put, as the text was just after the change.
+/// Revert takes a place only where both are still around the new text, so that the same words elsewhere, even on the
+/// same line, are never changed instead.
+nonisolated struct HistoryAnchor: Codable, Equatable, Sendable {
+  var before: String
+  var after: String
+}
+
 nonisolated enum HistoryRevert {
   /// How far from the line it was on a text is looked for: "near" is this many lines above or below it. A search of a
   /// part of the text, not the whole of it, so that working out 200 entries in a long text takes milliseconds.
   static let nearLines = 500
+  /// How much text on each side of a change is kept to find it by, in UTF-16 units.
+  static let anchorLength = 24
 
   /// Where `wanted` is in `text` near `line`, the `count` places nearest it; with `atLineStart`, only places a line
-  /// starts at. nil when it is there fewer times.
+  /// starts at. nil when it is there fewer times. Used by a click on an entry.
   static func nearest(_ wanted: String, to line: Int, in text: NSString, lines: LineIndex, count: Int = 1,
                       atLineStart: Bool = false) -> [NSRange]? {
     guard !wanted.isEmpty else { return nil }
@@ -80,38 +91,109 @@ nonisolated enum HistoryRevert {
     return order.prefix(count).map { apart[$0] }.sorted { $0.location < $1.location }
   }
 
+  /// The anchors of `changes` made in `old`: the text around each new text in the text as it is after all of them.
+  static func anchors(for changes: [(range: NSRange, text: String)], in old: NSString) -> [HistoryAnchor] {
+    let sorted = changes.sorted { $0.range.location < $1.range.location }
+    guard let first = sorted.first, let last = sorted.last else { return [] }
+    // only the part of the text the changes and their sides are in, changed as they change it
+    let start = max(0, first.range.location - anchorLength)
+    let end = min(old.length, NSMaxRange(last.range) + anchorLength)
+    let part = NSMutableString(string: old.substring(with: NSRange(location: start, length: end - start)))
+    var placed: [NSRange] = []
+    var shift = -start
+    for change in sorted {
+      let length = (change.text as NSString).length
+      placed.append(NSRange(location: change.range.location + shift, length: length))
+      shift += length - change.range.length
+    }
+    for change in sorted.reversed() {
+      part.replaceCharacters(in: NSRange(location: change.range.location - start, length: change.range.length), with: change.text)
+    }
+    return placed.map { HistoryAnchor(before: suffix(of: part, before: $0.location), after: prefix(of: part, from: NSMaxRange($0))) }
+  }
+
+  /// Up to `anchorLength` units of `text` ending at `end`, never through the middle of a letter.
+  static func suffix(of text: NSString, before end: Int) -> String {
+    var from = max(0, end - anchorLength)
+    if from > 0, from < text.length {
+      let letter = text.rangeOfComposedCharacterSequence(at: from)
+      if letter.location < from { from = min(end, NSMaxRange(letter)) }
+    }
+    return text.substring(with: NSRange(location: from, length: end - from))
+  }
+
+  /// Up to `anchorLength` units of `text` from `start`, never through the middle of a letter.
+  static func prefix(of text: NSString, from start: Int) -> String {
+    var to = min(text.length, start + anchorLength)
+    if to < text.length, to > start {
+      let letter = text.rangeOfComposedCharacterSequence(at: to)
+      if letter.location < to { to = max(start, letter.location) }
+    }
+    return text.substring(with: NSRange(location: start, length: to - start))
+  }
+
+  /// Where `middle` is in `text` with `anchor` around it, nearest `line`: the range of `middle` alone. nil when it is
+  /// not there, when two places are as near as each other, or when the anchor and `middle` are only blanks, which are
+  /// everywhere in Markdown.
+  static func find(_ middle: String, _ anchor: HistoryAnchor, near line: Int, in text: NSString, lines: LineIndex) -> NSRange? {
+    let wanted = anchor.before + middle + anchor.after
+    guard wanted.contains(where: { !$0.isWhitespace }) else { return nil }
+    let before = (anchor.before as NSString).length, length = (middle as NSString).length
+    var from = lines.start(ofLine: line - nearLines)
+    let end = min(text.length, lines.start(ofLine: line + nearLines + 1) + (wanted as NSString).length)
+    var best: (place: Int, distance: Int, twice: Bool)?
+    var tried = 0
+    while from < end, tried < 5000 {
+      let hit = text.range(of: wanted, options: [.literal], range: NSRange(location: from, length: end - from))
+      if hit.location == NSNotFound { break }
+      tried += 1
+      let place = hit.location + before
+      let distance = abs(lines.line(of: place) - line)
+      if let found = best, found.distance <= distance {
+        if found.distance == distance { best?.twice = true }
+      } else {
+        best = (place, distance, false)
+      }
+      from = hit.location + 1
+    }
+    guard let best, !best.twice else { return nil }
+    return NSRange(location: best.place, length: length)
+  }
+
   /// What a revert of `entry` changes in `text`: each place and the old text that goes there. nil when it cannot be
-  /// done: a kind that changed nothing, one reverted already, a text cut in the history, or none of its new text left.
+  /// done: a kind that changed nothing, one reverted already, a text cut in the history, one kept without anchors, or
+  /// none of its new text left as it was put.
   static func plan(_ entry: AgentHistoryEntry, in text: NSString, lines: LineIndex) -> [(range: NSRange, text: String)]? {
-    guard entry.kind.changedText, !entry.isReverted, !entry.oldCut, !entry.newCut else { return nil }
+    guard entry.kind.changedText, !entry.isReverted, !entry.oldCut, !entry.newCut, let anchors = entry.anchors else { return nil }
     if entry.kind != .wholeText {
-      guard let places = nearest(entry.newText, to: entry.line, in: text, lines: lines, count: max(1, entry.replacements)) else { return nil }
+      guard anchors.count == max(1, entry.replacements) else { return nil }
+      var places: [NSRange] = []
+      for anchor in anchors {
+        guard let place = find(entry.newText, anchor, near: entry.line, in: text, lines: lines) else { return nil }
+        places.append(place)
+      }
+      places.sort { $0.location < $1.location }
+      for (a, b) in zip(places, places.dropFirst()) where NSMaxRange(a) > b.location || a.location == b.location { return nil }
       return places.map { ($0, entry.oldText) }
     }
+    guard let outer = anchors.first else { return nil }
     let old = linesWithEnds(entry.oldText), new = linesWithEnds(entry.newText)
+    let parts = hunks(old: old, new: new)
     var changes: [(range: NSRange, text: String)] = []
-    for hunk in hunks(old: old, new: new) {
+    for (index, hunk) in parts.enumerated() {
       let before = old[hunk.old].joined(), after = new[hunk.new].joined()
-      let expected = entry.line + hunk.new.lowerBound
-      var change: (range: NSRange, text: String)?
-      if !after.isEmpty {
-        if let place = nearest(after, to: expected, in: text, lines: lines, atLineStart: true)?.first { change = (place, before) }
-      } else if hunk.new.lowerBound < new.count {
-        // lines only removed: put back before the line that came after them, if it is still there
-        if let place = nearest(new[hunk.new.lowerBound], to: expected, in: text, lines: lines, atLineStart: true)?.first {
-          change = (NSRange(location: place.location, length: 0), before)
-        }
-      } else if hunk.new.lowerBound > 0 {
-        // at the end: after the line that came before them
-        if let place = nearest(new[hunk.new.lowerBound - 1], to: expected - 1, in: text, lines: lines, atLineStart: true)?.first {
-          change = (NSRange(location: NSMaxRange(place), length: 0), before)
-        }
-      }
-      guard let change else { continue }
+      // the unchanged lines between this part and the ones next to it, or the text around the whole, not the lines of
+      // another part: the person may have changed those, and this part can still be taken back alone
+      let previousEnd = index > 0 ? parts[index - 1].new.upperBound : 0
+      let nextStart = index + 1 < parts.count ? parts[index + 1].new.lowerBound : new.count
+      let above = (index > 0 ? "" : outer.before) + new[previousEnd..<hunk.new.lowerBound].joined()
+      let below = new[hunk.new.upperBound..<nextStart].joined() + (index + 1 < parts.count ? "" : outer.after)
+      let anchor = HistoryAnchor(before: suffix(of: above as NSString, before: (above as NSString).length),
+                                 after: prefix(of: below as NSString, from: 0))
+      guard let place = find(after, anchor, near: entry.line + hunk.new.lowerBound, in: text, lines: lines) else { continue }
       // never two over the same text
-      if changes.contains(where: { NSIntersectionRange($0.range, change.range).length > 0
-        || ($0.range.location == change.range.location && ($0.range.length == 0 || change.range.length == 0)) }) { continue }
-      changes.append(change)
+      if changes.contains(where: { NSIntersectionRange($0.range, place).length > 0 || $0.range.location == place.location }) { continue }
+      changes.append((place, before))
     }
     return changes.isEmpty ? nil : changes
   }
@@ -196,25 +278,38 @@ extension DocumentWindowController {
     if viewMode == .preview { show(viewMode: .unified) }
     let id = entry.id
     AgentTools.replace(changes, in: textView) { [weak self] undo in
-      self?.registerUnrevert(id, at: place, on: undo)
+      self?.registerUnrevert(id, on: undo)
     }
     historyStore.setReverted(id, true, at: place)
+    // what was put back, selected and scrolled to, so that the person sees where it went
+    let sorted = changes.sorted { $0.range.location < $1.range.location }
+    var shift = 0, first = 0, last = 0
+    for (index, change) in sorted.enumerated() {
+      let start = change.range.location + shift, length = (change.text as NSString).length
+      if index == 0 { first = start }
+      last = start + length
+      shift += length - change.range.length
+    }
+    let changed = NSRange(location: first, length: max(0, last - first))
+    textView.setSelectedRange(changed)
+    textView.scrollRangeToVisible(changed)
     window.makeFirstResponder(textView)
     return true
   }
 
-  /// Undo of a revert: the entry is not reverted any more, as the agent's text is back; redo marks it again.
-  private func registerUnrevert(_ id: String, at place: HistoryPlace, on undo: UndoManager) {
+  /// Undo of a revert: the entry is not reverted any more, as the agent's text is back; redo marks it again. In the
+  /// history the window has when the undo runs: the file may have been renamed or saved as another since.
+  private func registerUnrevert(_ id: String, on undo: UndoManager) {
     undo.registerUndo(withTarget: self) { controller in
-      controller.historyStore.setReverted(id, false, at: place)
-      controller.registerRerevert(id, at: place, on: undo)
+      if let place = controller.history.place { controller.historyStore.setReverted(id, false, at: place) }
+      controller.registerRerevert(id, on: undo)
     }
   }
 
-  private func registerRerevert(_ id: String, at place: HistoryPlace, on undo: UndoManager) {
+  private func registerRerevert(_ id: String, on undo: UndoManager) {
     undo.registerUndo(withTarget: self) { controller in
-      controller.historyStore.setReverted(id, true, at: place)
-      controller.registerUnrevert(id, at: place, on: undo)
+      if let place = controller.history.place { controller.historyStore.setReverted(id, true, at: place) }
+      controller.registerUnrevert(id, on: undo)
     }
   }
 }

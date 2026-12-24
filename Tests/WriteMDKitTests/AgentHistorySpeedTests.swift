@@ -47,8 +47,11 @@ import Testing
     await measure("no history, History shown")
     // 200 entries, as 200 agent edits of a sentence leave
     for n in 0..<200 {
-      window.recordAgentChange(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: "The cat sat on the mat number \(n).",
-                                                 newText: "A cat sat on a mat, number \(n).", line: 100 + n))
+      var entry = AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: "The cat sat on the mat number \(n).",
+                                    newText: "A cat sat on a mat, number \(n).", line: 100 + n)
+      // with the text around it, as edit_document keeps it: what Revert looks for
+      entry.anchors = [HistoryAnchor(before: "The dog ran. ", after: " The end.")]
+      window.recordAgentChange(entry)
     }
     window.showHistoryView()
     for _ in 0..<500 where window.history.entries.count < 200 { await tests.settle(0.01) }
@@ -74,9 +77,16 @@ import Testing
     let history = AgentHistory(settingsFolder: folder)
     let short = HistoryPlace.file("/tmp/short.md"), long = HistoryPlace.file("/tmp/long.md")
     let page = String(repeating: "A sentence of a long text, written by an agent. ", count: 200)
+    // each with the text around it at its longest, as edit_document keeps it
+    func anchored(_ entry: AgentHistoryEntry) -> AgentHistoryEntry {
+      var entry = entry
+      let side = String(repeating: "w", count: HistoryRevert.anchorLength)
+      entry.anchors = [HistoryAnchor(before: side, after: side)]
+      return entry
+    }
     for n in 0..<200 {
-      history.record(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: "is easy to trust \(n)", newText: "earns trust \(n)", line: n), at: short)
-      history.record(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: page + "\(n)", newText: "\(n)" + page, line: n), at: long)
+      history.record(anchored(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: "is easy to trust \(n)", newText: "earns trust \(n)", line: n)), at: short)
+      history.record(anchored(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: page + "\(n)", newText: "\(n)" + page, line: n)), at: long)
     }
     history.flush()
     func size(_ place: HistoryPlace) -> Int {
@@ -90,8 +100,8 @@ import Testing
       var queue: [Double] = [], main: [Double] = []
       for n in 0..<20 {
         let start = ProcessInfo.processInfo.systemUptime
-        history.record(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: label == "long" ? page : "old \(n)",
-                                         newText: label == "long" ? page : "new \(n)", line: n), at: place)
+        history.record(anchored(AgentHistoryEntry(kind: .edit, agent: "Claude", oldText: label == "long" ? page : "old \(n)",
+                                                  newText: label == "long" ? page : "new \(n)", line: n)), at: place)
         let handed = ProcessInfo.processInfo.systemUptime
         history.flush()
         let written = ProcessInfo.processInfo.systemUptime

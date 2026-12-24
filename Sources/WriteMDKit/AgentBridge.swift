@@ -235,8 +235,10 @@ final class AgentTools {
       let text = controller.textView.string as NSString
       let places = try Self.places(of: old, in: text, all: arguments["replace_all"] as? Bool ?? false)
       let line = DocumentWindowController.lines(of: [places[0].location], in: text)[0]
+      var entry = AgentHistoryEntry(kind: .edit, agent: agent, oldText: old, newText: new, line: line, replacements: places.count)
+      entry.anchors = HistoryRevert.anchors(for: places.map { ($0, new) }, in: text)
       Self.replace(places.map { ($0, new) }, in: controller.textView)
-      controller.recordAgentChange(AgentHistoryEntry(kind: .edit, agent: agent, oldText: old, newText: new, line: line, replacements: places.count))
+      controller.recordAgentChange(entry)
       var result = describe(controller, in: app)
       result["replacements"] = places.count
       return result
@@ -382,7 +384,9 @@ final class AgentTools {
     let before = old.substring(with: NSRange(location: start, length: head + changed.length + tail))
     let after = new.substring(with: NSRange(location: start, length: head + inserted + tail))
     let line = DocumentWindowController.lines(of: [start], in: old)[0]
-    return AgentHistoryEntry.wholeText(agent: agent, oldLines: before, newLines: after, line: line)
+    var entry = AgentHistoryEntry.wholeText(agent: agent, oldLines: before, newLines: after, line: line)
+    entry.anchors = HistoryRevert.anchors(for: [(NSRange(location: start, length: (before as NSString).length), after)], in: old)
+    return entry
   }
 
   /// Where `old` is in `text`: the one place, or every place with `all`. Refused when it is not there, or there more

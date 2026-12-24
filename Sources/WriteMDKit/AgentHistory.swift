@@ -56,6 +56,9 @@ nonisolated struct AgentHistoryEntry: Codable, Equatable, Sendable {
   /// When the person reverted it from the History; nil while it is not (an undo of the revert takes it back).
   var revertedAt: Date?
   var isReverted: Bool { revertedAt != nil }
+  /// The text around each place the new text was put, as it was right after: what Revert finds the place by. One for
+  /// each place of an edit, one for a whole text's lines. nil for the kinds that changed nothing.
+  var anchors: [HistoryAnchor]?
 
   /// How much of each side is kept, in UTF-16 units: a few KB.
   static let keptText = 4000
