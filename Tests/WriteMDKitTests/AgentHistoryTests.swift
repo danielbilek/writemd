@@ -618,6 +618,59 @@ import WriteMDEditor
     #expect(window.showHistoryEntry(entry.entry))
   }
 
+  @Test func aReplaceAllOverManyPlacesKeepsASmallEntryWithoutRevert() async throws {
+    // 1,000 places in about 1 MB: the entry stays a few KB, kept without anchors, and so without Revert
+    let line = "The colour of the sea is grey, " + String(repeating: "and the sky is wide. ", count: 48) + "\n"
+    let (window, _) = await tests.open(String(repeating: line, count: 1000))
+    defer { tests.finish(window) }
+    #expect((window.textView.string as NSString).length > 1_000_000)
+    let start = ProcessInfo.processInfo.systemUptime
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "colour", "new_text": "color", "replace_all": true]))
+    let took = ProcessInfo.processInfo.systemUptime - start
+    let found = await entries(window)
+    let entry = try #require(found.first)
+    #expect(found.count == 1 && entry.replacements == 1000)
+    #expect(entry.anchors == nil)
+    #expect(try JSONEncoder().encode(entry).count < 4096)
+    #expect(HistoryRevert.plan(entry, in: window.textView.string as NSString, lines: LineIndex(window.textView.string as NSString)) == nil)
+    #expect(took < 5, "edit_document over 1,000 places took \(took) s")
+    _ = await historyShown(window, count: 1)
+    #expect(try !entryView(window, .edit).revertButton.isEnabled)
+  }
+
+  @Test func anchorsAreWorkedOutWithoutCopyingTheTextAndAsBefore() {
+    // places close together, at the very start and end, next to letters made of two units
+    let old = "ab teh teh, tehX 😀teh😀 and teh" as NSString
+    var places: [NSRange] = []
+    var from = 0
+    while case let hit = old.range(of: "teh", options: .literal, range: NSRange(location: from, length: old.length - from)), hit.location != NSNotFound {
+      places.append(hit); from = NSMaxRange(hit)
+    }
+    let changes = places.map { (range: $0, text: "the") }
+    // what the text is after all of them, and the anchors read off it
+    let after = NSMutableString(string: old as String)
+    for change in changes.reversed() { after.replaceCharacters(in: change.range, with: change.text) }
+    var shift = 0, expected: [HistoryAnchor] = []
+    for change in changes {
+      let at = change.range.location + shift
+      expected.append(HistoryAnchor(before: HistoryRevert.suffix(of: after, before: at), after: HistoryRevert.prefix(of: after, from: at + 3)))
+      shift += 3 - change.range.length
+    }
+    #expect(HistoryRevert.anchors(for: changes, in: old) == expected)
+    // and fast over many: 100,000 places in about 5 MB, as a replace_all of a common word leaves
+    let long = String(repeating: "colour " + String(repeating: "x", count: 45) + "\n", count: 100_000) as NSString
+    var many: [(range: NSRange, text: String)] = []
+    from = 0
+    while case let hit = long.range(of: "colour", options: .literal, range: NSRange(location: from, length: long.length - from)), hit.location != NSNotFound {
+      many.append((hit, "color")); from = NSMaxRange(hit)
+    }
+    let start = ProcessInfo.processInfo.systemUptime
+    let anchors = HistoryRevert.anchors(for: many, in: long)
+    let took = ProcessInfo.processInfo.systemUptime - start
+    #expect(anchors.count == 100_000 && anchors[5] == HistoryAnchor(before: String(repeating: "x", count: 23) + "\n", after: " " + String(repeating: "x", count: 23)))
+    #expect(took < 1, "100,000 anchors took \(took) s")
+  }
+
   @Test func theLineOfAPlaceIsCountedAsTheAgentToolsCountIt() {
     // LF, CR LF, a CR alone, a line separator, and a CR LF split over the index's 65,536-unit chunks
     let head = String(repeating: "a", count: 65_535) + "\r\n"

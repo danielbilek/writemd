@@ -91,25 +91,53 @@ nonisolated enum HistoryRevert {
     return order.prefix(count).map { apart[$0] }.sorted { $0.location < $1.location }
   }
 
-  /// The anchors of `changes` made in `old`: the text around each new text in the text as it is after all of them.
+  /// The most places an edit keeps anchors for: past it, the entry has none and cannot be reverted, so that a
+  /// replace_all of a common word keeps a small entry (the 4000-unit sides are bounded the same way).
+  static let anchoredPlaces = 100
+
+  /// The anchors of `changes` made in `old`: the text around each new text in the text as it is after all of them. Each
+  /// is read off `old` and the new texts of the changes next to it, without copying or changing the text: a few
+  /// dozen units for each change, however long the text is.
   static func anchors(for changes: [(range: NSRange, text: String)], in old: NSString) -> [HistoryAnchor] {
     let sorted = changes.sorted { $0.range.location < $1.range.location }
-    guard let first = sorted.first, let last = sorted.last else { return [] }
-    // only the part of the text the changes and their sides are in, changed as they change it
-    let start = max(0, first.range.location - anchorLength)
-    let end = min(old.length, NSMaxRange(last.range) + anchorLength)
-    let part = NSMutableString(string: old.substring(with: NSRange(location: start, length: end - start)))
-    var placed: [NSRange] = []
-    var shift = -start
-    for change in sorted {
-      let length = (change.text as NSString).length
-      placed.append(NSRange(location: change.range.location + shift, length: length))
-      shift += length - change.range.length
+    // one unit more than kept, so that a letter of two units cut at the far end is seen and left out
+    let wanted = anchorLength + 1
+    return sorted.indices.map { index in
+      // before: back from the change, through the old text between changes and the new texts of the ones before
+      var before = "", need = wanted, at = sorted[index].range.location, previous = index - 1
+      while need > 0 {
+        let gapStart = previous >= 0 ? NSMaxRange(sorted[previous].range) : 0
+        let take = min(need, at - gapStart)
+        before = old.substring(with: NSRange(location: at - take, length: take)) + before
+        need -= take
+        guard need > 0, previous >= 0 else { break }
+        let text = sorted[previous].text as NSString
+        let part = min(need, text.length)
+        before = text.substring(from: text.length - part) + before
+        need -= part
+        at = sorted[previous].range.location
+        previous -= 1
+      }
+      // after: on from the change, the same way forward
+      var after = ""
+      need = wanted; at = NSMaxRange(sorted[index].range)
+      var next = index + 1
+      while need > 0 {
+        let gapEnd = next < sorted.count ? sorted[next].range.location : old.length
+        let take = min(need, gapEnd - at)
+        after += old.substring(with: NSRange(location: at, length: take))
+        need -= take
+        guard need > 0, next < sorted.count else { break }
+        let text = sorted[next].text as NSString
+        let part = min(need, text.length)
+        after += text.substring(to: part)
+        need -= part
+        at = NSMaxRange(sorted[next].range)
+        next += 1
+      }
+      let b = before as NSString
+      return HistoryAnchor(before: suffix(of: b, before: b.length), after: prefix(of: after as NSString, from: 0))
     }
-    for change in sorted.reversed() {
-      part.replaceCharacters(in: NSRange(location: change.range.location - start, length: change.range.length), with: change.text)
-    }
-    return placed.map { HistoryAnchor(before: suffix(of: part, before: $0.location), after: prefix(of: part, from: NSMaxRange($0))) }
   }
 
   /// Up to `anchorLength` units of `text` ending at `end`, never through the middle of a letter.

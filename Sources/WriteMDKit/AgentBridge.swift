@@ -236,7 +236,7 @@ final class AgentTools {
       let places = try Self.places(of: old, in: text, all: arguments["replace_all"] as? Bool ?? false)
       let line = DocumentWindowController.lines(of: [places[0].location], in: text)[0]
       var entry = AgentHistoryEntry(kind: .edit, agent: agent, oldText: old, newText: new, line: line, replacements: places.count)
-      entry.anchors = HistoryRevert.anchors(for: places.map { ($0, new) }, in: text)
+      if places.count <= HistoryRevert.anchoredPlaces { entry.anchors = HistoryRevert.anchors(for: places.map { ($0, new) }, in: text) }
       Self.replace(places.map { ($0, new) }, in: controller.textView)
       controller.recordAgentChange(entry)
       var result = describe(controller, in: app)
