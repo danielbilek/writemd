@@ -3,6 +3,22 @@
 What changed in each version of Write.md, newest first. The release workflow puts a version's section on its GitHub
 release page, and refuses to build a version that has no section here.
 
+## 2.5.0
+
+### New
+
+- **Suggestions from agents.** An agent connected over MCP can propose an edit instead of making it. The old words show struck through and the new words beside them, right in the text, with the agent's note. Accept or dismiss each one in the text, or go through them all in the new Review sidebar (`⌃⌘R`), with Accept all and Dismiss all. `⌥⌘]` and `⌥⌘[` move between suggestions. Nothing changes in the file until you accept, and an accept is one undo step.
+- **A history of what agents changed.** Review's History lists every change an agent made to the document, newest first: its edits, whole texts it wrote, and the suggestions you accepted or dismissed. Click an entry to find its text, or press Revert to put the old text back. Revert only changes the agent's own text in its own place, and `⌘Z` brings the agent's text back. The history is kept per file on this Mac, never beside the document, and Clear History removes it.
+- New tools for agents: `suggest_edit`, `list_suggestions`, `withdraw_suggestion` and `list_history`.
+
+### Better
+
+- The sidebar's four views look alike: one header row with the view's name and its controls, and the same short message when there is nothing to show. Search has its own header now.
+
+### Updating
+
+Existing installs update themselves. Settings, profiles and recent files carry over.
+
 ## 2.4.1
 
 ### Better
