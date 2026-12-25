@@ -7,13 +7,22 @@
 import AppKit
 import WriteMDEditor
 
-/// The switch under the Review view's caption: its suggestions to decide, or the history of what agents changed.
+/// The switch in the Review view's header row: its suggestions to decide, or the history of what agents changed. Two
+/// parts on a faint rounded ground, the chosen one on a lighter piece of its own, as a small segmented control.
 final class ReviewModeSwitch: NSView {
   enum Mode { case suggestions, history }
-  let suggestionsButton = NSButton(title: "Suggestions", target: nil, action: nil)
-  let historyButton = NSButton(title: "History", target: nil, action: nil)
+  /// One part: its words with a little room on each side.
+  final class Part: NSButton {
+    override var intrinsicContentSize: NSSize {
+      let size = attributedTitle.size()
+      return NSSize(width: ceil(size.width) + 10, height: ReviewModeSwitch.height - 2)
+    }
+  }
+  static let height: CGFloat = 18
+  let suggestionsButton = Part(title: "Suggestions", target: nil, action: nil)
+  let historyButton = Part(title: "History", target: nil, action: nil)
   private(set) var mode: Mode = .suggestions
-  /// How many suggestions are still to decide, shown beside the word.
+  /// How many suggestions are still to decide: told to VoiceOver; the line under the header shows it on screen.
   var count = 0 { didSet { restyle() } }
   var onChange: ((Mode) -> Void)?
   private var palette: Palette?
@@ -22,15 +31,14 @@ final class ReviewModeSwitch: NSView {
     super.init(frame: frame)
     let stack = NSStackView(views: [suggestionsButton, historyButton])
     stack.orientation = .horizontal
-    stack.spacing = 14
+    stack.spacing = 2
     stack.translatesAutoresizingMaskIntoConstraints = false
     addSubview(stack)
     NSLayoutConstraint.activate([
-      stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-      stack.topAnchor.constraint(equalTo: topAnchor),
-      stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-      stack.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor),
-      heightAnchor.constraint(equalToConstant: 22),
+      stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 1),
+      stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
+      stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+      heightAnchor.constraint(equalToConstant: Self.height),
     ])
     for button in [suggestionsButton, historyButton] {
       button.isBordered = false
@@ -38,6 +46,8 @@ final class ReviewModeSwitch: NSView {
       button.target = self
       button.action = #selector(pressed(_:))
       button.setAccessibilityRole(.radioButton)
+      button.setContentHuggingPriority(.required, for: .horizontal)
+      button.setContentCompressionResistancePriority(.required, for: .horizontal)
     }
     setAccessibilityElement(true)
     setAccessibilityRole(.radioGroup)
@@ -56,29 +66,35 @@ final class ReviewModeSwitch: NSView {
     restyle()
   }
 
-  /// The one chosen in the text's colour, with a short line of the accent under it; the other faint.
+  /// The one chosen in the text's colour, the other in the secondary one, both at the header's small size.
   private func restyle() {
     let titles: [(NSButton, String, Mode)] = [
-      (suggestionsButton, count > 0 ? "Suggestions \(count)" : "Suggestions", .suggestions), (historyButton, "History", .history),
+      (suggestionsButton, "Suggestions", .suggestions), (historyButton, "History", .history),
     ]
     for (button, title, which) in titles {
       let chosen = which == mode
       button.title = title
       button.attributedTitle = NSAttributedString(string: title, attributes: [
-        .font: NSFont.systemFont(ofSize: 12, weight: chosen ? .semibold : .regular),
-        .foregroundColor: chosen ? (palette?.text ?? .labelColor) : (palette?.textMuted ?? .tertiaryLabelColor),
+        .font: NSFont.systemFont(ofSize: 11, weight: chosen ? .medium : .regular),
+        .foregroundColor: chosen ? (palette?.text ?? .labelColor) : (palette?.textSecondary ?? .secondaryLabelColor),
       ])
+      button.invalidateIntrinsicContentSize()
       button.setAccessibilityValue(NSNumber(value: chosen ? 1 : 0))
     }
+    suggestionsButton.setAccessibilityLabel(count > 0 ? "Suggestions, \(count) to decide" : "Suggestions")
     needsDisplay = true
   }
 
+  /// The ground, and the chosen part's piece on it, in the text's colour made faint, as the search field's ground is.
   override func draw(_ dirtyRect: NSRect) {
     guard let palette else { return }
+    let dark = palette.darkBackground
+    palette.text.withAlphaComponent(dark ? 0.08 : 0.06).setFill()
+    NSBezierPath(roundedRect: bounds, xRadius: 5, yRadius: 5).fill()
     let chosen = mode == .suggestions ? suggestionsButton : historyButton
     let frame = convert(chosen.bounds, from: chosen)
-    palette.accent.withAlphaComponent(0.6).setFill()
-    NSBezierPath(roundedRect: NSRect(x: frame.minX, y: 0, width: frame.width, height: 2), xRadius: 1, yRadius: 1).fill()
+    palette.text.withAlphaComponent(dark ? 0.14 : 0.10).setFill()
+    NSBezierPath(roundedRect: NSRect(x: frame.minX, y: 1, width: frame.width, height: bounds.height - 2), xRadius: 4, yRadius: 4).fill()
   }
 
   @objc private func pressed(_ sender: NSButton) {
@@ -418,7 +434,9 @@ final class HistoryEntryView: NSView {
 /// The history list: a header, the entries newest first, and Clear History under them.
 final class HistoryListView: NSView {
   let header = NSTextField(labelWithString: "")
-  let empty = NSTextField(wrappingLabelWithString: "No changes by agents yet. What an agent changes in this document is listed here, newest first.")
+  /// What is said when no agent changed the document yet (SidebarParts.swift).
+  let emptyState = SidebarEmptyState(title: "No changes by agents", hint: "Edits an agent makes show here.")
+  var empty: NSView { emptyState }
   let scrollView = NSScrollView()
   let clear: ReviewButton
   private let list = NSStackView()
@@ -451,7 +469,7 @@ final class HistoryListView: NSView {
     scrollView.scrollerStyle = .overlay
     scrollView.automaticallyAdjustsContentInsets = false
     scrollView.contentView.drawsBackground = false
-    for view in [header, empty, scrollView, clear] as [NSView] {
+    for view in [header, scrollView, clear] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
@@ -460,9 +478,6 @@ final class HistoryListView: NSView {
       header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: OutlineView.sideInset + OutlineView.rowInset),
       header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -side),
       header.topAnchor.constraint(equalTo: topAnchor),
-      empty.leadingAnchor.constraint(equalTo: header.leadingAnchor),
-      empty.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side - OutlineView.rowInset),
-      empty.topAnchor.constraint(equalTo: topAnchor, constant: 2),
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side),
       scrollView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 10),
@@ -477,6 +492,7 @@ final class HistoryListView: NSView {
       list.topAnchor.constraint(equalTo: document.topAnchor),
       list.bottomAnchor.constraint(equalTo: document.bottomAnchor),
     ])
+    emptyState.place(in: self, below: topAnchor, gap: 0)
     setAccessibilityRole(.list)
     setAccessibilityLabel("Changes by agents")
     show([])
@@ -521,8 +537,7 @@ final class HistoryListView: NSView {
 
   func apply(_ palette: Palette) {
     self.palette = palette
-    empty.font = .systemFont(ofSize: 12)
-    empty.textColor = palette.textMuted
+    emptyState.apply(palette)
     clear.apply(palette)
     restyleHeader(palette)
     views.forEach { $0.apply(palette) }

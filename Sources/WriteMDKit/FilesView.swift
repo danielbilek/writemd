@@ -207,11 +207,13 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
 
   let store: SettingsStore
   let tree = FolderTree()
-  let caption = NSTextField(labelWithString: "")
-  /// A line under the caption when there is nothing to list and a reason a person should know.
-  let detail = NSTextField(labelWithString: "")
+  /// The header row: the folder's name, or "FILES", with + on its right (SidebarParts.swift).
+  let bar = SidebarHeader("FILES")
+  var caption: NSTextField { bar.label }
   let plus = NSButton(title: "+", target: nil, action: nil)
-  let empty = NSTextField(labelWithString: "")
+  /// What is said when there is nothing to list, with a line saying why when a person should know.
+  let emptyState = SidebarEmptyState()
+  var empty: NSView { emptyState }
   let scrollView = NSScrollView()
   let table = FilesTableView()
   let renameField = NSTextField()
@@ -279,9 +281,6 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     plus.action = #selector(plusPressed)
     plus.toolTip = "New File"
     plus.setAccessibilityLabel("New File")
-    empty.font = Self.font
-    detail.font = Self.font
-    detail.maximumNumberOfLines = 2
     renameField.identifier = NSUserInterfaceItemIdentifier("writemd.rename")
     renameField.font = Self.font
     // drawn as the row's own name is, without a bezel's inset, so that the name stays where it was
@@ -322,28 +321,24 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     table.addSubview(renameField)
     renameField.isHidden = true
 
-    for view in [caption, plus, detail, scrollView, empty] as [NSView] {
+    for view in [bar, scrollView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
-    captionTop = caption.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+    bar.setAccessory(plus)
+    captionTop = bar.topAnchor.constraint(equalTo: topAnchor, constant: 10)
     NSLayoutConstraint.activate([
-      caption.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset + Self.rowInset),
+      bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: trailingAnchor),
       captionTop,
-      plus.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset - 2),
-      plus.centerYAnchor.constraint(equalTo: caption.centerYAnchor),
       plus.widthAnchor.constraint(equalToConstant: 22),
       plus.heightAnchor.constraint(equalToConstant: 18),
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset),
-      scrollView.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 6),
+      scrollView.topAnchor.constraint(equalTo: bar.bottomAnchor),
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      empty.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
-      empty.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 10),
-      detail.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
-      detail.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.sideInset - Self.rowInset),
-      detail.topAnchor.constraint(equalTo: empty.bottomAnchor, constant: 2),
     ])
+    emptyState.place(in: self, below: bar.bottomAnchor)
     setAccessibilityElement(false)
     showState()
   }
@@ -412,8 +407,8 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
   func apply(_ palette: Palette) {
     self.palette = palette
     plus.attributedTitle = NSAttributedString(string: "+", attributes: [.font: NSFont.systemFont(ofSize: 14, weight: .regular), .foregroundColor: palette.textMuted])
-    empty.textColor = palette.textSecondary
-    detail.textColor = palette.textMuted
+    bar.apply(palette)
+    emptyState.apply(palette)
     renameField.textColor = palette.text
     renameField.backgroundColor = palette.bgElevated
     showState()
@@ -432,8 +427,7 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
 
   /// The caption, and what is said when there is nothing to list.
   private func showState() {
-    let muted = palette?.textMuted ?? .tertiaryLabelColor
-    caption.attributedStringValue = OutlineView.captionText(folder?.lastPathComponent.uppercased() ?? "FILES", color: muted)
+    bar.set(words: folder?.lastPathComponent.uppercased() ?? "FILES")
     caption.toolTip = folder?.path
     caption.setAccessibilityLabel(folder.map { "\($0.lastPathComponent), open folder" } ?? "Files")
     plus.isEnabled = folder != nil
@@ -449,9 +443,7 @@ final class FilesView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSTex
     } else {
       why = "No Markdown or text files"
     }
-    empty.stringValue = why
-    detail.stringValue = more
-    detail.isHidden = more.isEmpty
+    emptyState.set(title: why, hint: more)
   }
 
   private var palette: Palette?

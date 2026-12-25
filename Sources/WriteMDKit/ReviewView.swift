@@ -3,7 +3,7 @@
    and when, the agent's note, and the change, the old text struck through in red and the new in green, with Accept and
    Dismiss. A card chosen (a click, or ↑ and ↓ while the list has the keys) brings the text to its place; ⌘↩ accepts it
    and ⌫ dismisses it. A suggestion whose text the person changed since is outdated: its card is greyed, and it can only
-   be dismissed. Its sizes are its own, as the outline's are. A switch under the caption shows, in place of the cards, the
+   be dismissed. Its sizes are its own, as the outline's are. A switch in the header row shows, in place of the cards, the
    history of what agents changed in the document (HistoryView.swift). The popover the text shows over a suggestion is
    here too (SuggestionPopover). */
 import AppKit
@@ -201,7 +201,9 @@ private final class FlippedView: NSView {
 }
 
 public final class ReviewView: NSView {
-  let caption = NSTextField(labelWithString: "")
+  /// The header row: "REVIEW", with the Suggestions / History switch on its right (SidebarParts.swift).
+  let bar = SidebarHeader("REVIEW")
+  var caption: NSTextField { bar.label }
   /// Suggestions or History.
   let modes = ReviewModeSwitch()
   /// The history of what agents changed, shown in place of the cards.
@@ -212,7 +214,9 @@ public final class ReviewView: NSView {
   let header = NSTextField(labelWithString: "")
   let acceptAll: ReviewButton
   let dismissAll: ReviewButton
-  let empty = NSTextField(wrappingLabelWithString: "No suggestions. An agent connected to Write.md can propose edits for you to accept or dismiss here.")
+  /// What is said when there is nothing to decide.
+  let emptyState = SidebarEmptyState(title: "No suggestions", hint: "An agent can propose edits here.")
+  var empty: NSView { emptyState }
   let scrollView = NSScrollView()
   private let list = NSStackView()
   private var captionTop: NSLayoutConstraint!
@@ -246,7 +250,6 @@ public final class ReviewView: NSView {
     acceptAll.action = #selector(acceptAllPressed)
     dismissAll.target = self
     dismissAll.action = #selector(dismissAllPressed)
-    caption.attributedStringValue = OutlineView.captionText("REVIEW", color: .tertiaryLabelColor)
     header.lineBreakMode = .byTruncatingTail
     header.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     list.orientation = .vertical
@@ -273,26 +276,26 @@ public final class ReviewView: NSView {
       self.showMode()
       self.onMode?(mode)
     }
-    for view in [caption, modes, header, actions, scrollView, empty, history] as [NSView] {
+    for view in [bar, header, actions, scrollView, history] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
+    bar.setAccessory(modes)
+    bar.hidesLabelWhenNarrow = true
     let side = OutlineView.sideInset + 2
-    captionTop = caption.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+    captionTop = bar.topAnchor.constraint(equalTo: topAnchor, constant: 10)
     NSLayoutConstraint.activate([
-      caption.leadingAnchor.constraint(equalTo: leadingAnchor, constant: OutlineView.sideInset + OutlineView.rowInset),
+      bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: trailingAnchor),
       captionTop,
-      header.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
+      header.leadingAnchor.constraint(equalTo: leadingAnchor, constant: SidebarHeader.leading),
       header.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -side),
-      modes.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
-      modes.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -side),
-      modes.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 4),
       history.leadingAnchor.constraint(equalTo: leadingAnchor),
       history.trailingAnchor.constraint(equalTo: trailingAnchor),
-      history.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 10),
+      history.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
       history.bottomAnchor.constraint(equalTo: bottomAnchor),
-      header.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 10),
-      actions.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
+      header.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 8),
+      actions.leadingAnchor.constraint(equalTo: header.leadingAnchor),
       actions.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 6),
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: side),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side),
@@ -305,10 +308,8 @@ public final class ReviewView: NSView {
       list.trailingAnchor.constraint(equalTo: document.trailingAnchor),
       list.topAnchor.constraint(equalTo: document.topAnchor),
       list.bottomAnchor.constraint(equalTo: document.bottomAnchor),
-      empty.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
-      empty.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -side - OutlineView.rowInset),
-      empty.topAnchor.constraint(equalTo: modes.bottomAnchor, constant: 12),
     ])
+    emptyState.place(in: self, below: bar.bottomAnchor)
     setAccessibilityRole(.list)
     setAccessibilityLabel("Suggestions to review")
     show([])
@@ -393,12 +394,11 @@ public final class ReviewView: NSView {
 
   func apply(_ palette: Palette) {
     self.palette = palette
-    caption.attributedStringValue = OutlineView.captionText("REVIEW", color: palette.textMuted)
+    bar.apply(palette)
     modes.apply(palette)
     history.apply(palette)
     restyleHeader(palette)
-    empty.font = .systemFont(ofSize: 12)
-    empty.textColor = palette.textMuted
+    emptyState.apply(palette)
     acceptAll.apply(palette)
     dismissAll.apply(palette)
     for card in cards {
