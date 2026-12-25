@@ -104,6 +104,13 @@ nonisolated enum MCPServer {
       tool("withdraw_suggestion", "Takes back a suggestion that is still pending or outdated, as if it had not been made.",
            ["id": ["type": "string", "description": "The suggestion's id, from suggest_edit or list_suggestions."]],
            required: ["id"]),
+      tool("list_history", "What agents changed in a document before, newest first, as Write.md keeps it for each file on this Mac: "
+        + "each change's time, agent, kind (edit, whole_text, suggestion_accepted, suggestion_dismissed, suggestion_withdrawn, "
+        + "suggestion_outdated), old_text and new_text (each cut after a few thousand characters, as old_cut and new_cut say), and "
+        + "the line it started on, and reverted: true when the person undid that change from the History. The person's own edits "
+        + "are not in it.",
+           ["document": document,
+            "limit": ["type": "integer", "description": "How many of the newest to give, 1 to 200. Default 20."]]),
       tool("list_profiles", "Write.md's appearance profiles: id, name, whether it is light, dark or the system's, and which one is active. "
         + "A profile is a whole look: colours, font, sizes, a background picture, the window's border."),
       tool("get_profile", "One appearance profile in full: every setting by its name, as create_profile and update_profile take them.",

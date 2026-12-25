@@ -83,8 +83,12 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
   static let font = NSFont.systemFont(ofSize: 13)
   static let rowHeight: CGFloat = 26, rowInset: CGFloat = 10, levelIndent: CGFloat = 14, sideInset: CGFloat = 8
 
-  let caption = NSTextField(labelWithString: "OUTLINE")
-  let empty = NSTextField(labelWithString: "No headings")
+  /// The header row, "OUTLINE" (SidebarParts.swift).
+  let bar = SidebarHeader("OUTLINE")
+  var caption: NSTextField { bar.label }
+  /// What is said when the document has no headings.
+  let emptyState = SidebarEmptyState(title: "No headings", hint: "Start a line with # to add one.")
+  var empty: NSView { emptyState }
   let scrollView = NSScrollView()
   let table = OutlineTableView()
   /// How far the caption is from the top: the sidebar's switch sits above it (SidebarColumnView).
@@ -100,8 +104,6 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
 
   override init(frame: NSRect) {
     super.init(frame: frame)
-    caption.attributedStringValue = Self.captionText(color: .tertiaryLabelColor)
-    empty.font = Self.font
     let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("heading"))
     column.resizingMask = .autoresizingMask
     table.addTableColumn(column)
@@ -126,21 +128,21 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
     scrollView.automaticallyAdjustsContentInsets = false
     scrollView.contentView.drawsBackground = false
 
-    for view in [caption, scrollView, empty] as [NSView] {
+    for view in [bar, scrollView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
-    captionTop = caption.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+    captionTop = bar.topAnchor.constraint(equalTo: topAnchor, constant: 10)
     NSLayoutConstraint.activate([
-      caption.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset + Self.rowInset),
+      bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: trailingAnchor),
       captionTop,
       scrollView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset),
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset),
-      scrollView.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 6),
+      scrollView.topAnchor.constraint(equalTo: bar.bottomAnchor),
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      empty.leadingAnchor.constraint(equalTo: caption.leadingAnchor),
-      empty.topAnchor.constraint(equalTo: caption.bottomAnchor, constant: 10),
     ])
+    emptyState.place(in: self, below: bar.bottomAnchor)
     setAccessibilityElement(false)
     show([])
   }
@@ -156,8 +158,8 @@ public final class OutlineView: NSView, NSTableViewDataSource, NSTableViewDelega
 
   func apply(_ palette: Palette) {
     self.palette = palette
-    caption.attributedStringValue = Self.captionText(color: palette.textMuted)
-    empty.textColor = palette.textMuted
+    bar.apply(palette)
+    emptyState.apply(palette)
     // the rows on screen; the others take the colours as they are made
     table.enumerateAvailableRowViews { rowView, row in
       if let rowView = rowView as? OutlineRowView { rowView.fill = palette.accent.withAlphaComponent(0.22) }

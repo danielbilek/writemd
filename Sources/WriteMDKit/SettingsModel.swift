@@ -55,6 +55,8 @@ final class SettingsModel: ObservableObject {
   }
 
   /// The app's own program, which an agent starts with `--mcp`.
+  /// The line under Allow agents (MCP): what the app keeps of what agents change.
+  static let agentHistoryNote = "A history of what agents change in each file is kept on this Mac. Clear History in the Review sidebar removes it."
   static var agentProgram: String { agentProgramForPictures ?? Bundle.main.executablePath ?? "/Applications/Write.md.app/Contents/MacOS/Write.md" }
   /// Set only by the test that takes the website's pictures, whose own program is not the app's.
   nonisolated(unsafe) static var agentProgramForPictures: String?

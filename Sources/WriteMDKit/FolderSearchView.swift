@@ -146,12 +146,15 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
   let fieldBox = NSView()
   /// "5 results in 3 files", "No results", "Invalid pattern", and the notes of a search that stopped or left files out.
   let summary = NSTextField(wrappingLabelWithString: "")
+  /// The header row, "SEARCH" (SidebarParts.swift), with the field under it.
+  let bar = SidebarHeader("SEARCH")
+  var caption: NSTextField { bar.label }
   /// What is said when there is no folder.
-  let empty = NSTextField(labelWithString: "")
-  let detail = NSTextField(labelWithString: "")
+  let emptyState = SidebarEmptyState(title: "No folder open", hint: "Choose File > Open Folder…")
+  var empty: NSView { emptyState }
   let scrollView = NSScrollView()
   let results = SearchResultsView()
-  private var fieldTop: NSLayoutConstraint!, emptyTop: NSLayoutConstraint!
+  private var captionTop: NSLayoutConstraint!
 
   /// Opens a result: the window's own way of opening a file of the folder, with the match selected.
   var onOpen: ((SearchResult) -> Void)?
@@ -223,8 +226,6 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     summary.font = .systemFont(ofSize: 11)
     summary.maximumNumberOfLines = 3
     summary.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-    empty.font = FilesView.font
-    detail.font = FilesView.font
 
     let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("result"))
     column.resizingMask = .autoresizingMask
@@ -251,14 +252,16 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     scrollView.automaticallyAdjustsContentInsets = false
     scrollView.contentView.drawsBackground = false
 
-    for view in [fieldBox, summary, scrollView, empty, detail] as [NSView] {
+    for view in [bar, fieldBox, summary, scrollView] as [NSView] {
       view.translatesAutoresizingMaskIntoConstraints = false
       addSubview(view)
     }
-    fieldTop = fieldBox.topAnchor.constraint(equalTo: topAnchor, constant: 10)
-    emptyTop = empty.topAnchor.constraint(equalTo: topAnchor, constant: 10)
+    captionTop = bar.topAnchor.constraint(equalTo: topAnchor, constant: 10)
     NSLayoutConstraint.activate([
-      fieldTop,
+      captionTop,
+      bar.leadingAnchor.constraint(equalTo: leadingAnchor),
+      bar.trailingAnchor.constraint(equalTo: trailingAnchor),
+      fieldBox.topAnchor.constraint(equalTo: bar.bottomAnchor, constant: 4),
       fieldBox.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset + 2),
       fieldBox.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset - 2),
       fieldBox.heightAnchor.constraint(equalToConstant: 26),
@@ -271,22 +274,15 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
       scrollView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.sideInset),
       scrollView.topAnchor.constraint(equalTo: summary.bottomAnchor, constant: 4),
       scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
-      empty.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.sideInset + FilesView.rowInset),
-      emptyTop,
-      detail.leadingAnchor.constraint(equalTo: empty.leadingAnchor),
-      detail.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.sideInset - FilesView.rowInset),
-      detail.topAnchor.constraint(equalTo: empty.bottomAnchor, constant: 2),
     ])
+    emptyState.place(in: self, below: bar.bottomAnchor)
     setAccessibilityElement(false)
     showState()
   }
   required init?(coder: NSCoder) { fatalError() }
 
-  /// The field as far from the top as the switch above it leaves room.
-  func insetCaption(by top: CGFloat) {
-    fieldTop.constant = top
-    emptyTop.constant = top + 4
-  }
+  /// The header as far from the top as the switch above it leaves room.
+  func insetCaption(by top: CGFloat) { captionTop.constant = top }
 
   // MARK: the folder
 
@@ -801,8 +797,8 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     field.textColor = palette.text
     fieldBox.layer?.backgroundColor = palette.text.withAlphaComponent(palette.darkBackground ? 0.08 : 0.06).cgColor
     fieldBox.layer?.borderColor = palette.error.cgColor
-    empty.textColor = palette.textSecondary
-    detail.textColor = palette.textMuted
+    bar.apply(palette)
+    emptyState.apply(palette)
     styleControls()
     showState()
     reload()
@@ -825,10 +821,7 @@ final class FolderSearchView: NSView, NSOutlineViewDataSource, NSOutlineViewDele
     field.placeholderAttributedString = NSAttributedString(string: hint, attributes: [
       .foregroundColor: palette?.textMuted ?? .placeholderTextColor, .font: field.font ?? .systemFont(ofSize: 12)])
     let none = folder == nil
-    empty.isHidden = !none
-    detail.isHidden = !none
-    empty.stringValue = "No folder open"
-    detail.stringValue = "Choose File > Open Folder…"
+    emptyState.isHidden = !none
     fieldBox.isHidden = none
     summary.isHidden = none
     scrollView.isHidden = none || groups.isEmpty

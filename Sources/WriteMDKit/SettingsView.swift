@@ -156,6 +156,7 @@ struct GeneralSettingsTab: View {
         Toggle(isOn: Binding(get: { model.settings.agentAccess }, set: { model.setAgentAccess($0) })) {
           Text("Allow agents (MCP)")
           Text("An AI agent on this Mac can read and change what is open here. What it reads goes to that agent's provider.")
+          Text(SettingsModel.agentHistoryNote)
         }
         if model.settings.agentAccess {
           let text = setup.text(program: SettingsModel.agentProgram)

@@ -142,6 +142,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
   var review: ReviewView { sidebar.review }
   /// An agent's suggestions for this window's text.
   let suggestions = SuggestionList()
+  /// What agents changed in this window's document (AgentHistory.swift).
+  let history = DocumentHistory()
   /// The folder opened with File > Open Folder…, which the Files view shows whatever the document in the window; nil
   /// while the Files view shows the document's folder.
   public private(set) var folder: URL?
@@ -951,6 +953,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     guard let path, let moved = moved(path, from: old, to: new) else { return }
     self.path = moved
     name = (moved as NSString).lastPathComponent
+    historyPlaceChanged()
     if let spellingLanguage { store.setSpellingLanguage(spellingLanguage, for: moved) }
     store.renameRecentFile(from: old, to: new)
     if pictures {
@@ -975,6 +978,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     draftKept = false
     savedContent = ""
     keepDraft()
+    historyPlaceChanged()
     updateTitle()
     filesFollowDocument()
     onPlaceChange?(self)
@@ -1387,6 +1391,8 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     if path == nil { autosave?.invalidate() }
     drafts.remove(id: draftID)
     if pictures { trashDraftPictures(countingOwnText: false) }
+    // a draft let go takes its history with it; one saved to a file has carried it there already
+    if pictures, path == nil { historyStore.forget(.draft(draftID)) }
     draftKept = false
   }
 
@@ -1403,6 +1409,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     updatePreview()
     readOutline()
     filesFollowDocument()
+    historyPlaceChanged()
   }
 
   private func updateCounts() {
@@ -1445,6 +1452,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     scheduleCorrections()
     updatePreview()
     readOutline()
+    historyPlaceChanged()
     onPlaceChange?(self)
     filesFollowDocument()
   }
@@ -1579,8 +1587,12 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
                  carried.problem?.localizedDescription ?? "")
     }
     autosave?.invalidate()
+    // the history goes along: an untitled text's from its draft, a file's copied to the new one, which the old keeps too
+    let wasFile = path != nil
+    if let from = history.place { historyStore.move(from: from, to: AgentHistory.place(path: url.path, draftID: draftID), keepingOld: wasFile) }
     path = url.path
     name = url.lastPathComponent
+    historyPlaceChanged()
     savedContent = NSString(string: content)
     updateTitle()
     updatePreview()   // its pictures' paths are read from the new folder
@@ -1869,6 +1881,7 @@ public final class DocumentWindowController: NSObject, NSWindowDelegate {
     cancelLongWork()
     closeSuggestionPopover()
     if let scrolling = suggestions.scrolling { NotificationCenter.default.removeObserver(scrolling) }
+    unwireHistory()
     suggestions.scrolling = nil
     if path == nil, !isDirty { forgetDraft() }
     // a saved text's draft pictures, once nothing names them; an untitled text's are kept with its draft

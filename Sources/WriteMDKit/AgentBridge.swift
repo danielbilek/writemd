@@ -232,8 +232,13 @@ final class AgentTools {
       guard let old = arguments["old_text"] as? String, !old.isEmpty else { throw AgentError(message: "old_text is needed: the text to replace, exactly as it is in the document.") }
       guard let new = arguments["new_text"] as? String else { throw AgentError(message: "new_text is needed: what to put in its place (it can be empty).") }
       guard old != new else { throw AgentError(message: "old_text and new_text are the same: nothing to change.") }
-      let places = try Self.places(of: old, in: controller.textView.string as NSString, all: arguments["replace_all"] as? Bool ?? false)
+      let text = controller.textView.string as NSString
+      let places = try Self.places(of: old, in: text, all: arguments["replace_all"] as? Bool ?? false)
+      let line = DocumentWindowController.lines(of: [places[0].location], in: text)[0]
+      var entry = AgentHistoryEntry(kind: .edit, agent: agent, oldText: old, newText: new, line: line, replacements: places.count)
+      if places.count <= HistoryRevert.anchoredPlaces { entry.anchors = HistoryRevert.anchors(for: places.map { ($0, new) }, in: text) }
       Self.replace(places.map { ($0, new) }, in: controller.textView)
+      controller.recordAgentChange(entry)
       var result = describe(controller, in: app)
       result["replacements"] = places.count
       return result
@@ -261,7 +266,9 @@ final class AgentTools {
         let caret = controller.textView.selectedRange()
         let inside = caret.location > changed.location && caret.location < NSMaxRange(changed)
         let place = Self.lineAndColumn(of: caret.location, in: old)
+        let entry = Self.wholeTextEntry(old: old, new: wanted, changed: changed, inserted: (replacement as NSString).length, agent: agent)
         Self.replace([(changed, replacement)], in: controller.textView)
+        controller.recordAgentChange(entry)
         if inside, let line = place["line"], let column = place["column"] {
           controller.textView.setSelectedRange(NSRange(location: Self.location(line: line, column: column, in: wanted), length: 0))
         }
@@ -289,6 +296,22 @@ final class AgentTools {
       }
       try controller.withdrawSuggestion(id)
       return ["id": id, "withdrawn": true] as [String: Any]
+    case "list_history":
+      let controller = try document(arguments["document"], in: app)
+      let limit = min(200, max(1, (arguments["limit"] as? NSNumber)?.intValue ?? 20))
+      let place = controller.history.place ?? AgentHistory.place(path: controller.path, draftID: controller.draftID)
+      let entries = app.store.agentHistory.entriesNow(at: place).suffix(limit).reversed()
+      let time = ISO8601DateFormatter()
+      return entries.map { entry -> [String: Any] in
+        var item: [String: Any] = [
+          "time": time.string(from: entry.date), "agent": entry.agent, "kind": entry.kind.rawValue, "old_text": entry.oldText,
+          "new_text": entry.newText, "old_cut": entry.oldCut, "new_cut": entry.newCut, "line": entry.line,
+          "reverted": entry.isReverted,
+        ]
+        if entry.kind == .edit { item["replacements"] = entry.replacements }
+        if entry.kind == .wholeText { item["summary"] = entry.summary }
+        return item
+      }
     case "list_profiles":
       let settings = app.store.settings
       return settings.appearanceProfiles.map {
@@ -345,6 +368,25 @@ final class AgentTools {
     default:
       throw AgentError(message: "Write.md has no tool called \"\(tool)\".")
     }
+  }
+
+  /// A whole text written: the lines the change is on, whole, before and after it, and the line it starts on. `changed`
+  /// is what of `old` was replaced by `inserted` units of `new`; what is before and after it is the same in both.
+  static func wholeTextEntry(old: NSString, new: NSString, changed: NSRange, inserted: Int, agent: String) -> AgentHistoryEntry {
+    let start = old.lineRange(for: NSRange(location: changed.location, length: 0)).location
+    let end = NSMaxRange(changed)
+    // to the end of the line the change ends in, unless it ends where a line starts
+    var tail = 0
+    if end > 0, end < old.length, !MarkdownLineBreak.isOne(old.character(at: end - 1)) {
+      tail = NSMaxRange(old.lineRange(for: NSRange(location: end, length: 0))) - end
+    }
+    let head = changed.location - start
+    let before = old.substring(with: NSRange(location: start, length: head + changed.length + tail))
+    let after = new.substring(with: NSRange(location: start, length: head + inserted + tail))
+    let line = DocumentWindowController.lines(of: [start], in: old)[0]
+    var entry = AgentHistoryEntry.wholeText(agent: agent, oldLines: before, newLines: after, line: line)
+    entry.anchors = HistoryRevert.anchors(for: [(NSRange(location: start, length: (before as NSString).length), after)], in: old)
+    return entry
   }
 
   /// Where `old` is in `text`: the one place, or every place with `all`. Refused when it is not there, or there more
