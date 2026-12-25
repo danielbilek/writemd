@@ -436,6 +436,7 @@ extension DocumentWindowController {
   func showHistory() {
     guard review.mode == .history else { return }
     if review.history.entries != history.entries || review.history.views.count != history.entries.count {
+      recheckGone()
       review.history.show(history.entries, gone: history.gone, revertable: revertableEntries())
     } else {
       refreshRevertable()

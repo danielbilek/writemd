@@ -681,4 +681,130 @@ import WriteMDEditor
     #expect(places.map { index.line(of: $0) } == expected)
     #expect(index.start(ofLine: 2) == 65_537 && index.start(ofLine: 1) == 0)
   }
+
+  // MARK: the owner's hand test: a card's whole text, and edits found wherever they are
+
+  /// The card of the newest entry, laid out in the sidebar as on screen: the height its words need, and the height
+  /// they have.
+  func laidOut(_ window: DocumentWindowController) throws -> (view: HistoryEntryView, needed: CGFloat, has: CGFloat) {
+    let view = try #require(window.review.history.views.first)
+    window.window.contentView?.layoutSubtreeIfNeeded()
+    let width = view.change.frame.width
+    #expect(width > 100)
+    let needed = view.change.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: width, height: 100_000)).height
+    return (view, needed, view.change.frame.height)
+  }
+
+  /// An agent's edit, then each of: the card shows all of its old and new text, a click selects it, Revert is on and
+  /// puts the old text back, and ⌘Z brings the edit back.
+  func editShownFoundAndReverted(_ start: String, old: String, new: String) async throws {
+    let (window, _) = await tests.open(start)
+    defer { tests.finish(window) }
+    window.showHistoryView()
+    await tests.settle(0.2)
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": old, "new_text": new]))
+    #expect(await waitForWindow(window, count: 1))
+    await tests.settle(0.2)
+    let (card, needed, has) = try laidOut(window)
+    let shown = card.change.attributedStringValue.string
+    #expect(shown == CodeBackgroundLayoutManagerShown.oneLine(old) + " " + CodeBackgroundLayoutManagerShown.oneLine(new), "the card shows: \(shown)")
+    #expect(has + 0.5 >= needed, "the card's words need \(needed) pt and have \(has) pt")
+    // no number of lines it is cut at, however narrow the sidebar is
+    #expect(card.change.maximumNumberOfLines == 0)
+    let view = window.textView
+    let edited = start.replacingOccurrences(of: old, with: new)
+    #expect(view.string == edited)
+    // a click selects the agent's text
+    #expect(window.showHistoryEntry(card.entry))
+    #expect(card.gone.isHidden)
+    #expect(view.selectedRange() == (edited as NSString).range(of: new))
+    // Revert is on and puts the old text back, as one undo step
+    #expect(card.revertButton.isEnabled && card.changedNote.isHidden)
+    card.revertButton.performClick(nil)
+    #expect(view.string == start)
+    #expect(window.window.firstResponder === view)
+    #expect(tests.undoFromKeys(window, "undo:"))
+    #expect(view.string == edited)
+  }
+
+  static let goalLines = (1...19).map { "Line \($0) of the plan, as it was written before." }.joined(separator: "\n")
+    + "\n\n## Goal\n\n"
+
+  @Test func aTwoLineEditShowsAllItsTextAndIsFoundAndReverted() async throws {
+    let old = "Every real session is reviewed without anyone flagging it, soon after the work, and the\nmemory and skills are tidied by a review of their own."
+    let new = "Every real session is reviewed soon after the work, without anyone flagging it, and a\nseparate review tidies the memory and skills."
+    let start = Self.goalLines + old + "\n\n## Done when\n\n1. A session of 10 user turns is reviewed after its tenth turn ends.\n"
+    #expect(DocumentWindowController.lines(of: [(start as NSString).range(of: old).location], in: start as NSString) == [23])
+    try await editShownFoundAndReverted(start, old: old, new: new)
+  }
+
+  @Test func aOneLineEditIsFoundAndReverted() async throws {
+    try await editShownFoundAndReverted(Self.goalLines + "Keep the plan short.\n\n## Done when\n", old: "Keep the plan short.", new: "Keep the plan short and plain.")
+  }
+
+  @Test func anEditAtTheVeryStartOfTheDocumentIsFoundAndReverted() async throws {
+    try await editShownFoundAndReverted("Draft title\n\nThe text under it.\n", old: "Draft title", new: "# The title")
+  }
+
+  @Test func anEditAtTheVeryEndOfTheDocumentIsFoundAndReverted() async throws {
+    try await editShownFoundAndReverted("# Notes\n\nThe last words", old: "last words", new: "very last words, with no line break after them")
+  }
+
+  @Test func noLongerInTheDocumentGoesOnceTheTextIsBack() async throws {
+    // ⌘Z takes the agent's text away, a click says it is gone, redo brings it back: the entry says so again
+    let (window, _) = await tests.open()
+    defer { tests.finish(window) }
+    window.showHistoryView()
+    await tests.settle(0.2)
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "is easy to trust", "new_text": "earns trust"]))
+    #expect(await waitForWindow(window, count: 1))
+    await tests.settle(0.2)
+    let card = try #require(window.review.history.views.first)
+    window.window.makeFirstResponder(window.textView)
+    #expect(tests.undoFromKeys(window, "undo:"))
+    await tests.settle(0.5)
+    #expect(!window.showHistoryEntry(card.entry) && !card.gone.isHidden && !card.revertButton.isEnabled)
+    window.window.makeFirstResponder(window.textView)
+    #expect(tests.undoFromKeys(window, "redo:"))
+    await tests.settle(0.5)
+    let now = try #require(window.review.history.views.first)
+    #expect(now.gone.isHidden && now.revertButton.isEnabled)
+    #expect(!window.history.gone.contains(card.entry.id))
+  }
+
+  @Test func anEditInTheNextParagraphLeavesTheOneBeforeItsRevert() async throws {
+    // the text around an edit is kept to its own paragraph: a later edit of the paragraph next to it is not a change of it
+    let (window, _) = await tests.open("# Notes\n\nThe first paragraph ends here.\n\nThe second one starts here and goes on.\n")
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "The second one starts", "new_text": "The second paragraph starts"]))
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": "ends here.", "new_text": "ends right here."]))
+    let views = await historyShown(window, count: 2).views
+    try #require(views.count == 2)
+    let older = views[1]
+    #expect(older.entry.newText == "The second paragraph starts")
+    #expect(older.revertButton.isEnabled && older.changedNote.isHidden)
+    older.revertButton.performClick(nil)
+    #expect(window.textView.string == "# Notes\n\nThe first paragraph ends right here.\n\nThe second one starts here and goes on.\n")
+  }
+
+  @Test func aLongChangeShowsShowMoreForTheRestOfIt() async throws {
+    let old = String(repeating: "An old sentence of the long paragraph. ", count: 20)
+    let new = String(repeating: "A new sentence of the long paragraph. ", count: 20)
+    let (window, _) = await tests.open("# Notes\n\n" + old + "\n")
+    defer { tests.finish(window) }
+    ok(await tests.ask("edit_document", ["document": window.agentID, "old_text": old, "new_text": new]))
+    _ = await historyShown(window, count: 1)
+    var (card, needed, has) = try laidOut(window)
+    // shortened, and says so with Show more
+    #expect(!card.showButton.isHidden && card.showButton.title == "Show more")
+    #expect(card.change.attributedStringValue.string.contains("…"))
+    #expect(has + 0.5 >= needed)
+    card.showButton.performClick(nil)
+    (card, needed, has) = try laidOut(window)
+    #expect(card.showButton.title == "Show less")
+    #expect(card.change.attributedStringValue.string == old + " " + new)
+    #expect(has + 0.5 >= needed, "the card's words need \(needed) pt and have \(has) pt")
+    card.showButton.performClick(nil)
+    #expect(card.showButton.title == "Show more")
+  }
 }

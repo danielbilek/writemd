@@ -136,8 +136,35 @@ nonisolated enum HistoryRevert {
         next += 1
       }
       let b = before as NSString
-      return HistoryAnchor(before: suffix(of: b, before: b.length), after: prefix(of: after as NSString, from: 0))
+      return HistoryAnchor(before: paragraphOnly(before: suffix(of: b, before: b.length)),
+                           after: paragraphOnly(after: prefix(of: after as NSString, from: 0)))
     }
+  }
+
+  /// The breaks between paragraphs, as a text has them.
+  private static let paragraphBreaks = ["\n\n", "\r\n\r\n", "\r\r"]
+
+  /// The text before a change, from the paragraph break before it on, when there is one: a change of the paragraph
+  /// before, an agent's or the person's, is not a change of this one's text.
+  static func paragraphOnly(before text: String) -> String {
+    let units = text as NSString
+    var start = 0
+    for mark in paragraphBreaks {
+      let found = units.range(of: mark, options: [.literal, .backwards])
+      if found.location != NSNotFound { start = max(start, found.location) }
+    }
+    return units.substring(from: start)
+  }
+
+  /// The text after a change, up to and with the paragraph break after it, when there is one.
+  static func paragraphOnly(after text: String) -> String {
+    let units = text as NSString
+    var end = units.length
+    for mark in paragraphBreaks {
+      let found = units.range(of: mark, options: .literal)
+      if found.location != NSNotFound { end = min(end, NSMaxRange(found)) }
+    }
+    return units.substring(to: end)
   }
 
   /// Up to `anchorLength` units of `text` ending at `end`, never through the middle of a letter.
@@ -281,6 +308,18 @@ extension DocumentWindowController {
     history.revertTimer = nil
     guard review.mode == .history, !history.entries.isEmpty else { return }
     review.history.setRevertable(revertableEntries())
+    recheckGone()
+  }
+
+  /// "No longer in the document." taken away from the entries whose text is back (an undo, a redo, the person's
+  /// typing): a click said it was gone, and it is not any more. Only the few a click marked are looked for.
+  func recheckGone() {
+    guard !history.gone.isEmpty else { return }
+    let text = textView.string as NSString
+    for entry in history.entries where history.gone.contains(entry.id) && Self.place(of: entry, in: text) != nil {
+      history.gone.remove(entry.id)
+      review.history.view(for: entry.id)?.showGone(false)
+    }
   }
 
   /// After an edit of the text, while the History is on screen: the Revert buttons are worked out again once the typing

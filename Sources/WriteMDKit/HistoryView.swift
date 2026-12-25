@@ -157,7 +157,7 @@ final class HistoryEntryView: NSView {
   let kindTag: HistoryTag
   let change = NSTextField(wrappingLabelWithString: "")
   let box = NSView()
-  /// Show and Hide, for a whole text.
+  /// Show and Hide for a whole text; Show more and Show less for an edit too long to show whole at once.
   let showButton = NSButton(title: "Show", target: nil, action: nil)
   let diff = NSTextField(wrappingLabelWithString: "")
   let gone = NSTextField(wrappingLabelWithString: "No longer in the document.")
@@ -196,7 +196,8 @@ final class HistoryEntryView: NSView {
       label.isSelectable = false
       label.translatesAutoresizingMaskIntoConstraints = false
     }
-    change.maximumNumberOfLines = 6
+    // every line of the change: a long one is shortened by letters, with Show more, never cut at a number of lines
+    change.maximumNumberOfLines = 0
     change.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     diff.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
     gone.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
@@ -206,17 +207,19 @@ final class HistoryEntryView: NSView {
     showButton.refusesFirstResponder = true
     showButton.target = self
     showButton.action = #selector(toggleShown)
-    showButton.isHidden = entry.kind != .wholeText
+    showButton.isHidden = entry.kind != .wholeText && !Self.isLong(entry)
     showButton.setContentHuggingPriority(.required, for: .horizontal)
 
     let top = NSStackView(views: [when, kindTag, revertedTag])
     top.orientation = .horizontal
     top.spacing = 5
-    let line = NSStackView(views: [change, showButton])
+    // Show beside a whole text's summary; Show more under an edit's words, which take the whole width
+    let beside = entry.kind == .wholeText
+    let line = NSStackView(views: beside ? [change, showButton] : [change])
     line.orientation = .horizontal
     line.alignment = .firstBaseline
     line.spacing = 4
-    let inside = NSStackView(views: [line, diff])
+    let inside = NSStackView(views: beside ? [line, diff] : [line, showButton, diff])
     inside.orientation = .vertical
     inside.alignment = .leading
     inside.spacing = 6
@@ -245,6 +248,7 @@ final class HistoryEntryView: NSView {
       line.widthAnchor.constraint(equalTo: inside.widthAnchor),
       diff.widthAnchor.constraint(equalTo: inside.widthAnchor),
     ])
+    if !beside { change.widthAnchor.constraint(equalTo: line.widthAnchor).isActive = true }
     // what was left as it was, faint
     box.alphaValue = entry.kind.changedText ? 1 : 0.55
     setAccessibilityElement(true)
@@ -265,8 +269,24 @@ final class HistoryEntryView: NSView {
       : date.formatted(date: .abbreviated, time: .shortened)
   }
 
-  /// The words of the change: the old struck through and the new, or a whole text's summary.
-  static func changeText(_ entry: AgentHistoryEntry, palette: Palette) -> NSAttributedString {
+  /// How much of an edit's old and new text, together, a card shows before Show more.
+  static let shortLength = 400
+
+  /// An edit, or a suggestion, too long to show whole at once: shown shortened, with Show more.
+  static func isLong(_ entry: AgentHistoryEntry) -> Bool {
+    entry.kind != .wholeText && (entry.oldText as NSString).length + (entry.newText as NSString).length > shortLength
+  }
+
+  /// Up to `length` units of `text`, never through the middle of a letter, and whether it was shortened.
+  static func shortened(_ text: String, to length: Int) -> (String, Bool) {
+    let units = text as NSString
+    guard units.length > length else { return (text, false) }
+    return (units.substring(to: units.rangeOfComposedCharacterSequence(at: length).location), true)
+  }
+
+  /// The words of the change: the old struck through and the new, or a whole text's summary. Not `whole`, a long one
+  /// shows the start of each side.
+  static func changeText(_ entry: AgentHistoryEntry, palette: Palette, whole: Bool = true) -> NSAttributedString {
     let font = NSFont.systemFont(ofSize: 12)
     if entry.kind == .wholeText {
       return NSAttributedString(string: entry.summary, attributes: [.font: font, .foregroundColor: palette.textSecondary])
@@ -274,19 +294,22 @@ final class HistoryEntryView: NSView {
     let colors = DocumentWindowController.suggestionColors(palette)
     let shown = NSMutableAttributedString()
     let cut = NSAttributedString(string: "…", attributes: [.font: font, .foregroundColor: palette.textMuted])
+    let side = whole || !isLong(entry) ? Int.max : shortLength / 2
+    let (oldText, oldShort) = shortened(entry.oldText, to: side)
+    let (newText, newShort) = shortened(entry.newText, to: side)
     if !entry.oldText.isEmpty {
-      shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(entry.oldText), attributes: [
+      shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(oldText), attributes: [
         .font: font, .foregroundColor: colors.deleted, .strikethroughStyle: NSUnderlineStyle.single.rawValue,
         .strikethroughColor: colors.deleted, .backgroundColor: colors.deleted.withAlphaComponent(colors.tint),
       ]))
-      if entry.oldCut { shown.append(cut) }
+      if entry.oldCut || oldShort { shown.append(cut) }
     }
     if !entry.newText.isEmpty {
       if shown.length > 0 { shown.append(NSAttributedString(string: " ", attributes: [.font: font])) }
-      shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(entry.newText), attributes: [
+      shown.append(NSAttributedString(string: CodeBackgroundLayoutManagerShown.oneLine(newText), attributes: [
         .font: font, .foregroundColor: colors.inserted, .backgroundColor: colors.inserted.withAlphaComponent(colors.tint),
       ]))
-      if entry.newCut { shown.append(cut) }
+      if entry.newCut || newShort { shown.append(cut) }
     }
     return shown
   }
@@ -335,8 +358,8 @@ final class HistoryEntryView: NSView {
     changedNote.font = .systemFont(ofSize: 11)
     changedNote.textColor = palette.textMuted
     box.layer?.backgroundColor = palette.surfaceHover.cgColor
-    change.attributedStringValue = Self.changeText(entry, palette: palette)
-    if expanded { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
+    change.attributedStringValue = Self.changeText(entry, palette: palette, whole: expanded)
+    if expanded, entry.kind == .wholeText { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
     gone.font = .systemFont(ofSize: 11)
     gone.textColor = palette.textMuted
     restyleShowButton()
@@ -345,7 +368,7 @@ final class HistoryEntryView: NSView {
 
   private func restyleShowButton() {
     guard let palette else { return }
-    let title = expanded ? "Hide" : "Show"
+    let title = entry.kind == .wholeText ? (expanded ? "Hide" : "Show") : (expanded ? "Show less" : "Show more")
     showButton.title = title
     showButton.attributedTitle = NSAttributedString(string: title, attributes: [
       .font: NSFont.systemFont(ofSize: 12), .foregroundColor: palette.accent,
@@ -356,8 +379,12 @@ final class HistoryEntryView: NSView {
   /// Show: the lines of a whole text, under its summary; Hide puts them away.
   @objc func toggleShown() {
     expanded.toggle()
-    if expanded, let palette { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
-    diff.isHidden = !expanded
+    if entry.kind == .wholeText {
+      if expanded, let palette { diff.attributedStringValue = Self.diffText(entry, palette: palette) }
+      diff.isHidden = !expanded
+    } else if let palette {
+      change.attributedStringValue = Self.changeText(entry, palette: palette, whole: expanded)
+    }
     restyleShowButton()
   }
 

@@ -39,6 +39,27 @@ import Testing
     return window
   }
 
+  /// The owner's hand test: a two-line edit shown whole on its card and clicked, under it a long edit shortened with
+  /// Show more.
+  func cardsWindow(_ tests: SuggestionsTests, theme: CustomTheme, dark: Bool) async throws -> DocumentWindowController {
+    try tests.store.mutate(.activeProfileCustomTheme(theme))
+    try tests.store.mutate(.activeProfileTheme(dark ? .dark : .light))
+    let old = "Every real session is reviewed without anyone flagging it, soon after the work, and the\nmemory and skills are tidied by a review of their own."
+    let new = "Every real session is reviewed soon after the work, without anyone flagging it, and a\nseparate review tidies the memory and skills."
+    let long = String(repeating: "Each review reads the session's turns, its tool calls and what the person said, and keeps what is worth keeping. ", count: 4)
+    let text = "# Learning that does not wait to be asked\n\n## Goal\n\n" + old + "\n\n## How\n\n" + long + "\n"
+    let (window, _) = await tests.open(text)
+    window.window.setContentSize(NSSize(width: 1240, height: 900))
+    let id = window.agentID
+    _ = await tests.ask("edit_document", ["document": id, "old_text": long, "new_text": long.replacingOccurrences(of: "keeps what", with: "keeps only what")], agent: "prokop")
+    _ = await tests.ask("edit_document", ["document": id, "old_text": old, "new_text": new], agent: "prokop")
+    window.showHistoryView()
+    for _ in 0..<300 where window.review.history.views.count < 2 { await tests.settle(0.02) }
+    if let newest = window.review.history.views.first?.entry { window.showHistoryEntry(newest) }
+    await tests.settle(0.6)
+    return window
+  }
+
   func picture(_ window: NSWindow) -> NSImage {
     window.contentView?.layoutSubtreeIfNeeded()
     return MarketingShotsTests.picture(of: window, scale: 2)
@@ -53,6 +74,10 @@ import Testing
       let window = try await window(tests, theme: theme, dark: dark)
       #expect(window.review.history.views.count == 5)
       try FindProofTests.writePNG(picture(window.window), scale: 2, to: out.appendingPathComponent("history-\(look).png"))
+      let cards = try await cardsWindow(tests, theme: theme, dark: dark)
+      #expect(cards.review.history.views.count == 2)
+      try FindProofTests.writePNG(picture(cards.window), scale: 2, to: out.appendingPathComponent("cards-\(look).png"))
+      tests.finish(cards)
       if !dark {
         // the switch: Suggestions, then History
         var frames: [NSImage] = []
